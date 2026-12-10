@@ -22,7 +22,10 @@ import type {
   ArtistChange,
   CommitInfo,
   DiscardedSprite,
+  Dither,
   LayerOptions,
+  QuantizeOptions,
+  QuantizeResult,
   SpriteDraft,
   SpriteSession,
   SpriteSummary,
@@ -151,6 +154,11 @@ export interface SpriteHandle {
   frames: () => number;
   layer: (name: string, o?: LayerOptions) => void;
   layers: () => string[];
+  palette: () => string[];
+  quantize: (
+    colors: readonly string[] | R.Palette,
+    o?: QuantizeOptions
+  ) => QuantizeResult;
   redo: (n?: number) => Promise<void>;
   resize: (
     width: number,
@@ -159,7 +167,15 @@ export interface SpriteHandle {
   ) => SpriteHandle;
   save: (path?: unknown) => Promise<unknown>;
   selection: () => R.Rect | null;
+  setColorMode: (
+    mode: ColorMode,
+    o?: { dither?: Dither }
+  ) => Promise<SpriteHandle>;
   setFrames: (count: number, o?: { duration?: unknown }) => void;
+  setPalette: (
+    colors: readonly string[] | { from: "art"; max?: number },
+    o?: { remap?: boolean }
+  ) => Promise<string[]>;
   tag: (
     name: string,
     from: number,
@@ -470,6 +486,12 @@ export const createRuntime = ({
 
   const spriteHandle = (run: Run, draft: SpriteDraft): SpriteHandle => {
     const { id, name, width, height, colorMode } = draft;
+    // Handles copy width, height and colorMode once, so a change to them needs a new handle.
+    const renew = (): SpriteHandle => {
+      const fresh = spriteHandle(run, draft);
+      run.handles.set(draft.id, fresh);
+      return fresh;
+    };
     return {
       cel: (layer, frame = 0) => celHandle(run, draft, layer, frame),
       cels: (layer) => {
@@ -490,6 +512,12 @@ export const createRuntime = ({
       },
       layers: () => draft.layers(),
       name,
+      palette: () => draft.palette(),
+      quantize: (colors, o) =>
+        draft.quantize(
+          Array.isArray(colors) ? colors : Object.values(colors ?? {}),
+          o
+        ),
       redo: (n) => draft.redo(n),
       resize: (w, h, o) => {
         for (const [layer, frame, pixels] of draft.resize(w, h, o ?? {})) {
@@ -500,10 +528,7 @@ export const createRuntime = ({
             draft
           );
         }
-        // Handles copy width and height once, so the new size needs a new handle.
-        const fresh = spriteHandle(run, draft);
-        run.handles.set(draft.id, fresh);
-        return fresh;
+        return renew();
       },
       save: async (path) => {
         const abs =
@@ -511,8 +536,23 @@ export const createRuntime = ({
         return draft.save(abs);
       },
       selection: () => draft.selection,
+      setColorMode: async (mode, o) => {
+        await draft.setColorMode(mode, o ?? {});
+        return renew();
+      },
       setFrames: (count, o = {}) => {
         draft.setFrames(count, o.duration);
+      },
+      setPalette: (colors, o) => {
+        if (Array.isArray(colors)) {
+          return draft.setPalette({ colors, remap: o?.remap });
+        }
+        if (colors && typeof colors === "object" && "from" in colors) {
+          return draft.setPalette(colors);
+        }
+        throw new Error(
+          'setPalette: pass an array of colours (edit s.palette(), or Object.values(await palette("name"))) or { from: "art", max }.'
+        );
       },
       tag: (tagName, from, to, o) => {
         draft.tag(tagName, from, to, o ?? {});
@@ -567,7 +607,12 @@ export const createRuntime = ({
         openPath,
       });
       const existing = run.handles.get(draft.id);
-      if (existing) {
+      // undo, redo or a mode change can leave a handle's copied size or mode behind the draft.
+      const current =
+        existing?.width === draft.width &&
+        existing.height === draft.height &&
+        existing.colorMode === draft.colorMode;
+      if (existing && current) {
         return existing;
       }
       const handle = spriteHandle(run, draft);

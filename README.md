@@ -227,9 +227,9 @@ help(topic?): string
 - `palette` loads a named palette, or saves it when you pass colors.
 - `image` loads a PNG as pixels. See [Sprite sheets, GIFs and reference images](#sprite-sheets-gifs-and-reference-images).
 - `lib` saves, reads or lists helper code. See [Saved helper code](#saved-helper-code).
-- `help` has the topics `maps`, `animation`, `critique`, `conflicts`, `files`, `export` and `lib`.
+- `help` has the topics `maps`, `animation`, `critique`, `conflicts`, `files`, `export`, `lib` and `palette`.
 
-A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `tag(name, from, to, opts)`, `view(opts)`, `resize(width, height, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
+A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `tag(name, from, to, opts)`, `view(opts)`, `resize(width, height, opts)`, `palette()`, `setPalette(colors, opts)`, `setColorMode(mode, opts)`, `quantize(colors, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
 
 A `Cel` has `map`, `px`, `line`, `rect`, `ellipse`, `fill`, `outline`, `shift`, `copy`, `recolor`, `clear`, `read` and `bounds`. Drawing methods return the number of pixels changed. `bounds()` returns `[x, y, w, h]` of the non-transparent pixels, or `null` for an empty cel.
 
@@ -254,6 +254,26 @@ Rules:
 - `view()` writes a PNG and returns its path. With `critique: true`, the image shows color, grayscale values, silhouette and true size. `background: "#080707"` draws that color instead of the checkerboard.
 - Pixels that a drawing call puts outside the canvas are dropped. The result's `warnings` list each such call once, for example `map on "body"@0 dropped 12 pixels outside the 48x48 canvas`.
 - `s.resize(64, 64, { x, y })` changes the canvas size, not the scale of the art. The art moves by `(x, y)`. By default it stays at the bottom center, so a figure on a baseline stays on it. `resize` returns a handle with the new `width` and `height`, and it commits in the same undo step as the other edits. It needs extension 0.2.0 or later.
+
+### Palette, color mode and quantize
+
+`s.palette()` returns the sprite's own palette as hex strings. (The global `palette(name)` loads and saves named palettes in your workspace.)
+
+```js
+const s = await sprite();
+const report = s.quantize(await palette("hero")); // snap every pixel to the nearest color (OKLab)
+await s.setPalette(Object.values(await palette("hero")));
+const ix = await s.setColorMode("indexed", { dither: "none" });
+const p = ix.palette();
+await ix.setPalette([p[0], ...p.slice(1).reverse()], { remap: true }); // reorder, art unchanged
+return report.off; // colors that were off the palette, most pixels first
+```
+
+- `quantize(colors, { layer, dry })` edits the draft like a drawing call. It returns `{ pixels, cels, offColors, off }`, where `off` lists up to 32 off-palette colors with their pixel count and the color each became. `dry: true` only reports.
+- `setPalette(colors)` replaces the palette. To change one entry, edit the list from `palette()` and pass it back. On an indexed sprite, pixels keep their index by default, so they take the new colors. `{ remap: true }` moves each pixel to the entry with its old color instead, which keeps the art unchanged.
+- `setPalette({ from: "art", max: 16 })` builds a palette from an RGB sprite's art with Aseprite's color quantization.
+- `setColorMode("indexed" | "rgb" | "gray", { dither })` uses Aseprite's own conversion. `dither` is `"none"`, `"ordered"` or `"error"`. It returns a handle with the new `colorMode`.
+- `setPalette` and `setColorMode` act at once: pending edits commit first, and each change is its own undo step. They need extension 0.4.0.
 
 ### Saved helper code
 
@@ -304,7 +324,7 @@ See [DISCLAIMER.md](DISCLAIMER.md).
 
 ## Undo and conflicts
 
-Each program is one undo step in Aseprite. Press Ctrl+Z (Cmd+Z on macOS) to undo the whole program.
+Each program is one undo step in Aseprite. Press Ctrl+Z (Cmd+Z on macOS) to undo the whole program. `setPalette` and `setColorMode` add their own undo steps.
 
 The program edits a private draft of the sprite. At commit, the daemon compares each cel it wrote with what Aseprite holds now. If you changed the same cel meanwhile, the daemon merges both edits. Where you both changed the same pixel, your edit wins. The commit result reports `merged` cels and `lost` pixels. After three failed retries, the commit fails and the agent runs the program again.
 
@@ -324,7 +344,7 @@ npm run fix          # apply safe fixes, then rerun the tests
 
 `node --test` also runs `test/aseprite.test.ts`. It runs `test/aseprite-handlers.lua` in a real Aseprite in batch mode, and it skips when it cannot find the app. Set `ASEPRITE=/path/to/aseprite` to point to the binary.
 
-`npm run build` writes `dist/aseprite-mcp.aseprite-extension` (currently extension `0.3.0`).
+`npm run build` writes `dist/aseprite-mcp.aseprite-extension` (currently extension `0.4.0`).
 
 The icon and banner in `assets/` come from `scripts/art.lua`. To draw them again, run `aseprite -b --script scripts/art.lua`. It writes the `.aseprite` sources, scaled PNGs and the animated banner GIF.
 
@@ -343,7 +363,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | `src/raster.ts`, `src/color.ts` | Native pixel drawing operations and OKLCH/hex color math |
 | `src/files.ts`, `src/library.ts` | Injectable `Workspace` storage (path sandboxing, tokens, views, backups, palettes) and saved libraries |
 | `src/tailnet.ts` | Tailscale Serve integration and LAN/tailnet address discovery |
-| `extension/` | Aseprite Lua plugin (`0.3.0`) |
+| `extension/` | Aseprite Lua plugin (`0.4.0`) |
 
 ## License
 

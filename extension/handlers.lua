@@ -1,6 +1,6 @@
 -- The commands the daemon sends. Pixels cross only as Image.bytes strings: full-canvas, in the sprite's mode.
 
-local M = { VERSION = "0.3.0" }
+local M = { VERSION = "0.4.0" }
 
 local STRUCTURE = "\0structure:"
 
@@ -130,6 +130,13 @@ local function hexColor(c)
   return string.format("#%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha)
 end
 
+local function paletteOf(sprite)
+  local out = {}
+  local source = sprite.palettes[1]
+  for i = 0, #source - 1 do out[#out + 1] = hexColor(source:getColor(i)) end
+  return out
+end
+
 local function parseColor(hex)
   local h = tostring(hex):gsub("^#", "")
   if #h == 6 then h = h .. "ff" end
@@ -219,9 +226,7 @@ function handlers.snapshot(args)
   }
   if app.fs.isFile(sprite.filename) then info.path = sprite.filename end
 
-  local palette = {}
-  local source = sprite.palettes[1]
-  for i = 0, #source - 1 do palette[#palette + 1] = hexColor(source:getColor(i)) end
+  local palette = paletteOf(sprite)
 
   local blank = blankBytes(sprite)
   local layers, cels, blobs = {}, {}, {}
@@ -259,6 +264,82 @@ function handlers.snapshot(args)
     result.selection = { b.x, b.y, b.width, b.height }
   end
   return result, blobs
+end
+
+-- Commands such as ChangePixelFormat act on the active sprite; the artist's active sprite comes back after.
+local function withActive(sprite, fn)
+  local active = app.activeSprite
+  app.activeSprite = sprite
+  local ok, err = pcall(fn)
+  if active then app.activeSprite = active end
+  if not ok then error(err, 0) end
+end
+
+-- map[i + 1] is the new index for old index i. Linked cels share one image, so each image is remapped once.
+local function remapCels(sprite, map)
+  local lut = {}
+  for i = 0, 255 do
+    local to = map[i + 1]
+    if math.type(to) ~= "integer" or to < 0 or to > 255 then to = i end
+    lut[string.char(i)] = string.char(to)
+  end
+  local seen, cels = {}, {}
+  for _, cel in ipairs(sprite.cels) do
+    local id = cel.image.id
+    if not cel.layer.isTilemap and not seen[id] then
+      seen[id] = true
+      cels[#cels + 1] = cel
+    end
+  end
+  for _, cel in ipairs(cels) do
+    local img = cel.image
+    local out = Image(img.spec)
+    out.bytes = (img.bytes:gsub(".", lut))
+    cel.image = out
+  end
+end
+
+-- Replaces the palette as one undo step; `remap` moves indexed pixels to new indices. from = "art" builds the
+-- palette from an RGB sprite's pixels with Aseprite's colour quantization instead.
+function handlers.palette(args)
+  local sprite = resolve(args.sprite)
+  if args.from == "art" then
+    if sprite.colorMode ~= ColorMode.RGB then fail("A palette from the art needs an RGB sprite.") end
+    local max = math.tointeger(args.max) or 256
+    withActive(sprite, function() app.command.ColorQuantization { ui = false, maxColors = max, withAlpha = true } end)
+    return { palette = paletteOf(sprite) }
+  end
+  local colors = args.colors
+  if type(colors) ~= "table" or #colors < 1 or #colors > 256 then fail("palette needs 1 to 256 colours.") end
+  local parsed = {}
+  for i, hex in ipairs(colors) do
+    local ok, c = pcall(parseColor, hex)
+    if not ok then fail("Bad colour '" .. tostring(hex) .. "'.") end
+    parsed[i] = c
+  end
+  app.transaction("MCP: palette", function()
+    local p = Palette(#parsed)
+    for i, c in ipairs(parsed) do p:setColor(i - 1, c) end
+    sprite:setPalette(p)
+    if type(args.remap) == "table" and sprite.colorMode == ColorMode.INDEXED then remapCels(sprite, args.remap) end
+  end)
+  return { palette = paletteOf(sprite) }
+end
+
+local DITHERS = { none = "none", ordered = "ordered", error = "error-diffusion" }
+
+-- Aseprite's own colour mode change: indexed maps every pixel to the nearest palette colour.
+function handlers.color_mode(args)
+  local sprite = resolve(args.sprite)
+  if not MODES[args.mode] then fail("Unknown colour mode '" .. tostring(args.mode) .. "'.") end
+  local dither = DITHERS[args.dither or "none"] or fail("Unknown dither '" .. tostring(args.dither) .. "'.")
+  if modeOf(sprite) ~= args.mode then
+    withActive(sprite, function()
+      app.command.ChangePixelFormat { ui = false, format = args.mode, dithering = dither }
+    end)
+  end
+  if modeOf(sprite) ~= args.mode then fail("Aseprite did not change the colour mode to " .. args.mode .. ".") end
+  return { colorMode = modeOf(sprite) }
 end
 
 local ops = {}

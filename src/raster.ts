@@ -8,6 +8,7 @@ import {
   rgbToOklch,
   oklchToRgb,
   hueToward,
+  nearestColor,
   SHADOW_HUE,
 } from "./color.ts";
 
@@ -820,3 +821,69 @@ export const colors = (cv: Canvas, max = 32): string[] => {
     .slice(0, max)
     .map(([key]) => formatHex(unpackKey(key)));
 };
+
+/** Maps a visible pixel key to the key of its nearest palette colour; built once per palette. */
+export type Snap = (key: number) => number;
+
+/** The nearest-colour lookup for quantize(), by OKLab distance; it caches each source colour. */
+export const snapTo = (palette: readonly string[]): Snap => {
+  const keys = palette.map((c) => keyOf(rgba(c)));
+  const nearest = nearestColor(palette);
+  if (!keys.some((k) => k !== 0)) {
+    throw new Error("quantize: the palette needs at least one visible colour.");
+  }
+  const exact = new Set(keys);
+  const cache = new Map<number, number>();
+  return (key) => {
+    if (exact.has(key)) {
+      return key;
+    }
+    let to = cache.get(key);
+    if (to === undefined) {
+      to = keys[nearest(...unpackKey(key))];
+      cache.set(key, to);
+    }
+    return to;
+  };
+};
+
+/** Pixels per source colour that quantize() moved: from key -> { to key, pixels }. */
+export type OffPalette = Map<number, { to: number; pixels: number }>;
+
+/**
+ * Snap every visible pixel to its nearest palette colour. Counts each moved pixel in `off` under its old colour;
+ * with apply false it only counts. Returns the pixels that changed (or would change).
+ */
+export const quantize = (
+  cv: Canvas,
+  snap: Snap,
+  off: OffPalette,
+  apply = true
+): number => {
+  const d = cv.data;
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const key = keyAt(d, i);
+    if (key === 0) {
+      continue;
+    }
+    const to = snap(key);
+    if (to === key) {
+      continue;
+    }
+    n += 1;
+    const seen = off.get(key);
+    if (seen) {
+      seen.pixels += 1;
+    } else {
+      off.set(key, { pixels: 1, to });
+    }
+    if (apply) {
+      d.set(unpackKey(to), i);
+    }
+  }
+  return n;
+};
+
+/** "#rrggbb" (or "#rrggbbaa") of a pixel key. */
+export const hexOfKey = (key: number): string => formatHex(unpackKey(key));
