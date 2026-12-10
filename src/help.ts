@@ -201,7 +201,7 @@ const TOPICS: Record<HelpTopic, string> = {
   library fails before anything runs.
 - Write libraries as function declarations and consts: function blob(c, x, y) { ... }. Pass cels in as arguments.
   A library cannot return at the top level. Do not declare a name in the program that a library already declares.
-- Error lines point at the program, or name the library and its line: (library 'style', line 8, col 10).
+- Error lines point at the program, or name the library and its line: at paint (<library 'style'>:8:10).
 - Libraries are files in ~/.config/aseprite-mcp/lib (ASEPRITE_MCP_LIB_DIR). Saving again replaces the file.`,
 
   lint: `Lint

@@ -44,7 +44,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "psychoscript": "0.3.0",
+    "psychoscript": "0.16.0",
     "ws": "^8.21.0"
   },
   "devDependencies": {
