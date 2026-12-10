@@ -228,6 +228,92 @@ case("layer ops handle groups, below, rename and remove", function()
   check(r.reason == "structure", "duplicate layer")
 end)
 
+local function layerPaths(id)
+  local paths = {}
+  for i, l in ipairs(snap(id).result.layers) do paths[i] = l.path end
+  return paths
+end
+
+case("layer.add makes groups and layer.move moves layers into and out of them", function()
+  local id = call("new_sprite", { width = 2, height = 2 }).spriteId
+  local r = call("commit", {
+    sprite = id, label = "groups",
+    ops = {
+      { op = "layer.add", path = "body", group = true },
+      { op = "layer.add", path = "body/arm" },
+      { op = "layer.add", path = "body/leg", below = "body/arm" },
+      { op = "layer.move", path = "Layer 1", parent = "body", below = "body/leg" },
+    },
+    writes = { { layer = "body/arm", frame = 0, next = 0 } },
+  }, { rgbaCanvas(2, 2, { { 1, 1, RED } }) })
+  check(r.applied, "applied: " .. tostring(r.message))
+  same(layerPaths(id), { "body/Layer 1", "body/leg", "body/arm", "body" }, "into the group")
+  check(snap(id).result.layers[4].group == true, "group flag")
+
+  r = call("commit", {
+    sprite = id, label = "out",
+    ops = { { op = "layer.move", path = "body/arm", parent = "" }, { op = "layer.set", path = "body", visible = false } },
+    writes = {},
+  })
+  check(r.applied, "move out: " .. tostring(r.message))
+  same(layerPaths(id), { "body/Layer 1", "body/leg", "body", "arm" }, "out of the group, on top")
+  check(celBytes(snap(id), "arm", 0) == rgbaCanvas(2, 2, { { 1, 1, RED } }), "the cel moved with its layer")
+
+  for _, bad in ipairs({
+    { op = { op = "layer.move", path = "body", parent = "body" }, msg = "into itself" },
+    { op = { op = "layer.move", path = "arm", parent = "body/leg" }, msg = "is not a group" },
+    { op = { op = "layer.move", path = "arm", parent = "", below = "body/leg" }, msg = "is not inside" },
+    { op = { op = "layer.set", path = "body", opacity = 10 }, msg = "has no opacity" },
+    { op = { op = "layer.add", path = "nope/x" }, msg = "does not exist" },
+  }) do
+    r = call("commit", { sprite = id, label = "bad", ops = { bad.op }, writes = {} })
+    check(r.reason == "structure" and r.message:find(bad.msg, 1, true), bad.msg .. ": " .. tostring(r.message))
+  end
+end)
+
+case("frames.insert and frames.remove shift cels and tags the way Aseprite does", function()
+  local id = call("new_sprite", { width = 1, height = 1 }).spriteId
+  local px = function(c) return rgbaCanvas(1, 1, { { 0, 0, c } }) end
+  local r = call("commit", {
+    sprite = id, label = "seed",
+    ops = {
+      { op = "frames.set", count = 4, durations = { 100, 100, 100, 100 } },
+      { op = "tag.set", name = "a", from = 0, to = 1, direction = "forward" },
+      { op = "tag.set", name = "b", from = 2, to = 3, direction = "forward" },
+    },
+    writes = { { layer = "Layer 1", frame = 2, next = 0 } },
+  }, { px(RED) })
+  check(r.applied, "seed: " .. tostring(r.message))
+
+  r = call("commit", {
+    sprite = id, label = "insert",
+    ops = { { op = "frames.insert", at = 2, count = 2, durations = { 50, 60 } } },
+    writes = { { layer = "Layer 1", frame = 2, next = 0 } },
+  }, { px(BLUE) })
+  check(r.applied, "insert: " .. tostring(r.message))
+  local s = snap(id)
+  local d = {}
+  for i, f in ipairs(s.result.frames) do d[i] = f.duration end
+  same(d, { 100, 100, 50, 60, 100, 100 }, "durations")
+  same(s.result.tags, {
+    { name = "a", from = 0, to = 3, direction = "forward" },
+    { name = "b", from = 4, to = 5, direction = "forward" },
+  }, "a grows over the new frames, b shifts")
+  check(celBytes(s, "Layer 1", 4) == px(RED), "the old frame 2 cel is now on frame 4")
+  check(celBytes(s, "Layer 1", 2) == px(BLUE), "the write landed on the new frame")
+
+  r = call("commit", { sprite = id, label = "rm", ops = { { op = "frames.remove", at = 4, count = 2 } }, writes = {} })
+  check(r.applied, "remove: " .. tostring(r.message))
+  s = snap(id)
+  check(#s.result.frames == 4 and celBytes(s, "Layer 1", 4) == nil, "frames 4-5 removed")
+  same(s.result.tags, { { name = "a", from = 0, to = 3, direction = "forward" } }, "b had no frames left")
+
+  r = call("commit", { sprite = id, label = "all", ops = { { op = "frames.remove", at = 0, count = 4 } }, writes = {} })
+  check(r.reason == "structure", "cannot remove every frame")
+  r = call("commit", { sprite = id, label = "far", ops = { { op = "frames.insert", at = 9, count = 1, durations = { 1 } } }, writes = {} })
+  check(r.reason == "structure", "insert past the end")
+end)
+
 case("indexed sprite round-trips index bytes", function()
   local id = call("new_sprite", { width = 3, height = 2, colorMode = "indexed" }).spriteId
   local s = snap(id)

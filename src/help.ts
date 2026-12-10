@@ -10,14 +10,15 @@ ramp(base: string, keys: string, o?: { hueShift?: number }): Record<string, stri
 palette(name, colors?): Promise<Record<string, string>>  // load, or save with colors, a named palette
 lib(name?, code?): Promise<string[] | string>  // save helper code: lib(name, code); read: lib(name); list: lib()
 use(name): void  // top-level use("style") puts a saved library's functions in scope; see help("lib")
-help(topic?): string  // topics: maps, animation, critique, conflicts, files, export, lib
+help(topic?): string  // topics: maps, animation, layers, critique, conflicts, files, export, lib
 
 Sprite { id, name, width, height, colorMode
   layers(): string[]  // paths, bottom to top; "group/child"
   frames(): number; selection(): Rect | null
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
-  layer(name, o?: { below?, visible?, opacity? (0-255), rename?, remove? }): void  // unknown name = new layer
+  layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), rename?, remove?, recursive? }): void  // unknown name = new layer; see help("layers")
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
+  frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert n empty frames before i; tags shift
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong" }): void
   view(o?: { frame?: number | "all"; rect?: Rect; scale?: number; critique?: boolean; background?: "#080707" }): Promise<{ path, width, height }>  // background replaces the checkerboard
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
@@ -58,6 +59,7 @@ return await s.view({ critique: true })`;
 
 type HelpTopic =
   | "animation"
+  | "layers"
   | "conflicts"
   | "critique"
   | "export"
@@ -73,6 +75,11 @@ const TOPICS: Record<HelpTopic, string> = {
   and recolor() work the same way per cel.
 - Put parts that move independently (head, arm, effect) on their own layer: s.layer("arm") creates it.
 - s.tag("run", 0, 7, { direction: "pingpong" }) names a frame range.
+- s.frame(2, { insert: 1 }) puts one empty frame before frame 2; later frames, their cels and tags move up by one.
+  s.frame(2, { remove: true }) deletes frame 2; s.frame(0, { moveTo: 3 }) moves frame 0 so it becomes frame 3;
+  s.frame(1, { duration: 200 }) sets one frame's duration. With insert, duration applies to the new frames.
+- Tags follow Aseprite's rules: a frame inserted right after a tag's last frame joins that tag, and a tag whose
+  frames are all removed is deleted. moveTo is a remove then an insert. Check s.tags and fix with s.tag().
 - Check motion with s.view({ frame: "all" }): every frame side by side in one image.
 - The whole animation still commits as one undo step when the program returns.`,
 
@@ -131,6 +138,20 @@ const TOPICS: Record<HelpTopic, string> = {
 - Lost or unsaved work: the daemon keeps automatic backup copies after each commit.
 - Keep sprites small: 16x16 to 64x64 is typical pixel art.`,
 
+  layers: `Layers and groups
+- s.layers() lists paths bottom to top; a group follows its children: ["body/leg", "body/arm", "body", "bg"].
+- s.layer("bg") makes a layer when the name is new. s.layer("body", { group: true }) makes a group;
+  s.layer("body/arm") or s.layer("arm", { parent: "body" }) makes a layer on top inside it.
+- A bare name finds a layer anywhere in the tree when exactly one layer has that name: s.cel("arm") is
+  "body/arm". When several match, the call fails and lists the paths; pass the full path.
+- Move a layer (or a whole group) into a group with { parent: "body" }, to the top level with { parent: null }, and
+  under another layer with { below: "body/leg" }, which also moves it into that layer's group. The cels move with it.
+- Groups have no cels: draw on the layers inside them. visible and rename work on a group; opacity does not,
+  because Aseprite groups have none. A hidden group hides everything in it in view() and export().
+- { remove: true } removes a layer or an empty group. A group with layers inside needs
+  { remove: true, recursive: true }, which removes everything in it; or move the layers out first.
+- Groups, moves and frame(i, { insert, remove, moveTo }) need Aseprite extension 0.4.0.`,
+
   lib: `Saved helper code (lib / use)
 - await lib("style", code) saves code as a library (a-z, 0-9, _ and -, at most 40 characters). The code is parsed
   first; a syntax error names the line and nothing is saved. lib("style") returns the source; lib() lists the names.
@@ -170,6 +191,7 @@ const TOPICS: Record<HelpTopic, string> = {
 const TOPIC_ORDER: readonly HelpTopic[] = [
   "maps",
   "animation",
+  "layers",
   "critique",
   "conflicts",
   "files",

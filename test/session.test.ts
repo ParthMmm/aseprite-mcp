@@ -317,3 +317,150 @@ test("changes() reports artist edits once and list() summarises open sprites", a
   assert.deepEqual(pixel(d.flatten(0).data, 4, 0, 0), R);
   assert.deepEqual(pixel(d.flatten(0).data, 4, 3, 3), T);
 });
+
+const paths = (link: FakeLink, id: number) =>
+  link.sprite(id).state.layers.map((l) => l.path);
+
+test("group layers: create, nest, move in and out mid-program, and commit cels to the moved paths", async () => {
+  const { link, store } = setup();
+  const s = store.openSession();
+  const d = await s.open({ new: [2, 1] });
+  d.layer("body", { group: true });
+  d.layer("body/arm");
+  d.layer("leg", { below: "body/arm", parent: "body" });
+  d.writable("arm", 0).set(R, 0);
+  d.layer("Layer 1", { parent: "body" });
+  assert.deepEqual(d.layers(), [
+    "body/leg",
+    "body/arm",
+    "body/Layer 1",
+    "body",
+  ]);
+  d.layer("arm", { parent: null });
+  d.writable("arm", 0).set(G, 4);
+  assert.deepEqual(d.layers(), ["body/leg", "body/Layer 1", "body", "arm"]);
+  await d.commit("groups");
+
+  assert.deepEqual(paths(link, d.id), d.layers());
+  assert.equal(link.sprite(d.id).state.layers[2].group, true);
+  assert.deepEqual(pixel(celRgba(link, d.id, "arm"), 2, 0, 0), R);
+  assert.deepEqual(pixel(celRgba(link, d.id, "arm"), 2, 1, 0), G);
+  assert.equal(celRgba(link, d.id, "body/arm"), null);
+});
+
+test("group layers refuse ambiguous names, cels, opacity, cycles and non-recursive removal", async () => {
+  const { link, store } = setup();
+  const s = store.openSession();
+  const d = await s.open({ new: [2, 1] });
+  d.layer("a", { group: true });
+  d.layer("b", { group: true });
+  d.layer("a/x");
+  d.layer("b/x");
+  d.writable("b/x", 0).set(R, 0);
+  assert.throws(
+    () => d.writable("x", 0),
+    /'x' matches 2 layers: a\/x, b\/x\. Pass the full path\./u
+  );
+  assert.throws(() => d.layer("x", { visible: false }), /matches 2 layers/u);
+  assert.throws(
+    () => d.writable("a", 0),
+    /'a' is a group layer and has no cels/u
+  );
+  assert.throws(() => d.readable("a", 0), /group layer/u);
+  assert.throws(() => d.layer("a", { opacity: 10 }), /groups have no opacity/u);
+  assert.throws(() => d.layer("a", { parent: "a" }), /into itself/u);
+  assert.throws(() => d.layer("a/x", { parent: "Layer 1" }), /not a group/u);
+  assert.throws(() => d.layer("Layer 1", { group: true }), /not a group/u);
+  assert.throws(() => d.layer("nope/y"), /Unknown layer 'nope'/u);
+  assert.throws(() => d.layer("b", { remove: true }), /recursive: true/u);
+
+  d.layer("a/x", { parent: "" });
+  assert.throws(() => d.layer("b/x", { parent: "" }), /'x' already exists/u);
+  d.layer("b", { recursive: true, remove: true });
+  d.layer("a", { remove: true });
+  await d.commit("cleanup");
+  assert.deepEqual(paths(link, d.id), ["Layer 1", "x"]);
+});
+
+test("a hidden group hides its children in flatten", async () => {
+  const { store } = setup();
+  const d = await store.openSession().open({ new: [1, 1] });
+  d.layer("g", { group: true });
+  d.layer("g/top");
+  d.writable("Layer 1", 0).set(R, 0);
+  d.writable("g/top", 0).set(G, 0);
+  assert.deepEqual([...d.flatten(0).data], G);
+  d.layer("g", { visible: false });
+  assert.deepEqual([...d.flatten(0).data], R);
+});
+
+test("frame(): insert, remove, moveTo and duration shift cels and tags like Aseprite", async () => {
+  const { link, store } = setup();
+  const s = store.openSession();
+  const d = await s.open({ new: [1, 1] });
+  d.setFrames(4, 100);
+  for (const [f, c] of [R, G, B, K].entries()) {
+    d.writable("Layer 1", f).set(c, 0);
+  }
+  d.tag("idle", 0, 1);
+  d.tag("walk", 2, 3);
+  await d.commit("seed");
+
+  // A draft edit made before the insert must follow its frame.
+  d.writable("Layer 1", 3).set(R, 0);
+  d.frame(2, { duration: 40, insert: 1 });
+  assert.deepEqual(d.durations, [100, 100, 40, 100, 100]);
+  assert.deepEqual(
+    d.tags.map((t) => [t.name, t.from, t.to]),
+    [
+      ["idle", 0, 2],
+      ["walk", 3, 4],
+    ]
+  );
+  d.writable("Layer 1", 2).set(G, 0);
+  await d.commit("insert");
+  const st = link.sprite(d.id).state;
+  assert.deepEqual(st.tags, d.tags);
+  assert.deepEqual(
+    st.frames.map((f) => f.duration),
+    d.durations
+  );
+  assert.deepEqual(
+    [0, 1, 2, 3, 4].map((f) =>
+      pixel(celRgba(link, d.id, "Layer 1", f), 1, 0, 0)
+    ),
+    [R, G, G, B, R]
+  );
+
+  d.frame(0, { moveTo: 4 });
+  d.frame(0, { remove: true });
+  d.frame(1, { duration: 70 });
+  await d.commit("shuffle");
+  const after = link.sprite(d.id).state;
+  assert.deepEqual(
+    after.frames.map((f) => f.duration),
+    [40, 70, 100, 100]
+  );
+  assert.deepEqual(after.tags, d.tags);
+  assert.deepEqual(
+    [0, 1, 2, 3].map((f) => pixel(celRgba(link, d.id, "Layer 1", f), 1, 0, 0)),
+    [G, B, R, R]
+  );
+
+  assert.throws(() => d.frame(9, { insert: 1 }), /index must be 0-4/u);
+  assert.throws(() => d.frame(0, { insert: 1, remove: true }), /one of/u);
+  assert.throws(() => d.frame(0, { moveTo: 9 }), /Frame 9 does not exist/u);
+});
+
+test("group layers and frame inserts need extension 0.4.0", async () => {
+  const { store } = setup({ extension: "0.3.0" });
+  const d = await store.openSession().open({ new: [1, 1] });
+  assert.throws(
+    () => d.layer("g", { group: true }),
+    /update the Aseprite extension to 0\.4\.0/u
+  );
+  assert.throws(() => d.frame(0, { insert: 1 }), /0\.4\.0/u);
+  d.layer("top");
+  d.frame(0, { duration: 50 });
+  assert.deepEqual(d.durations, [50]);
+});

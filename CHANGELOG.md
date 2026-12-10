@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Group layers: `s.layer("body", { group: true })`, layers inside groups by path or `{ parent }`, and moving layers into and out of groups with `{ parent }` and `{ below }`. A bare layer name that matches several layers fails and lists their paths. `view()` and `export()` composite each group on its own and skip hidden groups.
+- `s.frame(i, { insert, remove, moveTo, duration })` inserts, removes and moves frames in the middle of an animation; cels and tags move the way Aseprite moves them. `setFrames()` now updates `s.tags` the same way.
+- Staged layer and frame changes commit in the order the program made them. Aseprite extension `0.4.0` adds the `layer.move`, `frames.insert` and `frames.remove` commit ops and group creation; the daemon asks for it only when a program uses them.
 - The extension link accepts Aseprite's own `ws://` loopback `Origin` header, which Aseprite 1.3.18 on Linux sends. It still rejects browser origins and `ws://` origins on other hosts.
 
 ## 0.2.0

@@ -156,6 +156,69 @@ const renameLayer = (s: State, l: FakeLayer, rename: string) => {
   }
 };
 
+const parentOf = (path: string): string =>
+  path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+
+/** Puts a block of layers on top of `parent`, or under `below`, like handlers.lua's place(). */
+const placeBlock = (
+  s: State,
+  block: FakeLayer[],
+  parent: string,
+  below?: string
+): void => {
+  const rest = s.layers.filter((x) => !block.includes(x));
+  let at = rest.length;
+  if (below !== undefined) {
+    at = rest.findIndex((x) => within(x.path, below));
+  } else if (parent) {
+    at = rest.findIndex((x) => x.path === parent);
+  }
+  rest.splice(at, 0, ...block);
+  s.layers = rest;
+};
+
+/** Re-keys cels (and link groups) by frame; null drops the cel. */
+const shiftFrames = (s: State, to: (f: number) => number | null): void => {
+  const move = <V>(m: Map<string, V>, value: (v: V) => V): Map<string, V> => {
+    const out = new Map<string, V>();
+    for (const [k, v] of m) {
+      const at = k.lastIndexOf("@");
+      const f = to(Number(k.slice(at + 1)));
+      if (f !== null) {
+        out.set(key(k.slice(0, at), f), value(v));
+      }
+    }
+    return out;
+  };
+  s.cels = move(s.cels, (v) => v);
+  s.links = move(s.links, (v) => to(v) ?? v);
+};
+
+// Aseprite's tag rules, one frame at a time (see the frames.insert case in aseprite-handlers.lua).
+const insertFrame = (s: State, at: number, duration: number): void => {
+  shiftFrames(s, (f) => (f >= at ? f + 1 : f));
+  s.frames.splice(at, 0, { duration });
+  for (const t of s.tags) {
+    t.from += t.from >= at ? 1 : 0;
+    t.to += t.to >= at - 1 ? 1 : 0;
+  }
+};
+
+const removeFrame = (s: State, at: number): void => {
+  shiftFrames(s, (f) => {
+    if (f === at) {
+      return null;
+    }
+    return f > at ? f - 1 : f;
+  });
+  s.frames.splice(at, 1);
+  s.tags = s.tags.filter((t) => !(t.from === at && t.to === at));
+  for (const t of s.tags) {
+    t.from -= t.from > at ? 1 : 0;
+    t.to -= t.to >= at ? 1 : 0;
+  }
+};
+
 const resizeState = (
   s: State,
   op: Extract<Op, { op: "canvas.resize" }>
@@ -179,6 +242,80 @@ const resizeState = (
   s.height = op.height;
 };
 
+type Find = (path: string) => FakeLayer;
+
+const addLayer = (
+  s: State,
+  op: Extract<Op, { op: "layer.add" }>,
+  find: Find
+): void => {
+  if (s.layers.some((x) => x.path === op.path)) {
+    throw new StructureError(`layer '${op.path}' already exists`);
+  }
+  const parent = parentOf(op.path);
+  if (parent && !find(parent).group) {
+    throw new StructureError(`layer '${parent}' is not a group`);
+  }
+  if (op.below !== undefined) {
+    find(op.below);
+  }
+  const l = {
+    blend: "normal",
+    group: Boolean(op.group),
+    opacity: 255,
+    path: op.path,
+    visible: true,
+  };
+  s.layers.push(l);
+  placeBlock(s, [l], parent, op.below);
+};
+
+const moveLayer = (
+  s: State,
+  op: Extract<Op, { op: "layer.move" }>,
+  find: Find
+): void => {
+  const l = find(op.path);
+  if (within(op.parent, op.path)) {
+    throw new StructureError(`cannot move '${op.path}' into itself`);
+  }
+  if (op.parent && !find(op.parent).group) {
+    throw new StructureError(`layer '${op.parent}' is not a group`);
+  }
+  const block = s.layers.filter((x) => within(x.path, l.path));
+  placeBlock(s, block, op.parent, op.below);
+  const from = l.path;
+  const name = from.slice(from.lastIndexOf("/") + 1);
+  const to = op.parent ? `${op.parent}/${name}` : name;
+  for (const x of block) {
+    x.path = to + x.path.slice(from.length);
+  }
+  for (const [k, v] of s.cels.entries().toArray()) {
+    if (within(k.slice(0, k.lastIndexOf("@")), from)) {
+      s.cels.delete(k);
+      s.cels.set(to + k.slice(from.length), v);
+    }
+  }
+};
+
+const frameOp = (
+  s: State,
+  op: Extract<Op, { op: "frames.insert" | "frames.remove" }>
+): void => {
+  if (op.op === "frames.insert") {
+    for (const [i, ms] of op.durations.entries()) {
+      insertFrame(s, op.at + i, ms);
+    }
+    return;
+  }
+  if (op.count >= s.frames.length) {
+    throw new StructureError("frames.remove would leave no frames");
+  }
+  for (let i = 0; i < op.count; i += 1) {
+    removeFrame(s, op.at);
+  }
+};
+
 const applyOp = (s: State, op: Op) => {
   const find = (path: string): FakeLayer => {
     const l = s.layers.find((x) => x.path === path);
@@ -189,20 +326,11 @@ const applyOp = (s: State, op: Op) => {
   };
   switch (op.op) {
     case "layer.add": {
-      if (s.layers.some((x) => x.path === op.path)) {
-        throw new StructureError(`layer '${op.path}' already exists`);
-      }
-      const at =
-        op.below === undefined
-          ? s.layers.length
-          : s.layers.indexOf(find(op.below));
-      s.layers.splice(at, 0, {
-        blend: "normal",
-        group: false,
-        opacity: 255,
-        path: op.path,
-        visible: true,
-      });
+      addLayer(s, op, find);
+      return;
+    }
+    case "layer.move": {
+      moveLayer(s, op, find);
       return;
     }
     case "layer.set": {
@@ -229,12 +357,18 @@ const applyOp = (s: State, op: Op) => {
       return;
     }
     case "frames.set": {
-      s.frames = op.durations.map((duration) => ({ duration }));
-      for (const k of s.cels.keys()) {
-        if (Number(k.slice(k.lastIndexOf("@") + 1)) >= op.count) {
-          s.cels.delete(k);
-        }
+      while (s.frames.length < op.count) {
+        insertFrame(s, s.frames.length, 0);
       }
+      while (s.frames.length > op.count) {
+        removeFrame(s, s.frames.length - 1);
+      }
+      s.frames = op.durations.map((duration) => ({ duration }));
+      return;
+    }
+    case "frames.insert":
+    case "frames.remove": {
+      frameOp(s, op);
       return;
     }
     case "tag.set": {
@@ -267,7 +401,7 @@ const applyOp = (s: State, op: Op) => {
 };
 
 export const createFakeLink = ({
-  extension: initialExtension = "0.3.0",
+  extension: initialExtension = "0.4.0",
 }: FakeLinkOptions = {}): FakeLink => {
   let extension = initialExtension;
   const sprites = new Map<number, Entry>();

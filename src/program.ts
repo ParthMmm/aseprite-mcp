@@ -22,6 +22,7 @@ import type {
   ArtistChange,
   CommitInfo,
   DiscardedSprite,
+  FrameOptions,
   LayerOptions,
   SpriteDraft,
   SpriteSession,
@@ -148,6 +149,7 @@ export interface SpriteHandle {
   changes: () => Promise<ArtistChange[]>;
   commit: (label?: unknown) => Promise<CommitInfo>;
   export: (nameOrPath: unknown, o?: ExportOptions) => Promise<ExportResult>;
+  frame: (index: number, o?: FrameOptions) => void;
   frames: () => number;
   layer: (name: string, o?: LayerOptions) => void;
   layers: () => string[];
@@ -482,6 +484,9 @@ export const createRuntime = ({
       colorMode,
       commit: (label = "checkpoint") => draft.commit(String(label)),
       export: (nameOrPath, o) => exportSprite(draft, nameOrPath, o),
+      frame: (index, o) => {
+        draft.frame(index, o ?? {});
+      },
       frames: () => draft.frames(),
       height,
       id,

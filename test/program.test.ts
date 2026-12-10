@@ -316,12 +316,45 @@ test("changes() reports the artist's edits once", async () => {
   ]);
 });
 
+test("programs build groups and insert frames through the sprite handle", async () => {
+  const { link, run } = await setup();
+  const r = pass(
+    await run(`const s = await sprite({ new: [2, 2] })
+s.setFrames(2)
+s.tag("loop", 0, 1)
+s.layer("body", { group: true })
+s.layer("arm", { parent: "body" })
+s.cel("arm", 1).px([[0, 0, "#ff0000"]])
+s.frame(1, { insert: 1 })
+s.layer("body", { visible: false })
+return { layers: s.layers(), frames: s.frames(), view: (await s.view({ frame: 2, scale: 1 })).width }`)
+  );
+  assert.deepEqual(r.value, {
+    frames: 3,
+    layers: ["Layer 1", "body/arm", "body"],
+    view: 2,
+  });
+  const st = link.sprite(1).state;
+  assert.deepEqual(st.tags, [
+    { direction: "forward", from: 0, name: "loop", to: 2 },
+  ]);
+  assert.equal(opaque(cel(link, 1, "body/arm", 2)), 1);
+  assert.equal(st.layers[2].visible, false);
+});
+
 test("DESCRIPTION stays under 5,500 characters and help topics resolve", () => {
   assert.ok(
     DESCRIPTION.length < 5500,
     `DESCRIPTION is ${DESCRIPTION.length} characters`
   );
-  for (const t of ["maps", "animation", "critique", "conflicts", "files"]) {
+  for (const t of [
+    "maps",
+    "animation",
+    "layers",
+    "critique",
+    "conflicts",
+    "files",
+  ]) {
     assert.ok(help(t).length > 200, t);
   }
   assert.throws(() => help("nope"), /Topics: maps/u);
