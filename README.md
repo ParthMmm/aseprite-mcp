@@ -227,9 +227,11 @@ help(topic?): string
 - `palette` loads a named palette, or saves it when you pass colors.
 - `image` loads a PNG as pixels. See [Sprite sheets, GIFs and reference images](#sprite-sheets-gifs-and-reference-images).
 - `lib` saves, reads or lists helper code. See [Saved helper code](#saved-helper-code).
-- `help` has the topics `maps`, `animation`, `critique`, `conflicts`, `files`, `export`, `lib` and `palette`.
+- `help` has the topics `maps`, `animation`, `layers`, `critique`, `view`, `conflicts`, `files`, `export`, `lib` and `palette`.
 
-A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `tag(name, from, to, opts)`, `view(opts)`, `resize(width, height, opts)`, `palette()`, `setPalette(colors, opts)`, `setColorMode(mode, opts)`, `quantize(colors, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
+A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `frame(index, opts)`, `tag(name, from, to, opts)`, `view(opts)`, `resize(width, height, opts)`, `palette()`, `setPalette(colors, opts)`, `setColorMode(mode, opts)`, `quantize(colors, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
+
+`layer(name, { blend })` sets a layer's blend mode: one of Aseprite's modes in lowercase, such as `"multiply"`, `"screen"`, `"overlay"` or `"color_dodge"` (all 19 are in `help("layers")`). Views and exports draw each mode with Aseprite's own formulas. It needs extension `0.4.0`.
 
 A `Cel` has `map`, `px`, `line`, `rect`, `ellipse`, `fill`, `outline`, `shift`, `copy`, `recolor`, `clear`, `read` and `bounds`. Drawing methods return the number of pixels changed. `bounds()` returns `[x, y, w, h]` of the non-transparent pixels, or `null` for an empty cel.
 
@@ -251,9 +253,12 @@ Rules:
 - A throw or a timeout commits nothing. Call `await s.commit("label")` for a checkpoint that survives a later throw.
 - Do not loop over single pixels in JavaScript. Use `map`, `rect`, `fill` and `shift`.
 - Return only what you need, such as counts or a few rows.
-- `view()` writes a PNG and returns its path. With `critique: true`, the image shows color, grayscale values, silhouette and true size. `background: "#080707"` draws that color instead of the checkerboard.
+- `view()` writes a PNG and returns its path. With `critique: true`, the image shows color, grayscale values, silhouette and true size. `background: "#080707"` draws that color instead of the checkerboard. `grid: true` (or `grid: 16`) draws a pixel grid at scale 4 and up, `rulers: true` adds labelled margins in sprite coordinates (they follow `rect`), and `onion: 2` (or `[before, after]`) shows neighbouring frames as faded red and blue ghosts. The filmstrip (`frame: "all"`) keeps only the grid; `critique: true` ignores all three. See `help("view")`.
 - Pixels that a drawing call puts outside the canvas are dropped. The result's `warnings` list each such call once, for example `map on "body"@0 dropped 12 pixels outside the 48x48 canvas`.
 - `s.resize(64, 64, { x, y })` changes the canvas size, not the scale of the art. The art moves by `(x, y)`. By default it stays at the bottom center, so a figure on a baseline stays on it. `resize` returns a handle with the new `width` and `height`, and it commits in the same undo step as the other edits. It needs extension 0.2.0 or later.
+- `s.layer("body", { group: true })` makes a group. `s.layer("body/arm")` or `s.layer("arm", { parent: "body" })` makes a layer inside it. `{ parent: "body" }`, `{ parent: null }` and `{ below: "body/leg" }` move an existing layer, with its cels, into a group, to the top level or under another layer. In `s.layer()` a name without `/` is a top-level layer. `s.cel("arm")` and `s.cels("arm")` find `"body/arm"` when no top-level layer is called `"arm"` and only one layer has that name; when several do, the call fails and lists their paths. Groups have no cels and no opacity. In `view()` and `export()`, each layer inside a group blends straight onto the layers below the group, and a hidden group hides its layers. Removing a group that holds layers needs `{ remove: true, recursive: true }`.
+- `s.frame(2, { insert: 1 })` inserts an empty frame before frame 2, and later frames, cels and tags move up. `{ remove: true }` deletes a frame, `{ moveTo: 3 }` moves it, and `{ duration: 120 }` sets its duration. Tags follow Aseprite: a frame inserted right after a tag's last frame joins the tag, and a tag that loses all its frames is deleted.
+- Groups, layer moves and `frame()` with `insert`, `remove` or `moveTo` need extension 0.4.0 or later.
 
 ### Palette, color mode and quantize
 
@@ -368,3 +373,5 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 ## License
 
 Public domain under [the Unlicense](LICENSE). Use, copy, change and sell it for any purpose, with no conditions and no attribution needed.
+
+One file has its own licence: `src/blend.ts` ports Aseprite's blend functions and pixman's rounding helpers, so it is under the MIT license, with the copyright and permission notice at the top of the file.
