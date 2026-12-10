@@ -264,6 +264,26 @@ test("sockets with a browser Origin header are denied", () =>
     ws.close();
   }));
 
+test("Aseprite's own ws:// loopback Origin is allowed", () =>
+  withLink({}, async (link) => {
+    const { port } = link.status();
+    const { ws, outcome } = await fakeExtension(port, {
+      headers: { origin: `ws://127.0.0.1:${port}` },
+    });
+    assert.equal(outcome, "welcome");
+    assert.equal(link.status().connected, true);
+    ws.close();
+  }));
+
+test("ws:// Origins on other hosts are denied", () =>
+  withLink({}, async (link) => {
+    const { ws, outcome } = await fakeExtension(link.status().port, {
+      headers: { origin: "ws://evil.example:9123" },
+    });
+    assert.equal(outcome, "denied");
+    ws.close();
+  }));
+
 test("a timeout probes liveness with Ping/Pong and closes an unresponsive socket", () =>
   withLink({ livenessTimeoutMs: 80, timeoutMs: 40 }, async (link) => {
     // Alive socket answers Ping with Pong and stays connected after a slow command times out.

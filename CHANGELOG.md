@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The extension link accepts Aseprite's own `ws://` loopback `Origin` header, which Aseprite 1.3.18 on Linux sends. It still rejects browser origins and `ws://` origins on other hosts.
+
 ## 0.2.0
 
 - TypeScript source execution on Node.js 24+ (and Bun support) with no server build step, plus strict `tsc` and Ultracite (`oxlint` + `oxfmt`) checks.
