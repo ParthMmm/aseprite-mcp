@@ -409,3 +409,50 @@ test("aborting a program stops execution and discards uncommitted edits", async 
   assert.deepEqual(rBad.discarded, [{ cels: 1, sprite: 1 }]);
   assert.equal(cel(link, 1), undefined);
 });
+
+test("export json: aseprite writes Aseprite's sheet data with scaled slices", async () => {
+  const { dir, run } = await setup();
+  const out = nodePath.join(dir, "hero");
+  const r = pass(
+    await run(`
+const s = await sprite({ new: [8, 8] })
+s.slice("hit box", { bounds: [1, 2, 4, 4], center: [1, 1, 2, 2], pivot: [2, 4] })
+s.tag("all", 0, 0)
+const list = s.slices()
+const e = await s.export(${JSON.stringify(out)}, { json: "aseprite", scale: 2 })
+return { list, json: e.json }`)
+  );
+  const value = r.value as { json: string; list: unknown };
+  assert.deepEqual(value.list, [
+    {
+      bounds: [1, 2, 4, 4],
+      center: [1, 1, 2, 2],
+      name: "hit box",
+      pivot: [2, 4],
+    },
+  ]);
+  const data = JSON.parse(await readFile(value.json, "utf-8"));
+  assert.equal(data.frames[0].filename, "Sprite-1");
+  assert.deepEqual(data.frames[0].frame, { h: 16, w: 16, x: 0, y: 0 });
+  assert.equal(data.meta.version, "1.3.18-x64");
+  assert.deepEqual(data.meta.frameTags, [
+    { color: "#000000ff", direction: "forward", from: 0, name: "all", to: 0 },
+  ]);
+  assert.deepEqual(data.meta.slices, [
+    {
+      keys: [
+        {
+          bounds: { h: 8, w: 8, x: 2, y: 4 },
+          center: { h: 4, w: 4, x: 2, y: 2 },
+          frame: 0,
+          pivot: { x: 4, y: 8 },
+        },
+      ],
+      name: "hit box",
+    },
+  ]);
+  const bad = fail(
+    await run(`const s = await sprite(); await s.export("x", { json: "xml" })`)
+  );
+  assert.match(bad.error.message, /json must be "default" or "aseprite"/u);
+});

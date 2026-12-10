@@ -317,3 +317,95 @@ test("changes() reports artist edits once and list() summarises open sprites", a
   assert.deepEqual(pixel(d.flatten(0).data, 4, 0, 0), R);
   assert.deepEqual(pixel(d.flatten(0).data, 4, 3, 3), T);
 });
+
+test("slices stage, commit, rename and remove by name; odd names survive", async () => {
+  const { link, store } = setup();
+  const d = await store.openSession().open({ new: [16, 16] });
+  d.slice("btn|a, b", {
+    bounds: [1, 2, 10, 8],
+    center: [2, 2, 6, 4],
+    color: "#08f",
+    data: "hello",
+    pivot: [5, 7],
+  });
+  d.slice("plain", { bounds: [0, 0, 4, 4] });
+  await d.commit("slices");
+  assert.deepEqual(link.sprite(d.id).state.slices, [
+    {
+      bounds: [1, 2, 10, 8],
+      center: [2, 2, 6, 4],
+      color: "#0088ffff",
+      data: "hello",
+      name: "btn|a, b",
+      pivot: [5, 7],
+    },
+    { bounds: [0, 0, 4, 4], name: "plain" },
+  ]);
+
+  const fresh = await store.openSession().open({ id: d.id });
+  assert.deepEqual(fresh.slices(), link.sprite(fresh.id).state.slices);
+  fresh.slice("plain", { remove: true, rename: "btn|a, b" });
+  fresh.slice("btn|a, b", { center: null, data: null, rename: "b" });
+  await fresh.commit("edit");
+  assert.deepEqual(link.sprite(d.id).state.slices, [
+    { bounds: [1, 2, 10, 8], color: "#0088ffff", name: "b", pivot: [5, 7] },
+  ]);
+  const noop = await fresh.commit("noop");
+  assert.equal(noop.cels, 0);
+  assert.equal(link.sprite(d.id).undo.length, 2);
+});
+
+test("slice renames that swap names apply to the right slices", async () => {
+  const { link, store } = setup();
+  const d = await store.openSession().open({ new: [8, 8] });
+  d.slice("a", { bounds: [0, 0, 1, 1] });
+  d.slice("b", { bounds: [0, 0, 2, 2] });
+  await d.commit("two");
+  d.slice("a", { rename: "tmp" });
+  d.slice("b", { rename: "a" });
+  d.slice("tmp", { rename: "b" });
+  await d.commit("swap");
+  assert.deepEqual(
+    link.sprite(d.id).state.slices.map((s) => [s.name, s.bounds[2]]),
+    [
+      ["b", 1],
+      ["a", 2],
+    ]
+  );
+});
+
+test("slice validates bounds, center, names and the extension version", async () => {
+  const { store } = setup();
+  const d = await store.openSession().open({ new: [8, 8] });
+  assert.throws(() => d.slice("x"), /pass bounds/u);
+  assert.throws(() => d.slice("", { bounds: [0, 0, 1, 1] }), /non-empty/u);
+  assert.throws(() => d.slice("x", { bounds: [0, 0, 0, 1] }), /w and h >= 1/u);
+  assert.throws(
+    () => d.slice("x", { bounds: [0, 0, 4, 4], center: [1, 1, 4, 1] }),
+    /center \[1,1,4,1\] must fit inside the 4x4 bounds/u
+  );
+  assert.throws(() => d.slice("x", { remove: true }), /no slice 'x'/u);
+  d.slice("x", { bounds: [0, 0, 4, 4], center: [1, 1, 2, 2] });
+  assert.throws(() => d.slice("x", { bounds: [0, 0, 2, 2] }), /must fit/u);
+  d.slice("y", { bounds: [0, 0, 1, 1] });
+  assert.throws(() => d.slice("y", { rename: "x" }), /already exists/u);
+  assert.deepEqual(d.slices(), [
+    { bounds: [0, 0, 4, 4], center: [1, 1, 2, 2], name: "x" },
+    { bounds: [0, 0, 1, 1], name: "y" },
+  ]);
+
+  const old = setup({ extension: "0.3.0" });
+  const o = await old.store.openSession().open({ new: [8, 8] });
+  assert.throws(() => o.slices(), /update the Aseprite extension to 0.4.0/u);
+});
+
+test("resize moves slices with the art, as Aseprite's crop does", async () => {
+  const { link, store } = setup();
+  const d = await store.openSession().open({ new: [8, 8] });
+  d.slice("s", { bounds: [1, 1, 2, 2] });
+  await d.commit("slice");
+  d.resize(12, 12, { x: 2, y: 3 });
+  assert.deepEqual(d.slices()[0].bounds, [3, 4, 2, 2]);
+  await d.commit("resize");
+  assert.deepEqual(link.sprite(d.id).state.slices[0].bounds, [3, 4, 2, 2]);
+});

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `s.slice(name, opts)` and `s.slices()` create, change, rename, remove and list Aseprite slices, with 9-patch `center`, `pivot`, `color` and `data`. `s.export(name, { json: "aseprite" })` writes Aseprite's own JSON-array sheet data (`frameTags`, `layers`, `slices`) for game-engine importers. Both need Aseprite extension `0.4.0`, which reports slices and tag colors in snapshots.
+
 - The extension link accepts Aseprite's own `ws://` loopback `Origin` header, which Aseprite 1.3.18 on Linux sends. It still rejects browser origins and `ws://` origins on other hosts.
 
 ## 0.2.0

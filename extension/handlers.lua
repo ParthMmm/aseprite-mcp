@@ -1,6 +1,6 @@
 -- The commands the daemon sends. Pixels cross only as Image.bytes strings: full-canvas, in the sprite's mode.
 
-local M = { VERSION = "0.3.0" }
+local M = { VERSION = "0.4.0" }
 
 local STRUCTURE = "\0structure:"
 
@@ -249,11 +249,29 @@ function handlers.snapshot(args)
   for _, tag in ipairs(sprite.tags) do
     tags[#tags + 1] = {
       name = tag.name, from = tag.fromFrame.frameNumber - 1, to = tag.toFrame.frameNumber - 1,
-      direction = DIRECTION_NAMES[tag.aniDir] or "forward",
+      direction = DIRECTION_NAMES[tag.aniDir] or "forward", color = hexColor(tag.color),
     }
   end
 
-  local result = { sprite = info, palette = palette, layers = layers, frames = frames, tags = tags, cels = cels }
+  -- Lua lists slices newest first; Aseprite's own sheet JSON lists them oldest first.
+  local slices = {}
+  for i = #sprite.slices, 1, -1 do
+    local slice = sprite.slices[i]
+    local b = slice.bounds
+    local s = { name = slice.name, bounds = { b.x, b.y, b.width, b.height } }
+    local c = slice.center
+    if c then s.center = { c.x, c.y, c.width, c.height } end
+    local p = slice.pivot
+    if p then s.pivot = { p.x, p.y } end
+    local color = hexColor(slice.color)
+    if color ~= "#00000000" then s.color = color end
+    if slice.data ~= "" then s.data = slice.data end
+    slices[#slices + 1] = s
+  end
+
+  local result = {
+    sprite = info, palette = palette, layers = layers, frames = frames, tags = tags, slices = slices, cels = cels,
+  }
   if not sprite.selection.isEmpty then
     local b = sprite.selection.bounds
     result.selection = { b.x, b.y, b.width, b.height }
@@ -322,6 +340,42 @@ ops["tag.set"] = function(sprite, op)
     tag.name = op.name
   end
   tag.aniDir = dir
+end
+
+local function rect(r)
+  return Rectangle(r[1], r[2], r[3], r[4])
+end
+
+-- Aseprite cannot unset a pivot (pivot = nil stores 0,0), so clearing one rebuilds the slice.
+local function writeSlice(sprite, slice, s)
+  if slice and slice.pivot and not s.pivot then
+    sprite:deleteSlice(slice)
+    slice = nil
+  end
+  slice = slice or sprite:newSlice(rect(s.bounds))
+  slice.name = s.name
+  slice.bounds = rect(s.bounds)
+  slice.center = s.center and rect(s.center) or nil
+  if s.pivot then slice.pivot = Point(s.pivot[1], s.pivot[2]) end
+  slice.color = s.color and parseColor(s.color) or Color { r = 0, g = 0, b = 0, a = 0 }
+  slice.data = s.data or ""
+end
+
+-- Every target resolves before any change, so renames that swap names apply cleanly.
+ops["slices.set"] = function(sprite, op)
+  local function find(name)
+    for _, slice in ipairs(sprite.slices) do
+      if slice.name == name then return slice end
+    end
+    structure("slice '" .. tostring(name) .. "' does not exist")
+  end
+  local removed, targets = {}, {}
+  for i, name in ipairs(op.remove or {}) do removed[i] = find(name) end
+  for i, s in ipairs(op.set or {}) do
+    if s.from ~= nil then targets[i] = find(s.from) end
+  end
+  for _, slice in ipairs(removed) do sprite:deleteSlice(slice) end
+  for i, s in ipairs(op.set or {}) do writeSlice(sprite, targets[i], s) end
 end
 
 ops["palette.append"] = function(sprite, op)

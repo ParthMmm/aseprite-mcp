@@ -28,6 +28,7 @@ import type {
   SpriteSummary,
   TagDirection,
 } from "./session.ts";
+import type { Slice, SliceOptions } from "./slices.ts";
 import type { ColorMode } from "./wire.ts";
 
 export { DESCRIPTION } from "./help.ts";
@@ -76,6 +77,7 @@ export interface ExportOptions {
   sheet?: boolean;
   gif?: boolean;
   columns?: number;
+  json?: "default" | "aseprite";
 }
 
 /** Absolute paths of the files written; width and height are one frame's size in them. */
@@ -151,6 +153,8 @@ export interface SpriteHandle {
   frames: () => number;
   layer: (name: string, o?: LayerOptions) => void;
   layers: () => string[];
+  slice: (name: string, o?: SliceOptions) => void;
+  slices: () => Slice[];
   redo: (n?: number) => Promise<void>;
   resize: (
     width: number,
@@ -423,7 +427,21 @@ export const createRuntime = ({
         'export: pass a name such as "slime" or an absolute path.'
       );
     }
-    const { sheet = true, gif = false } = o;
+    const { sheet = true, gif = false, json = "default" } = o;
+    if (json !== "default" && json !== "aseprite") {
+      throw new Error(
+        `export: json must be "default" or "aseprite", got ${JSON.stringify(json)}.`
+      );
+    }
+    const aseprite =
+      json === "aseprite"
+        ? {
+            layers: draft.layerInfo(),
+            slices: draft.slices(),
+            title: draft.name,
+            version: draft.asepriteVersion,
+          }
+        : undefined;
     const base = nameOrPath.slice(
       0,
       nameOrPath.length - nodePath.extname(nameOrPath).length
@@ -439,6 +457,7 @@ export const createRuntime = ({
       draft.flatten(f)
     );
     const built = buildSpriteExport({
+      aseprite,
       columns: o.columns,
       durations: draft.durations,
       frames,
@@ -514,6 +533,10 @@ export const createRuntime = ({
       setFrames: (count, o = {}) => {
         draft.setFrames(count, o.duration);
       },
+      slice: (sliceName, o) => {
+        draft.slice(sliceName, o ?? {});
+      },
+      slices: () => draft.slices(),
       tag: (tagName, from, to, o) => {
         draft.tag(tagName, from, to, o ?? {});
       },

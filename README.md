@@ -229,7 +229,7 @@ help(topic?): string
 - `lib` saves, reads or lists helper code. See [Saved helper code](#saved-helper-code).
 - `help` has the topics `maps`, `animation`, `critique`, `conflicts`, `files`, `export` and `lib`.
 
-A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `tag(name, from, to, opts)`, `view(opts)`, `resize(width, height, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
+A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `tag(name, from, to, opts)`, `slice(name, opts)`, `slices()`, `view(opts)`, `resize(width, height, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
 
 A `Cel` has `map`, `px`, `line`, `rect`, `ellipse`, `fill`, `outline`, `shift`, `copy`, `recolor`, `clear`, `read` and `bounds`. Drawing methods return the number of pixels changed. `bounds()` returns `[x, y, w, h]` of the non-transparent pixels, or `null` for an empty cel.
 
@@ -254,6 +254,7 @@ Rules:
 - `view()` writes a PNG and returns its path. With `critique: true`, the image shows color, grayscale values, silhouette and true size. `background: "#080707"` draws that color instead of the checkerboard.
 - Pixels that a drawing call puts outside the canvas are dropped. The result's `warnings` list each such call once, for example `map on "body"@0 dropped 12 pixels outside the 48x48 canvas`.
 - `s.resize(64, 64, { x, y })` changes the canvas size, not the scale of the art. The art moves by `(x, y)`. By default it stays at the bottom center, so a figure on a baseline stays on it. `resize` returns a handle with the new `width` and `height`, and it commits in the same undo step as the other edits. It needs extension 0.2.0 or later.
+- `s.slice("button", { bounds: [0, 0, 16, 8], center: [3, 3, 10, 2], pivot: [8, 8] })` creates or changes an Aseprite slice. `center` (the 9-patch center) and `pivot` are relative to `bounds`, and `center` must fit inside it. Other options are `color`, `data`, `rename` and `remove: true`; `null` clears `center`, `pivot`, `color` or `data`. `s.slices()` lists `{ name, bounds, center?, pivot?, color?, data? }`. Slices are sprite-level: one key at frame 0. Both need extension 0.4.0 or later.
 
 ### Saved helper code
 
@@ -289,6 +290,7 @@ return await s.export("slime", { scale: 4, gif: true, columns: 4 });
 - `slime.json` gives each frame's `x`, `y`, `w`, `h` and `duration` in milliseconds, the tags with `from`, `to` and `direction`, the sheet `size` and the `scale`.
 - `slime.gif` loops and keeps the frame durations. It has one transparent color and at most 255 other colors.
 - `tag: "idle"` exports only that tag's frames. `sheet: false` writes only the GIF.
+- `json: "aseprite"` writes Aseprite's own JSON-array data instead, the same as `aseprite -b --sheet --data --format json-array --list-tags --list-slices --list-layers`, so game-engine importers can read it: `frames` with `filename`, `frame`, `sourceSize` and `duration`, and `meta` with `frameTags`, the visible `layers` and the `slices`. Slice bounds, centers and pivots scale with `scale`. As in Aseprite, `meta.scale` is `"1"` and `frameTags` keep the sprite's frame numbers when you export one tag. It needs extension 0.4.0 or later.
 
 `image(path)` loads a PNG, such as a reference drawing, as pixels. It returns `{ image, width, height }` with `read(opts)`, `colors(max)` and `downscale(factor)`. `downscale(4)` turns art drawn at 4x back into one pixel per block. To paste it into a cel, pass the handle (or `{ image: ref.image }`): `c.copy(ref, { x: 8, y: 8 })`. The decoder reads 8-bit PNGs and palette PNGs; it refuses interlaced and 16-bit files.
 
@@ -324,7 +326,7 @@ npm run fix          # apply safe fixes, then rerun the tests
 
 `node --test` also runs `test/aseprite.test.ts`. It runs `test/aseprite-handlers.lua` in a real Aseprite in batch mode, and it skips when it cannot find the app. Set `ASEPRITE=/path/to/aseprite` to point to the binary.
 
-`npm run build` writes `dist/aseprite-mcp.aseprite-extension` (currently extension `0.3.0`).
+`npm run build` writes `dist/aseprite-mcp.aseprite-extension` (currently extension `0.4.0`).
 
 The icon and banner in `assets/` come from `scripts/art.lua`. To draw them again, run `aseprite -b --script scripts/art.lua`. It writes the `.aseprite` sources, scaled PNGs and the animated banner GIF.
 
@@ -338,12 +340,14 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | `src/daemon.ts` | HTTP MCP server, loopback/tailnet/remote bearer auth, and `/health` + `/shutdown` |
 | `src/program.ts` | `psychoscript` sandbox runtime and the `execute` tool API |
 | `src/session.ts` | Sprite Session over `Link` (drafts, diffs, compare-and-swap commits, conflict merges, artist changes) |
+| `src/slices.ts` | Slice staging, checks and the commit op |
 | `src/link.ts`, `src/wire.ts` | Authenticated WebSocket transport and binary frame protocol |
 | `src/render.ts`, `src/codecs.ts` | Compositing, Views, Critique Sheets, sprite sheet/GIF export, and PNG/GIF codecs |
+| `src/aseprite-json.ts` | Aseprite's own JSON-array sprite sheet data for `export({ json: "aseprite" })` |
 | `src/raster.ts`, `src/color.ts` | Native pixel drawing operations and OKLCH/hex color math |
 | `src/files.ts`, `src/library.ts` | Injectable `Workspace` storage (path sandboxing, tokens, views, backups, palettes) and saved libraries |
 | `src/tailnet.ts` | Tailscale Serve integration and LAN/tailnet address discovery |
-| `extension/` | Aseprite Lua plugin (`0.3.0`) |
+| `extension/` | Aseprite Lua plugin (`0.4.0`) |
 
 ## License
 

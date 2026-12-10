@@ -1,11 +1,20 @@
 // The deep Sprite Session module: owns the host-side mirror of open sprites, compare-and-swap commits,
 // 3-way conflict merging, raw sprite-mode base bytes, extension version gating, and artist-change tracking
 // directly over the Link seam.
+import type { SheetLayer } from "./aseprite-json.ts";
 import { checkCanvasSize, wholeNumber } from "./check.ts";
 import { compareVersions } from "./link.ts";
 import type { Link } from "./link.ts";
 import * as R from "./raster.ts";
 import { composite } from "./render.ts";
+import {
+  listSlices,
+  moveSlices,
+  rebaseSlices,
+  slicesOp,
+  stageSlice,
+} from "./slices.ts";
+import type { DraftSlice, Slice, SliceOptions, SlicesOp } from "./slices.ts";
 import { fromRgba, toRgba } from "./wire.ts";
 import type { ColorMode } from "./wire.ts";
 
@@ -20,6 +29,8 @@ export interface Tag {
   from: number;
   to: number;
   direction: string;
+  /** "#rrggbbaa"; from extension 0.4.0 snapshots only. */
+  color?: string;
 }
 
 export interface LayerOptions {
@@ -48,7 +59,8 @@ export type Op =
   | ({ op: "layer.set"; path: string; rename?: string } & LayerProps)
   | { op: "layer.add"; path: string; below?: string }
   | { op: "frames.set"; count: number; durations: number[] }
-  | ({ op: "tag.set" } & Tag);
+  | ({ op: "tag.set" } & Tag)
+  | SlicesOp;
 
 export interface CommitInfo {
   sprite: number;
@@ -98,7 +110,11 @@ export interface SpriteDraft {
   readonly selection: R.Rect | null;
   readonly durations: readonly number[];
   readonly tags: readonly Tag[];
+  /** The connected Aseprite's version, for export metadata. */
+  readonly asepriteVersion: string | null;
   layers: () => string[];
+  /** Paths with visibility, opacity, blend mode and group flag, bottom to top. */
+  layerInfo: () => SheetLayer[];
   frames: () => number;
   readable: (layer: string, frame: number) => Uint8Array;
   writable: (layer: string, frame: number) => Uint8Array;
@@ -112,6 +128,8 @@ export interface SpriteDraft {
     to: number,
     o?: { direction?: TagDirection }
   ) => void;
+  slice: (name: unknown, o?: SliceOptions) => void;
+  slices: () => Slice[];
   resize: (
     width: number,
     height: number,
@@ -163,6 +181,7 @@ interface Structure {
   layers: Layer[];
   durations: number[];
   tags: Tag[];
+  slices: DraftSlice[];
 }
 
 interface SpriteInfo {
@@ -193,6 +212,8 @@ interface SnapshotReply {
   frames: { duration: number }[];
   layers: Pick<Layer, "path" | "visible" | "opacity" | "blend" | "group">[];
   tags: Tag[];
+  /** Missing before extension 0.4.0. */
+  slices?: Slice[];
   cels: { layer: string; frame: number; blob: number; link?: number | null }[];
 }
 
@@ -223,6 +244,7 @@ interface Plan {
 const MAX_RETRIES = 3;
 const RESIZE_EXTENSION = "0.2.0";
 const DIRECT_TARGET_EXTENSION = "0.3.0";
+const SLICES_EXTENSION = "0.4.0";
 const AUTO_LABEL = "program";
 const TAG_DIRECTIONS = new Set<string>(["forward", "reverse", "pingpong"]);
 
@@ -369,6 +391,10 @@ const buildDraft = (
       opacity: l.opacity,
       path: l.path,
       visible: l.visible,
+    })),
+    slices: (reply.slices ?? []).map((x) => ({
+      ...structuredClone(x),
+      from: x.name,
     })),
     tags: reply.tags.map((t) => ({ ...t })),
   };
@@ -636,8 +662,9 @@ const applyStageTag = (
   if (!TAG_DIRECTIONS.has(direction)) {
     throw new Error("Tag direction must be forward, reverse or pingpong.");
   }
-  const tag = { direction, from, name, to };
   const i = d.structure.tags.findIndex((t) => t.name === name);
+  const color = d.structure.tags[i]?.color;
+  const tag = { direction, from, name, to, ...(color && { color }) };
   if (i === -1) {
     d.structure.tags.push(tag);
   } else {
@@ -679,6 +706,7 @@ const applyResize = (
   }
   const sel = d.sprite.selection;
   d.sprite.selection = sel && [sel[0] + r.x, sel[1] + r.y, sel[2], sel[3]];
+  moveSlices(d.structure.slices, r.x, r.y);
   d.sprite.width = r.width;
   d.sprite.height = r.height;
   d.resizes.push({ ...r });
@@ -810,10 +838,12 @@ const missingColors = (d: DraftState, writes: CelWrite[]): Set<string> => {
 
 const buildPlan = (d: DraftState): Plan => {
   const { baseStructure: was, structure: now } = d;
+  const sliceOp = slicesOp(was.slices, now.slices);
   const ops: Op[] = [
     ...d.resizes.map((r): Op => ({ op: "canvas.resize", ...r })),
     ...layerOps(was, now),
     ...timelineOps(was, now),
+    ...(sliceOp ? [sliceOp] : []),
   ];
   const { writes, pixels } = celWrites(d);
   let { palette } = d.sprite;
@@ -901,6 +931,7 @@ const rebaseDraft = (
     delete l.below;
     delete l.seq;
   }
+  rebaseSlices(d.structure.slices);
   d.baseStructure = cloneStructure(d.structure);
   d.resizes.splice(
     0,
@@ -939,6 +970,15 @@ export const createSpriteStore = ({
 }): SpriteStore => {
   /** sprite id -> cel key -> RGBA this daemon last saw in Aseprite (for changes()). */
   const lastSeen = new Map<number, Map<CelKey, Uint8Array>>();
+
+  const needExtension = (what: string, version: string): void => {
+    const { extension } = link.status();
+    if (compareVersions(extension, version) < 0) {
+      throw new Error(
+        `${what}: the connected Aseprite extension is ${extension ?? "unknown"}; update the Aseprite extension to ${version}.`
+      );
+    }
+  };
 
   const directTarget = (): boolean =>
     compareVersions(link.status().extension, DIRECT_TARGET_EXTENSION) >= 0;
@@ -1154,6 +1194,9 @@ export const createSpriteStore = ({
     };
 
     const makeDraft = (st: { d: DraftState }): SpriteDraft => ({
+      get asepriteVersion() {
+        return link.status().aseprite ?? null;
+      },
       bounds: (layer, frame) =>
         diffRect(
           null,
@@ -1189,6 +1232,16 @@ export const createSpriteStore = ({
       layer: (name, o) => {
         applyStageLayer(st.d, name, o);
       },
+      layerInfo: () =>
+        st.d.structure.layers.map(
+          ({ path, visible, opacity, blend, group }) => ({
+            blend,
+            group,
+            opacity,
+            path,
+            visible,
+          })
+        ),
       layers: () => st.d.structure.layers.map((l) => l.path),
       get name() {
         return st.d.sprite.name;
@@ -1196,12 +1249,7 @@ export const createSpriteStore = ({
       readable: (layer, frame) => readableOf(st.d, layer, frame),
       redo: (n) => history(st, "redo", n),
       resize: (width, height, o = {}) => {
-        const { extension } = link.status();
-        if (compareVersions(extension, RESIZE_EXTENSION) < 0) {
-          throw new Error(
-            `resize: the connected Aseprite extension is ${extension ?? "unknown"}; update the Aseprite extension to ${RESIZE_EXTENSION}.`
-          );
-        }
+        needExtension("resize", RESIZE_EXTENSION);
         const { d } = st;
         const { width: w, height: h } = d.sprite;
         const x = o.x ?? Math.floor((width - w) / 2);
@@ -1238,6 +1286,14 @@ export const createSpriteStore = ({
       },
       setFrames: (count, duration) => {
         applySetFrames(st.d, count, duration, draftBytes);
+      },
+      slice: (name, o) => {
+        needExtension("slice", SLICES_EXTENSION);
+        stageSlice(st.d.structure.slices, name, o);
+      },
+      slices: () => {
+        needExtension("slices", SLICES_EXTENSION);
+        return listSlices(st.d.structure.slices);
       },
       tag: (name, from, to, o) => {
         applyStageTag(st.d, name, from, to, o);

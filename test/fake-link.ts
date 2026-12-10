@@ -4,6 +4,7 @@ import type { Link, LinkReply, LinkStatus } from "../src/link.ts";
 import type { Rect } from "../src/raster.ts";
 import { moveCanvas } from "../src/session.ts";
 import type { Op, Tag } from "../src/session.ts";
+import type { Slice } from "../src/slices.ts";
 import { fromRgba, toRgba } from "../src/wire.ts";
 import type { ColorMode } from "../src/wire.ts";
 
@@ -28,6 +29,7 @@ interface State {
   layers: FakeLayer[];
   frames: { duration: number }[];
   tags: Tag[];
+  slices: Slice[];
   /** Stored as raw sprite-mode bytes (4 bpp rgb, 2 bpp gray, 1 bpp indexed). */
   cels: Map<string, Uint8Array>;
   /** Optional link groups: cel key -> canonical frame number in that layer. */
@@ -124,6 +126,7 @@ const clone = (s: State): State => ({
   layers: s.layers.map((l) => ({ ...l })),
   links: new Map(s.links),
   palette: [...s.palette],
+  slices: structuredClone(s.slices),
   tags: s.tags.map((t) => ({ ...t })),
 });
 const key = (layer: string, frame: number): string => `${layer}@${frame}`;
@@ -175,8 +178,39 @@ const resizeState = (
       s.cels.delete(k);
     }
   }
+  for (const x of s.slices) {
+    x.bounds = [
+      x.bounds[0] + op.x,
+      x.bounds[1] + op.y,
+      x.bounds[2],
+      x.bounds[3],
+    ];
+  }
   s.width = op.width;
   s.height = op.height;
+};
+
+const setSlices = (s: State, op: Extract<Op, { op: "slices.set" }>): void => {
+  const named = (name: string): Slice => {
+    const found = s.slices.find((x) => x.name === name);
+    if (!found) {
+      throw new StructureError(`slice '${name}' does not exist`);
+    }
+    return found;
+  };
+  const removed = new Set(op.remove.map(named));
+  const targets = op.set.map((x) =>
+    x.from === undefined ? null : named(x.from)
+  );
+  s.slices = s.slices.filter((x) => !removed.has(x));
+  for (const [i, { from: _from, ...next }] of op.set.entries()) {
+    const target = targets[i];
+    if (target) {
+      s.slices[s.slices.indexOf(target)] = next;
+    } else {
+      s.slices.push(next);
+    }
+  }
 };
 
 const applyOp = (s: State, op: Op) => {
@@ -252,6 +286,10 @@ const applyOp = (s: State, op: Op) => {
       }
       return;
     }
+    case "slices.set": {
+      setSlices(s, op);
+      return;
+    }
     case "palette.append": {
       s.palette.push(...op.colors);
       return;
@@ -267,7 +305,7 @@ const applyOp = (s: State, op: Op) => {
 };
 
 export const createFakeLink = ({
-  extension: initialExtension = "0.3.0",
+  extension: initialExtension = "0.4.0",
 }: FakeLinkOptions = {}): FakeLink => {
   let extension = initialExtension;
   const sprites = new Map<number, Entry>();
@@ -431,6 +469,7 @@ export const createFakeLink = ({
         palette: colorMode === "indexed" ? ["#00000000"] : [],
         path: null,
         selection: null,
+        slices: [],
         tags: [],
         transparentIndex: 0,
         width,
@@ -474,6 +513,7 @@ export const createFakeLink = ({
         frames: s.frames.map((f) => ({ ...f })),
         layers: s.layers.map((l) => ({ ...l })),
         palette: [...s.palette],
+        slices: structuredClone(s.slices),
         sprite: {
           colorMode,
           height,
@@ -562,6 +602,7 @@ export const createFakeLink = ({
     },
     sprite: byId,
     status: (): LinkStatus => ({
+      aseprite: "1.3.18-x64",
       connected: true,
       error: null,
       extension,

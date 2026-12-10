@@ -94,7 +94,7 @@ case("commit is one undo step and redo restores it", function()
   check(r.applied, "applied")
   local after = snap(id)
   same(after.result.frames, { { duration = 80 }, { duration = 120 } }, "durations")
-  same(after.result.tags, { { name = "walk", from = 0, to = 1, direction = "pingpong" } }, "tags")
+  same(after.result.tags, { { name = "walk", from = 0, to = 1, direction = "pingpong", color = "#000000ff" } }, "tags")
   check(celBytes(after, "Top", 1) == px, "second frame written")
   same(call("history", { action = "undo", steps = 1 }), { done = "undo", steps = 1 }, "history reply")
   same(snap(id), before, "one undo restores everything")
@@ -332,6 +332,60 @@ case("binary frame decodes what Node encoded", function()
 end)
 
 local results = {}
+local function slicesOp(remove, set)
+  return { op = "slices.set", remove = remove, set = set }
+end
+
+case("slices.set creates, snapshots, renames, clears and removes slices in one undo step each", function()
+  local id = call("new_sprite", { width = 16, height = 16 }).spriteId
+  local r = call("commit", { sprite = id, label = "slices", ops = { slicesOp({}, {
+    { name = "btn|a, b", bounds = { 1, 2, 10, 8 }, center = { 2, 2, 6, 4 }, pivot = { 5, 7 }, color = "#0080ffff", data = "hi" },
+    { name = "plain", bounds = { 0, 0, 4, 4 } },
+  }) } })
+  check(r.applied, "applied")
+  local slices = snap(id).result.slices
+  same(slices, {
+    { name = "btn|a, b", bounds = { 1, 2, 10, 8 }, center = { 2, 2, 6, 4 }, pivot = { 5, 7 }, color = "#0080ffff", data = "hi" },
+    { name = "plain", bounds = { 0, 0, 4, 4 } },
+  }, "snapshot slices")
+  r = call("commit", { sprite = id, label = "edit", ops = { slicesOp({ "plain" }, {
+    { from = "btn|a, b", name = "b", bounds = { 1, 2, 10, 8 } },
+  }) } })
+  check(r.applied, "edit applied")
+  same(snap(id).result.slices, { { name = "b", bounds = { 1, 2, 10, 8 } } }, "pivot, centre, colour and data cleared")
+  call("history", { action = "undo", steps = 1 })
+  same(snap(id).result.slices, slices, "one undo restores the slices")
+end)
+
+case("slices.set resolves every target first, so swapped names land on the right slices", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  call("commit", { sprite = id, label = "two", ops = { slicesOp({}, {
+    { name = "a", bounds = { 0, 0, 1, 1 } }, { name = "b", bounds = { 0, 0, 2, 2 } },
+  }) } })
+  call("commit", { sprite = id, label = "swap", ops = { slicesOp({}, {
+    { from = "a", name = "b", bounds = { 0, 0, 1, 1 } }, { from = "b", name = "a", bounds = { 0, 0, 2, 2 } },
+  }) } })
+  same(snap(id).result.slices, {
+    { name = "b", bounds = { 0, 0, 1, 1 } }, { name = "a", bounds = { 0, 0, 2, 2 } },
+  }, "swapped")
+end)
+
+case("slices.set on a missing slice is a structure failure and changes nothing", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  local r = call("commit", { sprite = id, label = "bad", ops = { slicesOp({}, {
+    { name = "new", bounds = { 0, 0, 1, 1 } }, { from = "gone", name = "x", bounds = { 0, 0, 1, 1 } },
+  }) } })
+  same(r, { applied = false, reason = "structure", message = "slice 'gone' does not exist" }, "reply")
+  same(snap(id).result.slices, {}, "no slices")
+end)
+
+case("canvas.resize moves slices with the art", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  call("commit", { sprite = id, label = "s", ops = { slicesOp({}, { { name = "s", bounds = { 1, 1, 2, 2 } } }) } })
+  call("commit", { sprite = id, label = "grow", ops = { { op = "canvas.resize", width = 12, height = 12, x = 2, y = 3 } } })
+  same(snap(id).result.slices, { { name = "s", bounds = { 3, 4, 2, 2 } } }, "moved")
+end)
+
 for _, c in ipairs(cases) do
   local ok, err = pcall(c.fn)
   results[#results + 1] = { name = c.name, ok = ok, error = ok and "" or tostring(err) }

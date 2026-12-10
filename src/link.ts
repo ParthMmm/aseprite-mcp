@@ -37,6 +37,8 @@ export interface LinkReply<T = unknown> {
 export interface LinkStatus {
   connected: boolean;
   extension: string | null;
+  /** The Aseprite app version from the extension's hello. */
+  aseprite?: string | null;
   port: number;
   error: string | null;
 }
@@ -166,6 +168,7 @@ export const createLink = ({
   let closed = false;
   let current: WebSocket | null = null;
   let extension: string | null = null;
+  let aseprite: string | null = null;
   let error: string | null = null;
   let nextId = 1;
   const pending = new Map<number, Pending>();
@@ -227,6 +230,7 @@ export const createLink = ({
     const previous = current;
     current = ws;
     extension = typeof hello.extension === "string" ? hello.extension : null;
+    aseprite = typeof hello.version === "string" ? hello.version : null;
     error =
       compareVersions(extension, MIN_EXTENSION) < 0
         ? `The Aseprite MCP extension (${extension ?? "unknown"}) is older than ${MIN_EXTENSION}. Install the current extension.`
@@ -300,6 +304,7 @@ export const createLink = ({
       }
       current = null;
       extension = null;
+      aseprite = null;
       error = null;
     });
     ws.on("error", (socketError: Error) =>
@@ -416,6 +421,7 @@ export const createLink = ({
     listening,
     request,
     status: () => ({
+      aseprite,
       connected: current !== null && current.readyState === current.OPEN,
       error,
       extension,
