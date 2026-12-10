@@ -11,7 +11,7 @@ MCP server that lets an AI agent draw pixel art live in Aseprite. The agent send
 - `src/session.ts` - Sprite Session: drafts, diffs, compare-and-swap commits, conflict merges
 - `src/slices.ts` - Slice staging and checks, and the `slices.set` commit op
 - `src/link.ts`, `src/wire.ts` - WebSocket link to the extension and the binary frame protocol
-- `src/render.ts`, `src/codecs.ts` - views, critique sheets, sprite sheet and GIF export, PNG/GIF codecs
+- `src/render.ts`, `src/blend.ts`, `src/codecs.ts` - views, critique sheets, sprite sheet and GIF export, Aseprite blend modes, PNG/GIF codecs
 - `src/aseprite-json.ts` - Aseprite's own JSON-array sheet data (`export({ json: "aseprite" })`)
 - `src/raster.ts`, `src/color.ts` - per-pixel ops and OKLCH/hex color math
 - `src/files.ts`, `src/library.ts` - Workspace storage (path sandboxing, tokens, views, backups, palettes) and saved libraries

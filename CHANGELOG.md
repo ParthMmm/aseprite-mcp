@@ -2,9 +2,17 @@
 
 ## Unreleased
 
+- `view()` preview aids: `grid` (pixel grid with a major line every 8 or N pixels, scale 4 and up), `rulers` (margins labelled in sprite coordinates, following `rect`) and `onion` (earlier and later frames as red and blue ghosts). See `help("view")`.
+- `layer(name, { blend })` sets a layer's blend mode (`"multiply"`, `"screen"` and Aseprite's other 17 modes). Views and exports draw blend modes as Aseprite does; before, they drew every layer as normal. Needs extension `0.4.0`.
+- A commit no longer drops a cel's opacity, z-index and user data. Drawing on a linked cel draws on every frame linked to it, as Aseprite's pencil does, and the program sees the change in those frames at once; clearing a linked cel clears every linked frame.
+- New `help("layers")` topic.
+- `src/blend.ts` ports Aseprite's blend functions and is under the MIT license; see the notice in that file.
+- Group layers: `s.layer("body", { group: true })`, layers inside groups by path or `{ parent }`, and moving layers into and out of groups with `{ parent }` and `{ below }`. In `s.layer()` a name without `/` is a top-level layer, as before; `s.cel()` and `s.cels()` also find a layer inside a group by its bare name, and fail with every matching path when several match. `view()` and `export()` blend each layer inside a group straight onto the layers below the group, as Aseprite does, and skip hidden groups. `{ below }` or `{ parent }` that leaves an existing layer where it is stages nothing.
+- `s.frame(i, { insert, remove, moveTo, duration })` inserts, removes and moves frames in the middle of an animation; cels and tags move the way Aseprite moves them. `setFrames()` now updates `s.tags` the same way.
+- Staged layer and frame changes commit in the order the program made them. Aseprite extension `0.4.0` adds the `layer.move`, `frames.insert` and `frames.remove` commit ops and group creation; the daemon asks for it only when a program uses them. With extension `0.4.0`, a commit that removes frames first checks that the artist has not drawn on them since the snapshot, and counts any such pixels in `lost`. A frame moved with `moveTo` loses its cel links. A failed program's `discarded` entry counts staged layer and frame changes in `changes`.
+- Sprite palette and color mode: `s.palette()`, `s.setPalette(colors, { remap })` (replace or reorder, keeping indexed art unchanged with `remap`), `s.setPalette({ from: "art", max })` and `s.setColorMode(mode, { dither })`, plus `s.quantize(colors)`, which snaps art to a palette by OKLab distance and reports off-palette colors. Without `remap`, `setPalette` refuses an indexed palette shorter than the highest index in use; `quantize` keeps each pixel's alpha and snaps gray sprites to gray. New `help("palette")`. Requires Aseprite extension `0.4.0`.
 - `s.slice(name, opts)` and `s.slices()` create, change, rename, remove and list Aseprite slices, with 9-patch `center`, `pivot`, `color` and `data`. `s.export(name, { json: "aseprite" })` writes Aseprite's own JSON-array sheet data (`frameTags`, `layers`, `slices`) for game-engine importers. Both need Aseprite extension `0.4.0`, which reports slices and tag colors in snapshots.
 - Tags report and accept the `pingpong_reverse` direction (setting it needs extension `0.4.0`); extension `0.3.0` reported it as `pingpong`.
-
 - The extension link accepts Aseprite's own `ws://` loopback `Origin` header, which Aseprite 1.3.18 on Linux sends. It still rejects browser origins and `ws://` origins on other hosts.
 
 ## 0.2.0
