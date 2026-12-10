@@ -2,12 +2,12 @@
 // 3-way conflict merging, raw sprite-mode base bytes, extension version gating, and artist-change tracking
 // directly over the Link seam.
 import { checkCanvasSize, wholeNumber } from "./check.ts";
-import { normHex, remapIndices } from "./color.ts";
+import { formatHex, normHex, parseHex, remapIndices } from "./color.ts";
 import { compareVersions } from "./link.ts";
 import type { Link } from "./link.ts";
 import * as R from "./raster.ts";
 import { composite } from "./render.ts";
-import { fromRgba, toRgba } from "./wire.ts";
+import { fromRgba, luma, toRgba } from "./wire.ts";
 import type { ColorMode } from "./wire.ts";
 
 /** `${layerPath}@${frame}`, frame 0-based. */
@@ -952,7 +952,16 @@ const applyQuantize = (
       "quantize: pass a list of colours, or a palette from palette(name)."
     );
   }
-  const snap = R.snapTo(colors);
+  // A gray sprite can only hold grays, so snap to (and report) each colour as Aseprite would store it.
+  const target =
+    d.sprite.colorMode === "gray"
+      ? colors.map((c) => {
+          const [r, g, b, a] = parseHex(c);
+          const v = luma(r, g, b);
+          return formatHex([v, v, v, a]);
+        })
+      : colors;
+  const snap = R.snapTo(target);
   if (layer !== undefined) {
     layerOf(d, layer);
   }
@@ -997,6 +1006,20 @@ const applyQuantize = (
     offColors: off.size,
     pixels,
   };
+};
+
+/** Highest palette index any cel of an indexed draft uses, the transparent index aside; -1 when none. */
+const highestIndex = (d: DraftState): number => {
+  const ti = d.sprite.transparentIndex;
+  let top = -1;
+  for (const buf of new Set(d.cels.values())) {
+    for (const idx of buf.raw ?? []) {
+      if (idx > top && idx !== ti) {
+        top = idx;
+      }
+    }
+  }
+  return top;
 };
 
 const checkPaletteChange = (change: PaletteChange): void => {
@@ -1273,9 +1296,22 @@ export const createSpriteStore = ({
       // The commit before the change may add colours, so the remap reads the palette after it.
       await immediate(st, "setPalette", "palette", (d) => {
         const { colorMode, palette, transparentIndex } = d.sprite;
-        return change.remap && colorMode === "indexed"
-          ? { colors, remap: remapIndices(palette, colors, transparentIndex) }
-          : { colors };
+        if (colorMode !== "indexed") {
+          return { colors };
+        }
+        if (change.remap) {
+          return {
+            colors,
+            remap: remapIndices(palette, colors, transparentIndex),
+          };
+        }
+        const top = highestIndex(d);
+        if (top >= colors.length) {
+          throw new Error(
+            `setPalette: pixels use index ${top}, but the new palette has ${colors.length} colours, so they would turn transparent. Pass at least ${top + 1} colours, or { remap: true } to move every pixel to its nearest new colour.`
+          );
+        }
+        return { colors };
       });
       return [...st.d.sprite.palette];
     };

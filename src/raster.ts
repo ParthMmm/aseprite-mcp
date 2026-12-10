@@ -118,6 +118,7 @@ const keyAt = (d: Uint8Array, i: number): number =>
   d[i + 3] === 0
     ? 0
     : ((d[i] << 24) | (d[i + 1] << 16) | (d[i + 2] << 8) | d[i + 3]) >>> 0;
+const OPAQUE = 0xff;
 const keyOf = ([r, g, b, a]: Rgba): number =>
   a === 0 ? 0 : ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
 
@@ -825,25 +826,27 @@ export const colors = (cv: Canvas, max = 32): string[] => {
 /** Maps a visible pixel key to the key of its nearest palette colour; built once per palette. */
 export type Snap = (key: number) => number;
 
-/** The nearest-colour lookup for quantize(), by OKLab distance; it caches each source colour. */
+/**
+ * The nearest-colour lookup for quantize(), by OKLab distance; it caches each source colour. When no palette entry
+ * is semi-transparent, pixels match on colour alone and keep their own alpha; otherwise alpha counts in the match.
+ */
 export const snapTo = (palette: readonly string[]): Snap => {
   const keys = palette.map((c) => keyOf(rgba(c)));
   const nearest = nearestColor(palette);
   if (!keys.some((k) => k !== 0)) {
     throw new Error("quantize: the palette needs at least one visible colour.");
   }
+  const matchAlpha = keys.some((k) => k !== 0 && (k & 0xff) !== OPAQUE);
   const exact = new Set(keys);
   const cache = new Map<number, number>();
   return (key) => {
-    if (exact.has(key)) {
-      return key;
-    }
-    let to = cache.get(key);
+    const probe = matchAlpha ? key : (key | OPAQUE) >>> 0;
+    let to = cache.get(probe);
     if (to === undefined) {
-      to = keys[nearest(...unpackKey(key))];
-      cache.set(key, to);
+      to = exact.has(probe) ? probe : keys[nearest(...unpackKey(probe))];
+      cache.set(probe, to);
     }
-    return to;
+    return matchAlpha ? to : ((to & ~OPAQUE) | (key & OPAQUE)) >>> 0;
   };
 };
 

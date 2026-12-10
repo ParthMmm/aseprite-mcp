@@ -88,6 +88,8 @@ const TOPICS: Record<HelpTopic, string> = {
 - If the artist removed or renamed a layer you write to, the commit fails with a message; call sprite() again.
 - s.changes() lists what the artist drew since you last looked (layer, frame, rect, palette, rows).
   The first call on a sprite compares against the state your first sprite() call saw.
+  undo, redo, setPalette and setColorMode re-read the sprite, so changes() then misses artist edits made
+  before them. Call s.changes() first if you need those edits.
 - "this part" or "here": the artist's selection is s.selection(); pass rect: "selection" to any method.
 - undo/redo refuse to run while you have uncommitted edits; commit first. They act on whole undo steps,
   and each of your programs is one step.`,
@@ -177,6 +179,8 @@ const TOPICS: Record<HelpTopic, string> = {
 - Indexed sprites store a palette index per pixel, so a palette change changes how every cel looks. By default
   pixels keep their index and take the new colour. { remap: true } keeps their look instead: each pixel moves to
   the entry with its old colour (the nearest one if it is gone). Use remap to reorder or sort a palette.
+  Without remap, setPalette refuses a palette shorter than the highest index the pixels use, because those
+  pixels would turn transparent; the error names that index. Pass more colours, or { remap: true }.
 - await s.setPalette({ from: "art", max: 16 }) builds a palette from the art with Aseprite's colour quantization.
   It needs an RGB sprite; the pixels do not change.
 - const ix = await s.setColorMode("indexed", { dither: "none" }) converts with Aseprite's own colour mode change:
@@ -188,7 +192,11 @@ const TOPICS: Record<HelpTopic, string> = {
   frames; { layer: "body" } limits it to one layer or group. colors is a list or a palette from palette(name).
   It returns { pixels, cels, offColors, off }: off lists up to 32 colours that were not in the palette, most
   pixels first, each with the colour it became. { dry: true } only reports. quantize edits the draft like any
-  drawing call. To lock art to a palette: quantize, then setPalette, then setColorMode("indexed").`,
+  drawing call. To lock art to a palette: quantize, then setPalette, then setColorMode("indexed").
+- quantize changes colour only: each pixel keeps its alpha, and transparent pixels stay as they are. If any
+  palette entry is semi-transparent, alpha counts in the match and pixels take the entry's alpha.
+- On a gray sprite, quantize first turns each palette colour into the gray Aseprite would store, and off
+  reports those grays.`,
 };
 
 // Most useful first; the agent reads this list in order.

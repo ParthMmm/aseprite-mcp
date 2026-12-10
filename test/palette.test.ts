@@ -325,3 +325,68 @@ test("program: sprite() after undo returns a handle with the restored colour mod
   );
   assert.deepEqual(out, ["indexed", "rgb"]);
 });
+
+test("setPalette without remap refuses a palette shorter than the highest index in use", async () => {
+  const { link, store } = setup();
+  const id = await indexedRgb(link, store);
+  const d = await store.openSession().open({ id });
+  const before = [...link.sprite(id).state.palette];
+  await assert.rejects(
+    d.setPalette({ colors: ["#00000000", "#ff0000"] }),
+    /pixels use index 3, but the new palette has 2 colours.*remap: true/u
+  );
+  assert.deepEqual(link.sprite(id).state.palette, before, "palette unchanged");
+  assert.deepEqual(
+    [...(link.sprite(id).state.cels.get("Layer 1@0") ?? [])],
+    [1, 2, 3]
+  );
+  await d.setPalette({
+    colors: ["#00000000", "#ff0000", "#0000ff"],
+    remap: true,
+  });
+  assert.deepEqual(pixel(celRgba(link, id), 3, 2, 0), BLUE, "remap keeps blue");
+  await d.setPalette({ colors: ["#00000000", "#ff0000", "#00ff00"] });
+});
+
+test("quantize keeps each pixel's alpha unless the palette itself has alpha", () => {
+  const cv = R.blank(3, 1);
+  R.px(cv, [
+    [0, 0, "#f0101005"],
+    [1, 0, "#1010e080"],
+  ]);
+  assert.equal(R.quantize(cv, R.snapTo(["#ff0000", "#0000ff"]), new Map()), 2);
+  assert.deepEqual(pixel(cv.data, 3, 0, 0), [255, 0, 0, 5]);
+  assert.deepEqual(pixel(cv.data, 3, 1, 0), [0, 0, 255, 128]);
+  assert.deepEqual(pixel(cv.data, 3, 2, 0), [0, 0, 0, 0], "transparent stays");
+  const same = R.blank(1, 1);
+  R.px(same, [[0, 0, "#ff000040"]]);
+  assert.equal(
+    R.quantize(same, R.snapTo(["#ff0000"]), new Map()),
+    0,
+    "right colour, own alpha: no change"
+  );
+  const withAlpha = R.blank(2, 1);
+  R.px(withAlpha, [
+    [0, 0, "#ff000030"],
+    [1, 0, "#ff0000f0"],
+  ]);
+  R.quantize(withAlpha, R.snapTo(["#ff000040", "#ff0000"]), new Map());
+  assert.deepEqual(pixel(withAlpha.data, 2, 0, 0), [255, 0, 0, 64]);
+  assert.deepEqual(pixel(withAlpha.data, 2, 1, 0), RED);
+});
+
+test("quantize on a gray sprite snaps to the palette's grays and reports them", async () => {
+  const { link, store } = setup();
+  const d = await store.openSession().open({ colorMode: "gray", new: [2, 1] });
+  d.writable("Layer 1", 0).set([60, 60, 60, 255, 250, 250, 250, 255]);
+  const res = d.quantize(["#ff0000", "#ffffff"]);
+  // Aseprite's luma of #ff0000 is 54 (0x36).
+  assert.deepEqual(res.off, [
+    { color: "#3c3c3c", pixels: 1, to: "#363636" },
+    { color: "#fafafa", pixels: 1, to: "#ffffff" },
+  ]);
+  assert.equal(res.pixels, 2);
+  await d.commit("q");
+  assert.deepEqual(pixel(celRgba(link, d.id), 2, 0, 0), [54, 54, 54, 255]);
+  assert.deepEqual(pixel(celRgba(link, d.id), 2, 1, 0), WHITE);
+});

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Sprite palette and color mode: `s.palette()`, `s.setPalette(colors, { remap })` (replace or reorder, keeping indexed art unchanged with `remap`), `s.setPalette({ from: "art", max })` and `s.setColorMode(mode, { dither })`, plus `s.quantize(colors)`, which snaps art to a palette by OKLab distance and reports off-palette colors. New `help("palette")`. Requires Aseprite extension `0.4.0`.
+- Sprite palette and color mode: `s.palette()`, `s.setPalette(colors, { remap })` (replace or reorder, keeping indexed art unchanged with `remap`), `s.setPalette({ from: "art", max })` and `s.setColorMode(mode, { dither })`, plus `s.quantize(colors)`, which snaps art to a palette by OKLab distance and reports off-palette colors. Without `remap`, `setPalette` refuses an indexed palette shorter than the highest index in use; `quantize` keeps each pixel's alpha and snaps gray sprites to gray. New `help("palette")`. Requires Aseprite extension `0.4.0`.
 - The extension link accepts Aseprite's own `ws://` loopback `Origin` header, which Aseprite 1.3.18 on Linux sends. It still rejects browser origins and `ws://` origins on other hosts.
 
 ## 0.2.0
