@@ -10,23 +10,28 @@ ramp(base: string, keys: string, o?: { hueShift?: number }): Record<string, stri
 palette(name, colors?): Promise<Record<string, string>>  // load, or save with colors, a named palette
 lib(name?, code?): Promise<string[] | string>  // save helper code: lib(name, code); read: lib(name); list: lib()
 use(name): void  // top-level use("style") puts a saved library's functions in scope; see help("lib")
-help(topic?): string  // topics: maps, animation, critique, lint, conflicts, files, export, lib
+help(topic?): string  // topics: maps, animation, layers, critique, lint, view, conflicts, files, export, lib, palette
 
 Sprite { id, name, width, height, colorMode
   layers(): string[]  // paths, bottom to top; "group/child"
   frames(): number; selection(): Rect | null
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
-  layer(name, o?: { below?, visible?, opacity? (0-255), rename?, remove? }): void  // unknown name = new layer
+  layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), blend?, rename?, remove?, recursive? }): void  // unknown name = new layer; see help("layers")
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
-  tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong" }): void
-  lint(o?: { frame?, layer?, checks?, palette? }): { total, counts, issues }  // stray and semi-alpha pixels, off-palette colours; help("lint")
-  view(o?: { frame?: number | "all"; rect?: Rect; scale?: number; critique?: boolean; background?: "#080707" }): Promise<{ path, width, height }>  // background replaces the checkerboard
+  frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert n empty frames before i
+  tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
+  slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // see help("export")
+  lint(o?: { frame?, layer?, checks?, palette? }): { total, counts, issues }  // see help("lint")
+  view(o?: { frame?: number | "all"; rect?; scale?; critique?; background?: "#080707"; grid?; rulers?; onion? }): Promise<{ path, width, height }>  // see help("view")
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
+  palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // see help("palette")
+  setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned handle
+  quantize(colors | Palette, o?: { layer?, dry? }): { pixels, cels, offColors, off }  // snap art to colors
   commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint now
   undo(n = 1): Promise<void>; redo(n = 1): Promise<void>
   changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // the artist's edits since you last looked
   save(nameOrPath?): Promise<string>  // save("slime") -> ~/Pictures/aseprite-mcp/slime.aseprite
-  export(name, o?: { scale?, tag?, sheet? = true, gif?, columns? }): Promise<{ sheet?, json?, gif?, frames, width, height }> }  // sprite sheet PNG + JSON, GIF
+  export(name, o?: { scale?, tag?, sheet? = true, gif?, columns?, json?: "aseprite" }): Promise<{ sheet?, json?, gif?, frames, width, height }> }  // sprite sheet PNG + JSON, GIF
 Cel { layer, frame
   map(palette, rows, o?: { x?, y?, flip?: "h"|"v"|"hv" }): number  // one char per pixel; "." and " " skip; "#00000000" erases
   px(points: [x, y, color][]): number; line(x0, y0, x1, y1, color): number
@@ -34,7 +39,7 @@ Cel { layer, frame
   outline(color?, o?: { mode?: "selective"|"outside"|"inside"; rect? }): number  // selective needs no colour
   shift(dx, dy, o?: { rect? }): number
   copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: 90|180|270, scale? }): number  // flip, then rotate clockwise, then scale
-  dither(r, colorA, colorB, o?: { ratio? = 0.5, gradient?: "h"|"v", pattern?: "bayer4"|"bayer2"|"bayer8"|"checker" }): number  // see help("maps")
+  dither(r, colorA, colorB, o?: { ratio?, gradient?: "h"|"v", pattern? }): number  // see help("maps")
   recolor(map: { "#from": "#to" }, o?: { rect? }): number; clear(r?): number
   bounds(): Rect | null  // [x, y, w, h] of the non-transparent pixels; null when empty
   read(o?: { rect?; palette? }): { palette, rows } }  // same format as map; pass your palette to keep its keys
@@ -42,7 +47,7 @@ Rect = [x, y, w, h] | "selection". Colours are "#rgb", "#rrggbb" or "#rrggbbaa".
 
 Rules:
 - Edits go to a draft. When the program returns, each touched sprite commits as ONE undo step ("MCP: program").
-- A throw or timeout commits nothing; the result lists the discarded cels. await s.commit("label") is a checkpoint that survives a later throw.
+- A throw or timeout commits nothing; the result lists what it discarded. await s.commit("label") is a checkpoint that survives a later throw.
 - Pixel loops belong in methods: map/rect/fill/shift run natively; a JS loop per pixel is slow.
 - Return only what you need (counts, a few rows), never whole sprites or handles.
 - view() writes a PNG and returns its path; open the file to look. Use critique: true to judge colour, values and silhouette in one image.
@@ -64,9 +69,12 @@ type HelpTopic =
   | "critique"
   | "export"
   | "files"
+  | "layers"
   | "lib"
   | "lint"
-  | "maps";
+  | "maps"
+  | "palette"
+  | "view";
 
 const TOPICS: Record<HelpTopic, string> = {
   animation: `Animation
@@ -75,8 +83,16 @@ const TOPICS: Record<HelpTopic, string> = {
 - for (const c of s.cels("body")) c.shift(0, c.frame % 2) moves one layer per frame; copy(), map() with x/y,
   and recolor() work the same way per cel.
 - Put parts that move independently (head, arm, effect) on their own layer: s.layer("arm") creates it.
-- s.tag("run", 0, 7, { direction: "pingpong" }) names a frame range.
+- s.tag("run", 0, 7, { direction: "pingpong" }) names a frame range. "pingpong_reverse" needs extension 0.4.0.
+- s.frame(2, { insert: 1 }) puts one empty frame before frame 2; later frames, their cels and tags move up by one.
+  s.frame(2, { remove: true }) deletes frame 2; s.frame(0, { moveTo: 3 }) moves frame 0 so it becomes frame 3;
+  s.frame(1, { duration: 200 }) sets one frame's duration. With insert, duration applies to the new frames.
+- Tags follow Aseprite's rules: a frame inserted right after a tag's last frame joins that tag, and a tag whose
+  frames are all removed is deleted. moveTo is a remove then an insert, so a moved cel loses its links to other
+  frames. Check s.tags and fix with s.tag().
 - Check motion with s.view({ frame: "all" }): every frame side by side in one image.
+- Linked cels (made in Aseprite with Link Cels) share one image: drawing on one draws on every frame linked to it,
+  and clearing all its pixels clears every linked frame, as Aseprite's pencil and eraser do. Programs cannot link cels.
 - The whole animation still commits as one undo step when the program returns.`,
 
   conflicts: `Drawing together with the artist
@@ -84,9 +100,14 @@ const TOPICS: Record<HelpTopic, string> = {
 - If the artist changed a cel you also changed, the two edits are merged: your pixels where only you changed
   them, the artist's elsewhere; where both changed the same pixel, the artist wins. The commit entry reports
   merged (cels) and lost (your pixels the artist overrode). The merge retries at most 3 times.
+- If the artist drew on a frame your program removes (frame(i, { remove }), moveTo, or setFrames with fewer
+  frames), the commit still removes it. With extension 0.4.0 it adds the artist's changed pixels there to lost;
+  older extensions drop them without counting.
 - If the artist removed or renamed a layer you write to, the commit fails with a message; call sprite() again.
 - s.changes() lists what the artist drew since you last looked (layer, frame, rect, palette, rows).
   The first call on a sprite compares against the state your first sprite() call saw.
+  undo, redo, setPalette and setColorMode re-read the sprite, so changes() then misses artist edits made
+  before them. Call s.changes() first if you need those edits.
 - "this part" or "here": the artist's selection is s.selection(); pass rect: "selection" to any method.
 - undo/redo refuse to run while you have uncommitted edits; commit first. They act on whole undo steps,
   and each of your programs is one step.`,
@@ -98,6 +119,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - Zoom into a detail with rect: s.view({ rect: [8, 8, 16, 16] }).
 - background: "#080707" draws the app's ground colour instead of the checkerboard, in the view and in the colour and
   gray critique panels. Use it to check that dark art still reads where it will be shown.
+- Grid, rulers and onion skin: see help("view").
 - Look once after the main shapes, then fix only the rows that are wrong (map with x/y). Do not view after
   every small change; each view is an image you must read.
 - Style: light from the top-left. Avoid pure black outlines on coloured areas; outline() with the default
@@ -109,10 +131,21 @@ const TOPICS: Record<HelpTopic, string> = {
   next to each other; a name such as "slime" or "slime.png" means the sprites folder. Pending edits are committed
   first. It returns { sheet, json, gif, frames, width, height }: absolute paths, the frame count and one frame's
   size in the output.
-- Each frame is the visible layers composited at their opacity, scaled up by scale (whole number, nearest
+- Each frame is the visible layers composited in their blend mode at their opacity, scaled up by scale (whole number, nearest
   neighbour). The sheet puts frames left to right in one row; columns: 4 wraps it into a grid.
 - tag: "idle" exports only that tag's frames. sheet: false skips the PNG and JSON.
 - The JSON lists frames ({ x, y, w, h, duration } in ms), tags ({ name, from, to, direction }), size and scale.
+- json: "aseprite" writes Aseprite's own json-array data instead, for game engines: frames ({ filename, frame,
+  sourceSize, duration, ... }) and meta { frameTags, layers, slices, size, scale: "1" }. Slice bounds, center and
+  pivot are multiplied by scale. Like Aseprite, frameTags keep sprite frame numbers even with tag. Needs extension 0.4.0.
+  meta.version lacks the build suffix Aseprite adds ("1.3.18.6", not "1.3.18.6-x64").
+- Slices: s.slice("button", { bounds: [0, 0, 16, 8], center: [3, 3, 10, 2], pivot: [8, 8], color: "#0080ff", data: "ui" })
+  creates the slice or changes the given fields. center (the 9-patch middle) and pivot are relative to bounds; center
+  must fit inside bounds. null clears center, pivot, color or data. rename: "new name"; remove: true deletes it.
+  s.slices() lists them; center, pivot, color and data appear only when set. A slice has one key (frame 0):
+  per-frame slice keys are not supported. Names are free text ("a|b, c" works); with duplicate names the first wins.
+  Order is Aseprite's: a new slice comes first until the file is saved and reopened.
+  resize() moves slices with the art. Needs extension 0.4.0.
 - The GIF loops, keeps each frame's duration (rounded to 10 ms, at least 20 ms) and has one transparent colour:
   alpha below 128 becomes transparent. More than 255 colours is an error; use fewer colours or the sheet only.
 - const ref = await image("ref.png") loads a PNG from the sprites folder or an absolute path (8-bit, not
@@ -133,6 +166,30 @@ const TOPICS: Record<HelpTopic, string> = {
   sprite sheet, its JSON and a GIF (see help("export")).
 - Lost or unsaved work: the daemon keeps automatic backup copies after each commit.
 - Keep sprites small: 16x16 to 64x64 is typical pixel art.`,
+
+  layers: `Layers, groups and blend modes
+- s.layers() lists paths bottom to top; a group follows its children: ["body/leg", "body/arm", "body", "bg"].
+- s.layer(name) takes a path: "arm" is a top-level layer, "body/arm" is inside body. It makes the layer when
+  that path is new, even if "body/arm" exists. s.layer("body", { group: true }) makes a group;
+  s.layer("body/arm") or s.layer("arm", { parent: "body" }) makes a layer on top inside it, and running the
+  same call again finds that layer.
+- Reads and drawing (s.cel, s.cels) also take a bare name for a layer inside a group when no top-level layer has
+  it and exactly one layer does: s.cel("arm") is "body/arm". When several match, the call fails and lists the paths.
+- Move a layer (or a whole group) into a group with { parent: "body" }, to the top level with { parent: null }, and
+  under another layer with { below: "body/leg" }, which also moves it into that layer's group. The cels move with it.
+  A layer already in that place stays put and nothing is staged.
+- Groups have no cels: draw on the layers inside them. visible and rename work on a group; opacity does not,
+  because Aseprite groups have none. In view() and export() each layer inside a group blends straight onto the
+  layers below the group; a hidden group hides everything in it.
+- s.layer("shade", { blend: "multiply", opacity: 160 }) sets how the layer mixes with the layers under it.
+  Modes: normal, multiply, screen, overlay, darken, lighten, color_dodge, color_burn, hard_light, soft_light,
+  difference, exclusion, hue, saturation, color, luminosity, addition, subtract, divide.
+- Shading layer: paint one flat colour on a multiply layer to darken what is under it; screen or addition lightens.
+  The base colours stay unchanged on their own layer, so you can change the shading later.
+- view() and export() draw each mode with Aseprite's own formulas, so they show what Aseprite shows.
+- { remove: true } removes a layer or an empty group. A group with layers inside needs
+  { remove: true, recursive: true }, which removes everything in it; or move the layers out first.
+- blend, groups, moves and frame(i, { insert, remove, moveTo }) need Aseprite extension 0.4.0.`,
 
   lib: `Saved helper code (lib / use)
 - await lib("style", code) saves code as a library (a-z, 0-9, _ and -, at most 40 characters). The code is parsed
@@ -194,18 +251,61 @@ const TOPICS: Record<HelpTopic, string> = {
   is all A and the last all B (pass ratio or gradient, not both). pattern: "bayer4" (default), "bayer2", "bayer8" (more steps) or "checker" (50/50 only).
   The pattern follows canvas x and y, so two dithered rects side by side tile without a seam. "#00000000" as a
   colour dithers to transparency. Returns pixels changed.`,
+
+  palette: `Sprite palette, colour mode and quantize
+- s.palette() returns the sprite's palette as "#rrggbbaa", index 0 first. It is not the same as palette(name),
+  which loads and saves named palettes in your workspace.
+- await s.setPalette(colors) replaces the palette (1-256 colours). To change one entry, edit the list:
+  const p = s.palette(); p[3] = "#b13e53"; await s.setPalette(p). A saved palette: Object.values(await palette("hero")).
+- Indexed sprites store a palette index per pixel, so a palette change changes how every cel looks. By default
+  pixels keep their index and take the new colour. { remap: true } keeps their look instead: each pixel moves to
+  the entry with its old colour (the nearest one if it is gone). Use remap to reorder or sort a palette.
+  Without remap, setPalette refuses a palette shorter than the highest index the pixels use, because those
+  pixels would turn transparent; the error names that index. Pass more colours, or { remap: true }.
+- await s.setPalette({ from: "art", max: 16 }) builds a palette from the art with Aseprite's colour quantization.
+  It needs an RGB sprite; the pixels do not change.
+- const ix = await s.setColorMode("indexed", { dither: "none" }) converts with Aseprite's own colour mode change:
+  each pixel becomes the nearest palette entry, so set the palette first. dither: "ordered" or "error" dithers.
+  "gray" and "rgb" work the same way. Use the returned handle: it has the new colorMode.
+- setPalette and setColorMode act at once: pending edits commit first, the change is its own undo step, and
+  later edits go into the usual program commit. They need extension 0.4.0.
+- s.quantize(colors) snaps every visible pixel to the nearest colour by OKLab distance, on all layers and
+  frames; { layer: "body" } limits it to one layer or group. colors is a list or a palette from palette(name).
+  It returns { pixels, cels, offColors, off }: off lists up to 32 colours that were not in the palette, most
+  pixels first, each with the colour it became. { dry: true } only reports. quantize edits the draft like any
+  drawing call. To lock art to a palette: quantize, then setPalette, then setColorMode("indexed").
+- quantize changes colour only: each pixel keeps its alpha, and transparent pixels stay as they are. If any
+  palette entry is semi-transparent, alpha counts in the match and pixels take the entry's alpha.
+- On a gray sprite, quantize first turns each palette colour into the gray Aseprite would store, and off
+  reports those grays.`,
+
+  view: `View aids (grid, rulers, onion skin)
+- grid: true draws a 1-px line on every pixel boundary and a stronger line every 8 sprite pixels; grid: 16 sets
+  that step. Lines darken light pixels and lighten dark ones, so they read on the checkerboard and on a dark
+  background. The grid needs scale 4 or more; at smaller scales it is skipped without an error.
+- rulers: true adds a top and a left margin with a tick on each pixel boundary (scale 4 and up) and labelled
+  ticks in sprite coordinates. With rect the labels start at the rect's x and y, so s.view({ rect: [8, 8, 16, 16],
+  rulers: true, grid: true }) reads like the sprite. Labels thin out at small scales so they do not overlap.
+  The returned width and height include the margins.
+- onion: 2 (or [before, after], e.g. [1, 0]) draws neighbouring frames as faded ghosts under the frame: earlier
+  frames tinted red, later frames blue. The nearest ghost is at half opacity and each further one at half the
+  one before. Ghosts stop at frame 0 and the last frame; they do not wrap and do not follow tags.
+- frame: "all" (the filmstrip) keeps the grid but ignores rulers and onion. critique: true ignores all three.`,
 };
 
 // Most useful first; the agent reads this list in order.
 const TOPIC_ORDER: readonly HelpTopic[] = [
   "maps",
   "animation",
+  "layers",
   "critique",
   "lint",
+  "view",
   "conflicts",
   "files",
   "export",
   "lib",
+  "palette",
 ];
 
 const isTopic = (key: string): key is HelpTopic => Object.hasOwn(TOPICS, key);

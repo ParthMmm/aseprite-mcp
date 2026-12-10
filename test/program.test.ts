@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import nodePath from "node:path";
 import { test } from "node:test";
 
-import { encodePng } from "../src/codecs.ts";
+import { decodePng, encodePng } from "../src/codecs.ts";
 import { createWorkspace } from "../src/files.ts";
 import { help } from "../src/help.ts";
 import { createRuntime, DESCRIPTION } from "../src/program.ts";
@@ -316,12 +316,46 @@ test("changes() reports the artist's edits once", async () => {
   ]);
 });
 
+test("programs build groups and insert frames through the sprite handle", async () => {
+  const { link, run } = await setup();
+  const r = pass(
+    await run(`const s = await sprite({ new: [2, 2] })
+s.setFrames(2)
+s.tag("loop", 0, 1)
+s.layer("body", { group: true })
+s.layer("arm", { parent: "body" })
+s.cel("arm", 1).px([[0, 0, "#ff0000"]])
+s.frame(1, { insert: 1 })
+s.layer("body", { visible: false })
+return { layers: s.layers(), frames: s.frames(), view: (await s.view({ frame: 2, scale: 1 })).width }`)
+  );
+  assert.deepEqual(r.value, {
+    frames: 3,
+    layers: ["Layer 1", "body/arm", "body"],
+    view: 2,
+  });
+  const st = link.sprite(1).state;
+  assert.deepEqual(st.tags, [
+    { direction: "forward", from: 0, name: "loop", to: 2 },
+  ]);
+  assert.equal(opaque(cel(link, 1, "body/arm", 2)), 1);
+  assert.equal(st.layers[2].visible, false);
+});
+
 test("DESCRIPTION stays under 5,500 characters and help topics resolve", () => {
   assert.ok(
     DESCRIPTION.length < 5500,
     `DESCRIPTION is ${DESCRIPTION.length} characters`
   );
-  for (const t of ["maps", "animation", "critique", "conflicts", "files"]) {
+  for (const t of [
+    "maps",
+    "animation",
+    "layers",
+    "critique",
+    "view",
+    "conflicts",
+    "files",
+  ]) {
     assert.ok(help(t).length > 200, t);
   }
   assert.throws(() => help("nope"), /Topics: maps/u);
@@ -408,6 +442,98 @@ test("aborting a program stops execution and discards uncommitted edits", async 
   assert.deepEqual(r.commit, []);
   assert.deepEqual(rBad.discarded, [{ cels: 1, sprite: 1 }]);
   assert.equal(cel(link, 1), undefined);
+});
+
+test("view grid, rulers and onion: ghosts clamp to the sprite's frames", async () => {
+  const { run } = await setup();
+  const r = await run(`
+    const s = await sprite({ new: [8, 4] })
+    s.setFrames(3)
+    s.cel("Layer 1", 0).px([[0, 0, "#ff0000"]])
+    s.cel("Layer 1", 2).px([[2, 0, "#0000ff"]])
+    const onion = await s.view({ background: "#000000", frame: 1, onion: [3, 3], scale: 1 })
+    const ruled = await s.view({ grid: true, rect: [2, 1, 4, 2], rulers: true, scale: 4 })
+    const strip = await s.view({ frame: "all", onion: 1, rulers: true, scale: 1 })
+    let error = ""
+    try { await s.view({ grid: 0 }) } catch (e) { error = e.message }
+    return { error, onion, ruled, strip }
+  `);
+  const { error, onion, ruled, strip } = pass(r).value as Record<
+    string,
+    { path: string; width: number; height: number }
+  > & { error: string };
+  assert.match(error, /view: grid must be a whole number >= 1/u);
+  assert.deepEqual([onion.width, onion.height], [8, 4]);
+  const img = decodePng(await readFile(onion.path));
+  assert.deepEqual(
+    pixel(img.data, 8, 0, 0),
+    [128, 12, 12, 255],
+    "frame 0: red ghost at half opacity"
+  );
+  assert.deepEqual(
+    pixel(img.data, 8, 2, 0),
+    [12, 24, 128, 255],
+    "frame 2: blue ghost at half opacity"
+  );
+  assert.ok(ruled.width > 16 && ruled.height > 8, "rulers add margins");
+  assert.deepEqual([strip.width, strip.height], [8 * 3 + 2, 4]);
+});
+
+test("export json: aseprite writes Aseprite's sheet data with scaled slices", async () => {
+  const { dir, link, run } = await setup();
+  const out = nodePath.join(dir, "hero");
+  const r = pass(
+    await run(`
+const s = await sprite({ new: [8, 8] })
+s.slice("hit box", { bounds: [1, 2, 4, 4], center: [1, 1, 2, 2], pivot: [2, 4] })
+s.tag("all", 0, 0)
+const list = s.slices()
+const e = await s.export(${JSON.stringify(out)}, { json: "aseprite", scale: 2 })
+return { list, json: e.json }`)
+  );
+  const value = r.value as { json: string; list: unknown };
+  assert.deepEqual(value.list, [
+    {
+      bounds: [1, 2, 4, 4],
+      center: [1, 1, 2, 2],
+      name: "hit box",
+      pivot: [2, 4],
+    },
+  ]);
+  const data = JSON.parse(await readFile(value.json, "utf-8"));
+  assert.equal(data.frames[0].filename, "Sprite-1.");
+  assert.deepEqual(data.frames[0].frame, { h: 16, w: 16, x: 0, y: 0 });
+  assert.equal(data.meta.version, "1.3.18-x64");
+  assert.deepEqual(data.meta.frameTags, [
+    { color: "#000000ff", direction: "forward", from: 0, name: "all", to: 0 },
+  ]);
+  assert.deepEqual(data.meta.slices, [
+    {
+      keys: [
+        {
+          bounds: { h: 8, w: 8, x: 2, y: 4 },
+          center: { h: 4, w: 4, x: 2, y: 2 },
+          frame: 0,
+          pivot: { x: 4, y: 8 },
+        },
+      ],
+      name: "hit box",
+    },
+  ]);
+  const bad = fail(
+    await run(`const s = await sprite(); await s.export("x", { json: "xml" })`)
+  );
+  assert.match(bad.error.message, /json must be "default" or "aseprite"/u);
+  link.setExtension("0.3.0");
+  const old = fail(
+    await run(
+      `const s = await sprite({ new: [4, 4] }); await s.export(${JSON.stringify(out)}, { json: "aseprite" })`
+    )
+  );
+  assert.match(
+    old.error.message,
+    /^Error: export\(\{ json: "aseprite" \}\): the connected Aseprite extension is 0\.3\.0/u
+  );
 });
 
 test("lint, dither and rotated copy run in a program", async () => {

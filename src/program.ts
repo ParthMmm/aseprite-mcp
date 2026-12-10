@@ -7,7 +7,7 @@ import nodePath from "node:path";
 import { Runtime } from "psychoscript";
 import type { Diagnostic } from "psychoscript";
 
-import { messageOf } from "./check.ts";
+import { messageOf, wholeNumber } from "./check.ts";
 import { decodePng } from "./codecs.ts";
 import { ramp } from "./color.ts";
 import type { Workspace } from "./files.ts";
@@ -18,18 +18,24 @@ import type { Link } from "./link.ts";
 import { lint } from "./lint.ts";
 import type { LintOptions, LintResult } from "./lint.ts";
 import * as R from "./raster.ts";
+import type { OnionGhosts } from "./render.ts";
 import { buildSpriteExport, renderSpriteView } from "./render.ts";
 import { createSpriteStore } from "./session.ts";
 import type {
   ArtistChange,
   CommitInfo,
   DiscardedSprite,
+  Dither,
+  FrameOptions,
   LayerOptions,
+  QuantizeOptions,
+  QuantizeResult,
   SpriteDraft,
   SpriteSession,
   SpriteSummary,
   TagDirection,
 } from "./session.ts";
+import type { Slice, SliceOptions } from "./slices.ts";
 import type { ColorMode } from "./wire.ts";
 
 export { DESCRIPTION } from "./help.ts";
@@ -78,6 +84,7 @@ export interface ExportOptions {
   sheet?: boolean;
   gif?: boolean;
   columns?: number;
+  json?: "default" | "aseprite";
 }
 
 /** Absolute paths of the files written; width and height are one frame's size in them. */
@@ -137,6 +144,9 @@ export interface ViewOptions {
   scale?: number;
   critique?: boolean;
   background?: string;
+  grid?: boolean | number;
+  rulers?: boolean;
+  onion?: number | [before: number, after: number];
 }
 
 export interface ViewResult {
@@ -156,10 +166,18 @@ export interface SpriteHandle {
   changes: () => Promise<ArtistChange[]>;
   commit: (label?: unknown) => Promise<CommitInfo>;
   export: (nameOrPath: unknown, o?: ExportOptions) => Promise<ExportResult>;
+  frame: (index: number, o?: FrameOptions) => void;
   frames: () => number;
   layer: (name: string, o?: LayerOptions) => void;
   layers: () => string[];
   lint: (o?: LintOptions) => LintResult;
+  palette: () => string[];
+  quantize: (
+    colors: readonly string[] | R.Palette,
+    o?: QuantizeOptions
+  ) => QuantizeResult;
+  slice: (name: string, o?: SliceOptions) => void;
+  slices: () => Slice[];
   redo: (n?: number) => Promise<void>;
   resize: (
     width: number,
@@ -168,7 +186,15 @@ export interface SpriteHandle {
   ) => SpriteHandle;
   save: (path?: unknown) => Promise<unknown>;
   selection: () => R.Rect | null;
+  setColorMode: (
+    mode: ColorMode,
+    o?: { dither?: Dither }
+  ) => Promise<SpriteHandle>;
   setFrames: (count: number, o?: { duration?: unknown }) => void;
+  setPalette: (
+    colors: readonly string[] | { from: "art"; max?: number },
+    o?: { remap?: boolean }
+  ) => Promise<string[]>;
   tag: (
     name: string,
     from: number,
@@ -255,6 +281,44 @@ const rectIn = (
   o?: { rect?: RectArg }
 ): R.Rect | undefined =>
   o?.rect === undefined ? undefined : rectOf(draft, o.rect);
+
+const DEFAULT_GRID_MAJOR = 8;
+
+/** view grid: true = major line every 8 pixels, a number = every N, false or absent = no grid. */
+const gridOption = (grid: unknown): number => {
+  if (grid === undefined || grid === false) {
+    return 0;
+  }
+  return grid === true ? DEFAULT_GRID_MAJOR : wholeNumber("view: grid", grid);
+};
+
+/** Neighbour frames for view onion skinning, nearest first, clamped to the sprite's frames. */
+const onionGhosts = (
+  frame: number,
+  frameCount: number,
+  onion: unknown,
+  picture: (f: number) => R.Canvas
+): OnionGhosts => {
+  const [before, after] = Array.isArray(onion)
+    ? [onion[0], onion[1]]
+    : [onion, onion];
+  const reach = (label: string, v: unknown, sign: number): number[] => {
+    const count = wholeNumber(`view: onion ${label}`, v, 0);
+    const out: number[] = [];
+    for (let d = 1; d <= count; d += 1) {
+      const f = frame + sign * d;
+      if (f < 0 || f >= frameCount) {
+        break;
+      }
+      out.push(f);
+    }
+    return out;
+  };
+  return {
+    after: reach("after", after, 1).map(picture),
+    before: reach("before", before, -1).map(picture),
+  };
+};
 
 const checkMap: (
   palette: R.Palette | undefined,
@@ -410,12 +474,19 @@ export const createRuntime = ({
       }
     }
     const r = o.rect === undefined ? null : rectOf(draft, o.rect);
-    const pics = frames.map((f) =>
-      r ? R.crop(draft.flatten(f), r) : draft.flatten(f)
-    );
-    const out = renderSpriteView(pics, {
+    const picture = (f: number) =>
+      r ? R.crop(draft.flatten(f), r) : draft.flatten(f);
+    const ghosts =
+      o.onion === undefined || o.frame === "all"
+        ? undefined
+        : onionGhosts(frames[0], n, o.onion, picture);
+    const out = renderSpriteView(frames.map(picture), {
       background: o.background,
       critique: o.critique,
+      ghosts,
+      grid: gridOption(o.grid),
+      origin: r ? [r[0], r[1]] : [0, 0],
+      rulers: o.rulers === true,
       scale: o.scale,
     });
     const path = await workspace.saveView(draft.name, out.png);
@@ -434,7 +505,21 @@ export const createRuntime = ({
         'export: pass a name such as "slime" or an absolute path.'
       );
     }
-    const { sheet = true, gif = false } = o;
+    const { sheet = true, gif = false, json = "default" } = o;
+    if (json !== "default" && json !== "aseprite") {
+      throw new Error(
+        `export: json must be "default" or "aseprite", got ${JSON.stringify(json)}.`
+      );
+    }
+    const aseprite =
+      json === "aseprite"
+        ? {
+            layers: draft.layerInfo(),
+            slices: draft.slices('export({ json: "aseprite" })'),
+            title: draft.name,
+            version: draft.asepriteVersion,
+          }
+        : undefined;
     const base = nameOrPath.slice(
       0,
       nameOrPath.length - nodePath.extname(nameOrPath).length
@@ -450,6 +535,7 @@ export const createRuntime = ({
       draft.flatten(f)
     );
     const built = buildSpriteExport({
+      aseprite,
       columns: o.columns,
       durations: draft.durations,
       frames,
@@ -481,6 +567,12 @@ export const createRuntime = ({
 
   const spriteHandle = (run: Run, draft: SpriteDraft): SpriteHandle => {
     const { id, name, width, height, colorMode } = draft;
+    // Handles copy width, height and colorMode once, so a change to them needs a new handle.
+    const renew = (): SpriteHandle => {
+      const fresh = spriteHandle(run, draft);
+      run.handles.set(draft.id, fresh);
+      return fresh;
+    };
     return {
       cel: (layer, frame = 0) => celHandle(run, draft, layer, frame),
       cels: (layer) => {
@@ -493,6 +585,9 @@ export const createRuntime = ({
       colorMode,
       commit: (label = "checkpoint") => draft.commit(String(label)),
       export: (nameOrPath, o) => exportSprite(draft, nameOrPath, o),
+      frame: (index, o) => {
+        draft.frame(index, o ?? {});
+      },
       frames: () => draft.frames(),
       height,
       id,
@@ -513,6 +608,12 @@ export const createRuntime = ({
           o
         ),
       name,
+      palette: () => draft.palette(),
+      quantize: (colors, o) =>
+        draft.quantize(
+          Array.isArray(colors) ? colors : Object.values(colors ?? {}),
+          o
+        ),
       redo: (n) => draft.redo(n),
       resize: (w, h, o) => {
         for (const [layer, frame, pixels] of draft.resize(w, h, o ?? {})) {
@@ -523,10 +624,7 @@ export const createRuntime = ({
             draft
           );
         }
-        // Handles copy width and height once, so the new size needs a new handle.
-        const fresh = spriteHandle(run, draft);
-        run.handles.set(draft.id, fresh);
-        return fresh;
+        return renew();
       },
       save: async (path) => {
         const abs =
@@ -534,9 +632,28 @@ export const createRuntime = ({
         return draft.save(abs);
       },
       selection: () => draft.selection,
+      setColorMode: async (mode, o) => {
+        await draft.setColorMode(mode, o ?? {});
+        return renew();
+      },
       setFrames: (count, o = {}) => {
         draft.setFrames(count, o.duration);
       },
+      setPalette: (colors, o) => {
+        if (Array.isArray(colors)) {
+          return draft.setPalette({ colors, remap: o?.remap });
+        }
+        if (colors && typeof colors === "object" && "from" in colors) {
+          return draft.setPalette(colors);
+        }
+        throw new Error(
+          'setPalette: pass an array of colours (edit s.palette(), or Object.values(await palette("name"))) or { from: "art", max }.'
+        );
+      },
+      slice: (sliceName, o) => {
+        draft.slice(sliceName, o ?? {});
+      },
+      slices: () => draft.slices(),
       tag: (tagName, from, to, o) => {
         draft.tag(tagName, from, to, o ?? {});
       },
@@ -590,7 +707,12 @@ export const createRuntime = ({
         openPath,
       });
       const existing = run.handles.get(draft.id);
-      if (existing) {
+      // undo, redo or a mode change can leave a handle's copied size or mode behind the draft.
+      const current =
+        existing?.width === draft.width &&
+        existing.height === draft.height &&
+        existing.colorMode === draft.colorMode;
+      if (existing && current) {
         return existing;
       }
       const handle = spriteHandle(run, draft);

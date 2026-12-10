@@ -10,6 +10,8 @@ Aseprite MCP lets an AI agent edit pixel art live in a running Aseprite instance
 
 **Cel**: One layer's full-canvas pixel buffer on a single 0-based frame; linked cels share one buffer across frames. _Avoid_: Frame image, tile
 
+**Slice**: A named rectangle on a sprite (Aseprite slice) with an optional 9-patch center, pivot, color and user data; here sprite-level, with one key at frame 0. _Avoid_: Region, hotspot, hitbox (as the general term)
+
 **Sprite Session**: The host-side mirror of open sprites during a program run that tracks local edits, diffs, compare-and-swap commits, conflict merges, and artist changes over a Link. _Avoid_: Draft manager, sync service
 
 **Link**: The authenticated transport between the daemon and the Aseprite extension carrying JSON commands and raw sprite-mode pixel blobs. _Avoid_: Socket, bridge, client

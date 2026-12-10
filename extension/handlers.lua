@@ -1,6 +1,6 @@
 -- The commands the daemon sends. Pixels cross only as Image.bytes strings: full-canvas, in the sprite's mode.
 
-local M = { VERSION = "0.3.0" }
+local M = { VERSION = "0.4.0" }
 
 local STRUCTURE = "\0structure:"
 
@@ -63,22 +63,22 @@ local MODE_NAMES = {
 local MODES = { rgb = ColorMode.RGB, indexed = ColorMode.INDEXED, gray = ColorMode.GRAY }
 local BYTES_PER_PIXEL = { rgb = 4, gray = 2, indexed = 1 }
 
-local BLEND_NAMES = {}
+local BLEND_NAMES, BLEND_MODES = {}, {}
 for _, k in ipairs({
   "NORMAL", "MULTIPLY", "SCREEN", "OVERLAY", "DARKEN", "LIGHTEN", "COLOR_DODGE", "COLOR_BURN", "HARD_LIGHT",
   "SOFT_LIGHT", "DIFFERENCE", "EXCLUSION", "HUE", "SATURATION", "COLOR", "LUMINOSITY", "ADDITION", "SUBTRACT",
   "DIVIDE",
 }) do
   BLEND_NAMES[BlendMode[k]] = k:lower()
+  BLEND_MODES[k:lower()] = BlendMode[k]
 end
 
-local DIRECTIONS = { forward = AniDir.FORWARD, reverse = AniDir.REVERSE, pingpong = AniDir.PING_PONG }
-local DIRECTION_NAMES = {
-  [AniDir.FORWARD] = "forward",
-  [AniDir.REVERSE] = "reverse",
-  [AniDir.PING_PONG] = "pingpong",
-  [AniDir.PING_PONG_REVERSE] = "pingpong",
+local DIRECTIONS = {
+  forward = AniDir.FORWARD, reverse = AniDir.REVERSE, pingpong = AniDir.PING_PONG,
+  pingpong_reverse = AniDir.PING_PONG_REVERSE,
 }
+local DIRECTION_NAMES = {}
+for name, dir in pairs(DIRECTIONS) do DIRECTION_NAMES[dir] = name end
 
 local function modeOf(sprite)
   return MODE_NAMES[sprite.colorMode] or fail("Unsupported colour mode in '" .. nameOf(sprite) .. "'.")
@@ -128,6 +128,13 @@ end
 
 local function hexColor(c)
   return string.format("#%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha)
+end
+
+local function paletteOf(sprite)
+  local out = {}
+  local source = sprite.palettes[1]
+  for i = 0, #source - 1 do out[#out + 1] = hexColor(source:getColor(i)) end
+  return out
 end
 
 local function parseColor(hex)
@@ -219,9 +226,7 @@ function handlers.snapshot(args)
   }
   if app.fs.isFile(sprite.filename) then info.path = sprite.filename end
 
-  local palette = {}
-  local source = sprite.palettes[1]
-  for i = 0, #source - 1 do palette[#palette + 1] = hexColor(source:getColor(i)) end
+  local palette = paletteOf(sprite)
 
   local blank = blankBytes(sprite)
   local layers, cels, blobs = {}, {}, {}
@@ -232,11 +237,23 @@ function handlers.snapshot(args)
       blend = BLEND_NAMES[layer.blendMode] or "normal", group = layer.isGroup,
     }
     if layer.isImage and not layer.isTilemap then
+      -- Linked cels share one image; `link` names the first frame of the group.
+      local first, count = {}, {}
+      for _, cel in ipairs(layer.cels) do
+        local id = cel.image.id
+        local f = cel.frameNumber - 1
+        if first[id] == nil or f < first[id] then first[id] = f end
+        count[id] = (count[id] or 0) + 1
+      end
       for f = 1, #sprite.frames do
-        local bytes = canvasBytes(sprite, layer:cel(f), blank)
+        local cel = layer:cel(f)
+        local bytes = canvasBytes(sprite, cel, blank)
         if bytes then
           blobs[#blobs + 1] = bytes
-          cels[#cels + 1] = { layer = entry.path, frame = f - 1, blob = #blobs - 1 }
+          local c = { layer = entry.path, frame = f - 1, blob = #blobs - 1 }
+          local id = cel.image.id
+          if count[id] > 1 then c.link = first[id] end
+          cels[#cels + 1] = c
         end
       end
     end
@@ -249,11 +266,28 @@ function handlers.snapshot(args)
   for _, tag in ipairs(sprite.tags) do
     tags[#tags + 1] = {
       name = tag.name, from = tag.fromFrame.frameNumber - 1, to = tag.toFrame.frameNumber - 1,
-      direction = DIRECTION_NAMES[tag.aniDir] or "forward",
+      direction = DIRECTION_NAMES[tag.aniDir] or "forward", color = hexColor(tag.color),
     }
   end
 
-  local result = { sprite = info, palette = palette, layers = layers, frames = frames, tags = tags, cels = cels }
+  -- Lua order is Aseprite's order: its sheet JSON lists slices the same way (newest first in memory, file order once reopened).
+  local slices = {}
+  for _, slice in ipairs(sprite.slices) do
+    local b = slice.bounds
+    local s = { name = slice.name, bounds = { b.x, b.y, b.width, b.height } }
+    local c = slice.center
+    if c then s.center = { c.x, c.y, c.width, c.height } end
+    local p = slice.pivot
+    if p then s.pivot = { p.x, p.y } end
+    local color = hexColor(slice.color)
+    if color ~= "#00000000" then s.color = color end
+    if slice.data ~= "" then s.data = slice.data end
+    slices[#slices + 1] = s
+  end
+
+  local result = {
+    sprite = info, palette = palette, layers = layers, frames = frames, tags = tags, slices = slices, cels = cels,
+  }
   if not sprite.selection.isEmpty then
     local b = sprite.selection.bounds
     result.selection = { b.x, b.y, b.width, b.height }
@@ -261,32 +295,144 @@ function handlers.snapshot(args)
   return result, blobs
 end
 
+-- Commands such as ChangePixelFormat act on the active sprite; the artist's active sprite comes back after.
+local function withActive(sprite, fn)
+  local active = app.activeSprite
+  app.activeSprite = sprite
+  local ok, err = pcall(fn)
+  if active then app.activeSprite = active end
+  if not ok then error(err, 0) end
+end
+
+-- map[i + 1] is the new index for old index i. Linked cels share one image, so each image is remapped once.
+local function remapCels(sprite, map)
+  local lut = {}
+  for i = 0, 255 do
+    local to = map[i + 1]
+    if math.type(to) ~= "integer" or to < 0 or to > 255 then to = i end
+    lut[string.char(i)] = string.char(to)
+  end
+  local seen, cels = {}, {}
+  for _, cel in ipairs(sprite.cels) do
+    local id = cel.image.id
+    if not cel.layer.isTilemap and not seen[id] then
+      seen[id] = true
+      cels[#cels + 1] = cel
+    end
+  end
+  for _, cel in ipairs(cels) do
+    local img = cel.image
+    local out = Image(img.spec)
+    out.bytes = (img.bytes:gsub(".", lut))
+    cel.image = out
+  end
+end
+
+-- Replaces the palette as one undo step; `remap` moves indexed pixels to new indices. from = "art" builds the
+-- palette from an RGB sprite's pixels with Aseprite's colour quantization instead.
+function handlers.palette(args)
+  local sprite = resolve(args.sprite)
+  if args.from == "art" then
+    if sprite.colorMode ~= ColorMode.RGB then fail("A palette from the art needs an RGB sprite.") end
+    local max = math.tointeger(args.max) or 256
+    withActive(sprite, function() app.command.ColorQuantization { ui = false, maxColors = max, withAlpha = true } end)
+    return { palette = paletteOf(sprite) }
+  end
+  local colors = args.colors
+  if type(colors) ~= "table" or #colors < 1 or #colors > 256 then fail("palette needs 1 to 256 colours.") end
+  local parsed = {}
+  for i, hex in ipairs(colors) do
+    local ok, c = pcall(parseColor, hex)
+    if not ok then fail("Bad colour '" .. tostring(hex) .. "'.") end
+    parsed[i] = c
+  end
+  app.transaction("MCP: palette", function()
+    local p = Palette(#parsed)
+    for i, c in ipairs(parsed) do p:setColor(i - 1, c) end
+    sprite:setPalette(p)
+    if type(args.remap) == "table" and sprite.colorMode == ColorMode.INDEXED then remapCels(sprite, args.remap) end
+  end)
+  return { palette = paletteOf(sprite) }
+end
+
+local DITHERS = { none = "none", ordered = "ordered", error = "error-diffusion" }
+
+-- Aseprite's own colour mode change: indexed maps every pixel to the nearest palette colour.
+function handlers.color_mode(args)
+  local sprite = resolve(args.sprite)
+  if not MODES[args.mode] then fail("Unknown colour mode '" .. tostring(args.mode) .. "'.") end
+  local dither = DITHERS[args.dither or "none"] or fail("Unknown dither '" .. tostring(args.dither) .. "'.")
+  if modeOf(sprite) ~= args.mode then
+    withActive(sprite, function()
+      app.command.ChangePixelFormat { ui = false, format = args.mode, dithering = dither }
+    end)
+  end
+  if modeOf(sprite) ~= args.mode then fail("Aseprite did not change the colour mode to " .. args.mode .. ".") end
+  return { colorMode = modeOf(sprite) }
+end
+
 local ops = {}
+
+-- Moves a layer to the top of `parent` (a group or the sprite), then under `below` when given.
+local function place(layer, parent, below)
+  layer.parent = parent
+  layer.stackIndex = #parent.layers
+  if below then layer.stackIndex = below.stackIndex end
+end
+
+local function parentPath(path)
+  return tostring(path):match("^(.*)/[^/]+$") or ""
+end
+
+local function needGroup(sprite, path)
+  local group = needLayer(sprite, path)
+  if not group.isGroup then structure("layer '" .. path .. "' is not a group") end
+  return group
+end
 
 ops["layer.add"] = function(sprite, op)
   if findLayer(sprite, op.path) then structure("layer '" .. op.path .. "' already exists") end
-  local parentPath, name = tostring(op.path):match("^(.*)/([^/]+)$")
-  local parent
-  if parentPath then
-    parent = needLayer(sprite, parentPath)
-    if not parent.isGroup then structure("layer '" .. parentPath .. "' is not a group") end
-  end
+  local home, name = parentPath(op.path), tostring(op.path):match("[^/]+$")
+  local parent = home == "" and sprite or needGroup(sprite, home)
   local below = op.below ~= nil and needLayer(sprite, op.below) or nil
-  local layer = sprite:newLayer()
-  layer.name = name or op.path
-  if below then
-    layer.parent = below.parent
-    layer.stackIndex = below.stackIndex
-  elseif parent then
-    layer.parent = parent
+  if below and parentPath(op.below) ~= home then
+    structure("layer '" .. op.below .. "' is not inside '" .. home .. "'")
   end
+  local layer = op.group and sprite:newGroup() or sprite:newLayer()
+  layer.name = name
+  if below or home ~= "" then place(layer, parent, below) end
 end
 
 ops["layer.set"] = function(sprite, op)
   local layer = needLayer(sprite, op.path)
   if op.visible ~= nil then layer.isVisible = op.visible end
-  if op.opacity ~= nil then layer.opacity = op.opacity end
+  if op.opacity ~= nil then
+    if layer.isGroup then structure("group '" .. op.path .. "' has no opacity") end
+    layer.opacity = op.opacity
+  end
+  if op.blend ~= nil then
+    layer.blendMode = BLEND_MODES[op.blend] or structure("unknown blend mode '" .. tostring(op.blend) .. "'")
+  end
   if op.rename ~= nil then layer.name = op.rename end
+end
+
+-- parent "" is the top level; below, when given, must be inside parent.
+ops["layer.move"] = function(sprite, op)
+  local path, home = tostring(op.path), op.parent or ""
+  local layer = needLayer(sprite, path)
+  if home == path or home:sub(1, #path + 1) == path .. "/" then
+    structure("cannot move '" .. path .. "' into itself")
+  end
+  local parent = home == "" and sprite or needGroup(sprite, home)
+  local below = op.below ~= nil and needLayer(sprite, op.below) or nil
+  if op.below == path then structure("cannot move '" .. path .. "' below itself") end
+  if below and parentPath(op.below) ~= home then
+    structure("layer '" .. op.below .. "' is not inside '" .. home .. "'")
+  end
+  local name = path:match("[^/]+$")
+  local target = home == "" and name or home .. "/" .. name
+  if target ~= path and findLayer(sprite, target) then structure("layer '" .. target .. "' already exists") end
+  place(layer, parent, below)
 end
 
 ops["layer.remove"] = function(sprite, op)
@@ -301,6 +447,34 @@ ops["frames.set"] = function(sprite, op)
   while #sprite.frames < count do sprite:newEmptyFrame(#sprite.frames + 1) end
   while #sprite.frames > count do sprite:deleteFrame(#sprite.frames) end
   for i, ms in ipairs(durations) do sprite.frames[i].duration = ms / 1000 end
+end
+
+local function frameRange(sprite, op, last)
+  local at, count = op.at, op.count
+  if math.type(at) ~= "integer" or math.type(count) ~= "integer" or count < 1 or at < 0 or at > last then
+    structure(string.format("%s: frame %s count %s is outside the %d frames", op.op, tostring(at), tostring(count), #sprite.frames))
+  end
+  return at, count
+end
+
+-- Empty frames before `at`; Aseprite grows a tag that ends on frame at - 1 and shifts later tags.
+ops["frames.insert"] = function(sprite, op)
+  local at, count = frameRange(sprite, op, #sprite.frames)
+  local durations = op.durations or {}
+  if #durations ~= count then structure("frames.insert needs one duration per new frame") end
+  for i = 1, count do
+    local frame = sprite:newEmptyFrame(at + i)
+    frame.duration = durations[i] / 1000
+  end
+end
+
+-- Aseprite shrinks the tags that held the removed frames and drops a tag left with none.
+ops["frames.remove"] = function(sprite, op)
+  local at, count = frameRange(sprite, op, #sprite.frames - 1)
+  if at + count > #sprite.frames or count >= #sprite.frames then
+    structure("frames.remove would leave no frames or remove past the last frame")
+  end
+  for _ = 1, count do sprite:deleteFrame(at + 1) end
 end
 
 ops["tag.set"] = function(sprite, op)
@@ -322,6 +496,40 @@ ops["tag.set"] = function(sprite, op)
     tag.name = op.name
   end
   tag.aniDir = dir
+end
+
+local function rect(r)
+  return Rectangle(r[1], r[2], r[3], r[4])
+end
+
+-- pivot = nil stores 0,0; Aseprite's own "no pivot" value is INT_MIN, INT_MIN (SliceKey::NoPivot).
+local NO_PIVOT = Point(-2147483648, -2147483648)
+
+local function writeSlice(sprite, slice, s)
+  slice = slice or sprite:newSlice(rect(s.bounds))
+  slice.name = s.name
+  slice.bounds = rect(s.bounds)
+  slice.center = s.center and rect(s.center) or nil
+  slice.pivot = s.pivot and Point(s.pivot[1], s.pivot[2]) or NO_PIVOT
+  slice.color = s.color and parseColor(s.color) or Color { r = 0, g = 0, b = 0, a = 0 }
+  slice.data = s.data or ""
+end
+
+-- Every target resolves before any change, so renames that swap names apply cleanly.
+ops["slices.set"] = function(sprite, op)
+  local function find(name)
+    for _, slice in ipairs(sprite.slices) do
+      if slice.name == name then return slice end
+    end
+    structure("slice '" .. tostring(name) .. "' does not exist")
+  end
+  local removed, targets = {}, {}
+  for i, name in ipairs(op.remove or {}) do removed[i] = find(name) end
+  for i, s in ipairs(op.set or {}) do
+    if s.from ~= nil then targets[i] = find(s.from) end
+  end
+  for _, slice in ipairs(removed) do sprite:deleteSlice(slice) end
+  for i, s in ipairs(op.set or {}) do writeSlice(sprite, targets[i], s) end
 end
 
 ops["palette.append"] = function(sprite, op)
@@ -367,29 +575,104 @@ local function blobAt(blobs, index, size)
   return blob
 end
 
-local function writeCel(sprite, layer, frame, bytes)
-  local old = layer:cel(frame)
-  if old then sprite:deleteCel(old) end
-  if bytes == nil then return end
+-- The canvas bytes trimmed to their content, or nil when nothing is drawn.
+local function trimmedImage(sprite, bytes)
+  if bytes == nil then return nil end
   local whole = Image(sprite.spec)
   whole.bytes = bytes
   local box = whole:shrinkBounds(sprite.colorMode == ColorMode.INDEXED and sprite.transparentColor or 0)
-  if box.isEmpty then return end
+  if box.isEmpty then return nil end
   local spec = sprite.spec
   spec.width, spec.height = box.width, box.height
   local trimmed = Image(spec)
   trimmed:drawImage(whole, Point(-box.x, -box.y), 255, BlendMode.SRC)
-  sprite:newCel(layer, frame, trimmed, Point(box.x, box.y))
+  return trimmed, Point(box.x, box.y)
+end
+
+-- Keeps the cel and its opacity, z-index and user data. Writing a linked cel writes every frame linked to it,
+-- as Aseprite's own pencil and eraser do: new pixels show in all of them, and clearing it deletes all of them.
+-- `unlink` gives this frame its own cel instead.
+local function writeCel(sprite, layer, frame, bytes, unlink)
+  local old = layer:cel(frame)
+  local image, position = trimmedImage(sprite, bytes)
+  if old and not unlink then
+    if image then
+      old.image = image
+      old.position = position
+      return
+    end
+    local id, linked = old.image.id, {}
+    for _, cel in ipairs(layer.cels) do
+      if cel.image.id == id then linked[#linked + 1] = cel end
+    end
+    for _, cel in ipairs(linked) do sprite:deleteCel(cel) end
+    return
+  end
+  local keep = old and { opacity = old.opacity, zIndex = old.zIndex, data = old.data, color = old.color }
+  if old then sprite:deleteCel(old) end
+  if not image then return end
+  local cel = sprite:newCel(layer, frame, image, position)
+  if keep then cel.opacity, cel.zIndex, cel.data, cel.color = keep.opacity, keep.zIndex, keep.data, keep.color end
+end
+
+-- Write indexes whose cel shares its image with another write that brings different pixels.
+local function splitLinks(targets, nexts)
+  local groups, split = {}, {}
+  for i, t in ipairs(targets) do
+    local cel = t.layer:cel(t.frame)
+    if cel then
+      local id = cel.image.id
+      local g = groups[id]
+      if g == nil then
+        groups[id] = { bytes = nexts[i] or false, writes = { i } }
+      else
+        g.writes[#g.writes + 1] = i
+        if (nexts[i] or false) ~= g.bytes then g.split = true end
+      end
+    end
+  end
+  for _, g in pairs(groups) do
+    if g.split then
+      for _, i in ipairs(g.writes) do split[i] = true end
+    end
+  end
+  return split
 end
 
 function handlers.commit(args, blobs)
   local sprite = resolve(args.sprite)
   local writes = args.writes or {}
   local conflict
+  local conflicts, current = {}, {}
+
+  -- A conflict entry for a cel that no longer holds `base`; it carries the cel's bytes as they are now.
+  local function compare(entry, now, base, blank)
+    if (now or blank) == (base or blank) then return end
+    if now then
+      current[#current + 1] = now
+      entry.blob = #current - 1
+    end
+    conflicts[#conflicts + 1] = entry
+  end
+
+  -- An op's checks name the cels it deletes; each must still hold the pixels the daemon saw.
+  local function checkDrops(op)
+    if op.checks == nil then return end
+    local blank = blankBytes(sprite)
+    for _, c in ipairs(op.checks) do
+      local layer = needLayer(sprite, c.layer)
+      if math.type(c.frame) ~= "integer" or c.frame < 0 or c.frame >= #sprite.frames then
+        structure("check frame " .. tostring(c.frame) .. " does not exist")
+      end
+      local now = layer.isImage and canvasBytes(sprite, layer:cel(c.frame + 1), blank) or nil
+      compare({ check = c.id }, now, blobAt(blobs, c.base, #blank), blank)
+    end
+  end
 
   local ok, err = pcall(app.transaction, "MCP: " .. tostring(args.label), function()
     for _, op in ipairs(args.ops or {}) do
       local apply = ops[op.op] or structure("unknown op '" .. tostring(op.op) .. "'")
+      checkDrops(op)
       apply(sprite, op)
     end
     -- After the ops, so a canvas.resize sets the size the blobs must have.
@@ -409,27 +692,20 @@ function handlers.commit(args, blobs)
       targets[i] = { layer = layer, frame = w.frame + 1 }
     end
 
-    local conflicts, current = {}, {}
     for i, w in ipairs(writes) do
       local t = targets[i]
-      local now = canvasBytes(sprite, t.layer:cel(t.frame), blank)
-      local base = blobAt(blobs, w.base, #blank)
-      if (now or blank) ~= (base or blank) then
-        local c = { write = i - 1 }
-        if now then
-          current[#current + 1] = now
-          c.blob = #current - 1
-        end
-        conflicts[#conflicts + 1] = c
-      end
+      compare({ write = i - 1 }, canvasBytes(sprite, t.layer:cel(t.frame), blank), blobAt(blobs, w.base, #blank), blank)
     end
     if #conflicts > 0 then
       conflict = { conflicts = conflicts, current = current }
       error("conflict", 0)
     end
 
-    for i, w in ipairs(writes) do
-      writeCel(sprite, targets[i].layer, targets[i].frame, blobAt(blobs, w.next, #blank))
+    local nexts = {}
+    for i, w in ipairs(writes) do nexts[i] = blobAt(blobs, w.next, #blank) end
+    local split = splitLinks(targets, nexts)
+    for i in ipairs(writes) do
+      writeCel(sprite, targets[i].layer, targets[i].frame, nexts[i], split[i])
     end
   end)
 

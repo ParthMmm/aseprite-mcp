@@ -227,9 +227,11 @@ help(topic?): string
 - `palette` loads a named palette, or saves it when you pass colors.
 - `image` loads a PNG as pixels. See [Sprite sheets, GIFs and reference images](#sprite-sheets-gifs-and-reference-images).
 - `lib` saves, reads or lists helper code. See [Saved helper code](#saved-helper-code).
-- `help` has the topics `maps`, `animation`, `critique`, `lint`, `conflicts`, `files`, `export` and `lib`.
+- `help` has the topics `maps`, `animation`, `layers`, `critique`, `lint`, `view`, `conflicts`, `files`, `export`, `lib` and `palette`.
 
-A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `tag(name, from, to, opts)`, `view(opts)`, `resize(width, height, opts)`, `lint(opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
+A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `frame(index, opts)`, `tag(name, from, to, opts)`, `slice(name, opts)`, `slices()`, `view(opts)`, `resize(width, height, opts)`, `lint(opts)`, `palette()`, `setPalette(colors, opts)`, `setColorMode(mode, opts)`, `quantize(colors, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
+
+`layer(name, { blend })` sets a layer's blend mode: one of Aseprite's modes in lowercase, such as `"multiply"`, `"screen"`, `"overlay"` or `"color_dodge"` (all 19 are in `help("layers")`). Views and exports draw each mode with Aseprite's own formulas. It needs extension `0.4.0`.
 
 A `Cel` has `map`, `px`, `line`, `rect`, `ellipse`, `fill`, `outline`, `shift`, `copy`, `dither`, `recolor`, `clear`, `read` and `bounds`. Drawing methods return the number of pixels changed. `bounds()` returns `[x, y, w, h]` of the non-transparent pixels, or `null` for an empty cel.
 
@@ -255,9 +257,34 @@ Rules:
 - A throw or a timeout commits nothing. Call `await s.commit("label")` for a checkpoint that survives a later throw.
 - Do not loop over single pixels in JavaScript. Use `map`, `rect`, `fill` and `shift`.
 - Return only what you need, such as counts or a few rows.
-- `view()` writes a PNG and returns its path. With `critique: true`, the image shows color, grayscale values, silhouette and true size. `background: "#080707"` draws that color instead of the checkerboard.
+- `view()` writes a PNG and returns its path. With `critique: true`, the image shows color, grayscale values, silhouette and true size. `background: "#080707"` draws that color instead of the checkerboard. `grid: true` (or `grid: 16`) draws a pixel grid at scale 4 and up, `rulers: true` adds labelled margins in sprite coordinates (they follow `rect`), and `onion: 2` (or `[before, after]`) shows neighbouring frames as faded red and blue ghosts. The filmstrip (`frame: "all"`) keeps only the grid; `critique: true` ignores all three. See `help("view")`.
 - Pixels that a drawing call puts outside the canvas are dropped. The result's `warnings` list each such call once, for example `map on "body"@0 dropped 12 pixels outside the 48x48 canvas`.
 - `s.resize(64, 64, { x, y })` changes the canvas size, not the scale of the art. The art moves by `(x, y)`. By default it stays at the bottom center, so a figure on a baseline stays on it. `resize` returns a handle with the new `width` and `height`, and it commits in the same undo step as the other edits. It needs extension 0.2.0 or later.
+- `s.layer("body", { group: true })` makes a group. `s.layer("body/arm")` or `s.layer("arm", { parent: "body" })` makes a layer inside it. `{ parent: "body" }`, `{ parent: null }` and `{ below: "body/leg" }` move an existing layer, with its cels, into a group, to the top level or under another layer. In `s.layer()` a name without `/` is a top-level layer. `s.cel("arm")` and `s.cels("arm")` find `"body/arm"` when no top-level layer is called `"arm"` and only one layer has that name; when several do, the call fails and lists their paths. Groups have no cels and no opacity. In `view()` and `export()`, each layer inside a group blends straight onto the layers below the group, and a hidden group hides its layers. Removing a group that holds layers needs `{ remove: true, recursive: true }`.
+- `s.frame(2, { insert: 1 })` inserts an empty frame before frame 2, and later frames, cels and tags move up. `{ remove: true }` deletes a frame, `{ moveTo: 3 }` moves it, and `{ duration: 120 }` sets its duration. Tags follow Aseprite: a frame inserted right after a tag's last frame joins the tag, and a tag that loses all its frames is deleted.
+- Groups, layer moves and `frame()` with `insert`, `remove` or `moveTo` need extension 0.4.0 or later.
+- `s.slice("button", { bounds: [0, 0, 16, 8], center: [3, 3, 10, 2], pivot: [8, 8] })` creates or changes an Aseprite slice. `center` (the 9-patch center) and `pivot` are relative to `bounds`, and `center` must fit inside it. Other options are `color`, `data`, `rename` and `remove: true`; `null` clears `center`, `pivot`, `color` or `data`. `s.slices()` lists `{ name, bounds, center?, pivot?, color?, data? }`. Slices are sprite-level: one key at frame 0. `s.slices()` keeps Aseprite's order, where a new slice comes first until the file is saved and reopened. Both need extension 0.4.0 or later.
+- `s.tag(name, from, to, { direction })` takes `"forward"`, `"reverse"`, `"pingpong"` or `"pingpong_reverse"`. `"pingpong_reverse"` needs extension 0.4.0 or later.
+
+### Palette, color mode and quantize
+
+`s.palette()` returns the sprite's own palette as hex strings. (The global `palette(name)` loads and saves named palettes in your workspace.)
+
+```js
+const s = await sprite();
+const report = s.quantize(await palette("hero")); // snap every pixel to the nearest color (OKLab)
+await s.setPalette(Object.values(await palette("hero")));
+const ix = await s.setColorMode("indexed", { dither: "none" });
+const p = ix.palette();
+await ix.setPalette([p[0], ...p.slice(1).reverse()], { remap: true }); // reorder, art unchanged
+return report.off; // colors that were off the palette, most pixels first
+```
+
+- `quantize(colors, { layer, dry })` edits the draft like a drawing call. It returns `{ pixels, cels, offColors, off }`, where `off` lists up to 32 off-palette colors with their pixel count and the color each became. `dry: true` only reports.
+- `setPalette(colors)` replaces the palette. To change one entry, edit the list from `palette()` and pass it back. On an indexed sprite, pixels keep their index by default, so they take the new colors. `{ remap: true }` moves each pixel to the entry with its old color instead, which keeps the art unchanged.
+- `setPalette({ from: "art", max: 16 })` builds a palette from an RGB sprite's art with Aseprite's color quantization.
+- `setColorMode("indexed" | "rgb" | "gray", { dither })` uses Aseprite's own conversion. `dither` is `"none"`, `"ordered"` or `"error"`. It returns a handle with the new `colorMode`.
+- `setPalette` and `setColorMode` act at once: pending edits commit first, and each change is its own undo step. They need extension 0.4.0.
 
 ### Saved helper code
 
@@ -293,6 +320,7 @@ return await s.export("slime", { scale: 4, gif: true, columns: 4 });
 - `slime.json` gives each frame's `x`, `y`, `w`, `h` and `duration` in milliseconds, the tags with `from`, `to` and `direction`, the sheet `size` and the `scale`.
 - `slime.gif` loops and keeps the frame durations. It has one transparent color and at most 255 other colors.
 - `tag: "idle"` exports only that tag's frames. `sheet: false` writes only the GIF.
+- `json: "aseprite"` writes Aseprite's own JSON-array data instead, the same as `aseprite -b --sheet --data --format json-array --list-tags --list-slices --list-layers`, so game-engine importers can read it: `frames` with `filename`, `frame`, `sourceSize` and `duration`, and `meta` with `frameTags`, the visible `layers` and the `slices`. Slice bounds, centers and pivots scale with `scale`. As in Aseprite, `meta.scale` is `"1"` and `frameTags` keep the sprite's frame numbers when you export one tag. One field differs: `meta.version` lacks the build suffix Aseprite adds (`1.3.18.6`, not `1.3.18.6-x64`). It needs extension 0.4.0 or later.
 
 `image(path)` loads a PNG, such as a reference drawing, as pixels. It returns `{ image, width, height }` with `read(opts)`, `colors(max)` and `downscale(factor)`. `downscale(4)` turns art drawn at 4x back into one pixel per block. To paste it into a cel, pass the handle (or `{ image: ref.image }`): `c.copy(ref, { x: 8, y: 8 })`. The decoder reads 8-bit PNGs and palette PNGs; it refuses interlaced and 16-bit files.
 
@@ -308,7 +336,7 @@ See [DISCLAIMER.md](DISCLAIMER.md).
 
 ## Undo and conflicts
 
-Each program is one undo step in Aseprite. Press Ctrl+Z (Cmd+Z on macOS) to undo the whole program.
+Each program is one undo step in Aseprite. Press Ctrl+Z (Cmd+Z on macOS) to undo the whole program. `setPalette` and `setColorMode` add their own undo steps.
 
 The program edits a private draft of the sprite. At commit, the daemon compares each cel it wrote with what Aseprite holds now. If you changed the same cel meanwhile, the daemon merges both edits. Where you both changed the same pixel, your edit wins. The commit result reports `merged` cels and `lost` pixels. After three failed retries, the commit fails and the agent runs the program again.
 
@@ -328,7 +356,7 @@ npm run fix          # apply safe fixes, then rerun the tests
 
 `node --test` also runs `test/aseprite.test.ts`. It runs `test/aseprite-handlers.lua` in a real Aseprite in batch mode, and it skips when it cannot find the app. Set `ASEPRITE=/path/to/aseprite` to point to the binary.
 
-`npm run build` writes `dist/aseprite-mcp.aseprite-extension` (currently extension `0.3.0`).
+`npm run build` writes `dist/aseprite-mcp.aseprite-extension` (currently extension `0.4.0`).
 
 The icon and banner in `assets/` come from `scripts/art.lua`. To draw them again, run `aseprite -b --script scripts/art.lua`. It writes the `.aseprite` sources, scaled PNGs and the animated banner GIF.
 
@@ -342,13 +370,17 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | `src/daemon.ts` | HTTP MCP server, loopback/tailnet/remote bearer auth, and `/health` + `/shutdown` |
 | `src/program.ts` | `psychoscript` sandbox runtime and the `execute` tool API |
 | `src/session.ts` | Sprite Session over `Link` (drafts, diffs, compare-and-swap commits, conflict merges, artist changes) |
+| `src/slices.ts` | Slice staging, checks and the commit op |
 | `src/link.ts`, `src/wire.ts` | Authenticated WebSocket transport and binary frame protocol |
 | `src/render.ts`, `src/codecs.ts` | Compositing, Views, Critique Sheets, sprite sheet/GIF export, and PNG/GIF codecs |
+| `src/aseprite-json.ts` | Aseprite's own JSON-array sprite sheet data for `export({ json: "aseprite" })` |
 | `src/raster.ts`, `src/color.ts` | Native pixel drawing operations and OKLCH/hex color math |
 | `src/files.ts`, `src/library.ts` | Injectable `Workspace` storage (path sandboxing, tokens, views, backups, palettes) and saved libraries |
 | `src/tailnet.ts` | Tailscale Serve integration and LAN/tailnet address discovery |
-| `extension/` | Aseprite Lua plugin (`0.3.0`) |
+| `extension/` | Aseprite Lua plugin (`0.4.0`) |
 
 ## License
 
 Public domain under [the Unlicense](LICENSE). Use, copy, change and sell it for any purpose, with no conditions and no attribution needed.
+
+One file has its own licence: `src/blend.ts` ports Aseprite's blend functions and pixman's rounding helpers, so it is under the MIT license, with the copyright and permission notice at the top of the file.

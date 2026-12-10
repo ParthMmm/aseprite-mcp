@@ -1,5 +1,9 @@
 // Deep Sprite Rendering & Export module: layer compositing, upscaled views, critique sheets,
 // sprite-sheet layouts, and export artifact assembly. Binary PNG/GIF encoding lives in codecs.ts.
+import { asepriteSheetJson } from "./aseprite-json.ts";
+import type { AsepriteSheetInput } from "./aseprite-json.ts";
+import { blendInto } from "./blend.ts";
+import type { BlendMode } from "./blend.ts";
 import { wholeNumber } from "./check.ts";
 import { encodeGif, encodePng, guardImage } from "./codecs.ts";
 import { fromLinear, parseHex, toLinear } from "./color.ts";
@@ -15,6 +19,7 @@ export interface Layer {
   data: Uint8Array;
   visible?: boolean;
   opacity?: number;
+  blend?: BlendMode;
 }
 export type CritiquePanel = "color" | "gray" | "silhouette" | "deutan" | "1x";
 export interface ExportTag {
@@ -22,7 +27,13 @@ export interface ExportTag {
   from: number;
   to: number;
   direction: string;
+  color?: string;
 }
+/** What Aseprite's own sheet JSON needs beyond the frames; given, the sheet JSON takes Aseprite's shape. */
+export type AsepriteSheetMeta = Pick<
+  AsepriteSheetInput,
+  "title" | "version" | "layers" | "slices"
+>;
 export interface ExportInput {
   frames: readonly Canvas[];
   durations: readonly number[];
@@ -33,6 +44,7 @@ export interface ExportInput {
   sheet?: boolean;
   gif?: boolean;
   columns?: number;
+  aseprite?: AsepriteSheetMeta;
 }
 export interface BuiltExport {
   frames: number;
@@ -65,33 +77,21 @@ const DEUTAN: readonly Rgb[] = [
   [-0.01182, 0.04294, 0.968881],
 ];
 
-/**
- * Visible layers, bottom to top, source-over at their opacity (0-255).
- * Aseprite's other blend modes are drawn as normal on purpose: a view only has to be close.
- */
+/** Visible layers, bottom to top, in their blend mode at their opacity (0-255), as Aseprite renders them. */
 export const composite = (
   layers: Layer[],
   width: number,
   height: number
 ): Canvas => {
   const data = new Uint8Array(width * height * 4);
-  for (const { data: src, visible = true, opacity = 255 } of layers) {
-    if (!visible || opacity <= 0) {
-      continue;
-    }
-    for (let i = 0; i < data.length; i += 4) {
-      const sa = (src[i + 3] * opacity) / 65_025;
-      if (sa === 0) {
-        continue;
-      }
-      const da = data[i + 3] / 255;
-      const outA = sa + da * (1 - sa);
-      for (let c = 0; c < 3; c += 1) {
-        data[i + c] = Math.round(
-          (src[i + c] * sa + data[i + c] * da * (1 - sa)) / outA
-        );
-      }
-      data[i + 3] = Math.round(outA * 255);
+  for (const {
+    data: src,
+    visible = true,
+    opacity = 255,
+    blend = "normal",
+  } of layers) {
+    if (visible && opacity > 0) {
+      blendInto(data, src, blend, opacity);
     }
   }
   return { data, height, width };
@@ -257,9 +257,247 @@ const defaultScale = (w: number, h: number, target: number): number =>
 const guardSize = (W: number, H: number, scale: number): void =>
   guardImage(`A ${scale}x view`, W, H, "; use a smaller scale or a rect");
 
+/** The smallest scale that gets a pixel grid; below it the lines would cover most of each pixel. */
+export const GRID_MIN_SCALE = 4;
+const GRID_MINOR_ALPHA = 72;
+const GRID_MAJOR_ALPHA = 160;
+const LUMA_MID = 128;
+
+/** Preview aids drawn on a view: a pixel grid and coordinate rulers. */
+export interface ViewAids {
+  /** A stronger grid line every `grid` sprite pixels; 0 or undefined draws no grid. */
+  grid?: number;
+  rulers?: boolean;
+  /** Sprite coordinates of the canvas's top-left pixel, for major grid lines and ruler labels. */
+  origin?: readonly [x: number, y: number];
+  /** Filmstrip column period (frame width + gap): sprite x restarts at `origin[0]` every `stride` columns. */
+  stride?: number;
+}
+
+/** Per-row or per-column grid alpha: 0 off a boundary, else minor or major by the sprite coordinate. */
+const gridWeights = (
+  count: number,
+  scale: number,
+  start: number,
+  major: number,
+  stride: number
+): Uint8Array => {
+  const weights = new Uint8Array(count * scale);
+  for (let i = 1; i < count; i += 1) {
+    const coord = start + (i % stride);
+    weights[i * scale] =
+      coord % major === 0 ? GRID_MAJOR_ALPHA : GRID_MINOR_ALPHA;
+  }
+  return weights;
+};
+
+/** Blends one pixel toward black on light pixels and toward white on dark ones, so lines read on any ground. */
+const blendLine = (out: Uint8Array, o: number, alpha: number): void => {
+  const luma = (out[o] * 77 + out[o + 1] * 150 + out[o + 2] * 29) >> 8;
+  const target = luma >= LUMA_MID ? 0 : 255;
+  for (let c = 0; c < 3; c += 1) {
+    out[o + c] += Math.round(((target - out[o + c]) * alpha) / 255);
+  }
+};
+
+/** 1-px lines on the sprite-pixel boundaries of a `w x h` sprite drawn at `(left, top)`; each pixel blends once. */
+const drawGrid = (
+  out: Uint8Array,
+  rowBytes: number,
+  left: number,
+  top: number,
+  size: readonly [w: number, h: number, scale: number],
+  major: number,
+  origin: readonly [number, number],
+  stride: number
+): void => {
+  const [w, h, scale] = size;
+  const cols = gridWeights(w, scale, origin[0], major, stride);
+  const rows = gridWeights(h, scale, origin[1], major, h);
+  const lineCols: number[] = [];
+  for (const [x, alpha] of cols.entries()) {
+    if (alpha > 0) {
+      lineCols.push(x);
+    }
+  }
+  for (const [y, rowAlpha] of rows.entries()) {
+    const rowStart = (top + y) * rowBytes + left * 4;
+    if (rowAlpha > 0) {
+      for (const [x, colAlpha] of cols.entries()) {
+        blendLine(out, rowStart + x * 4, Math.max(rowAlpha, colAlpha));
+      }
+      continue;
+    }
+    for (const x of lineCols) {
+      blendLine(out, rowStart + x * 4, cols[x]);
+    }
+  }
+};
+
+// A 3x5 bitmap font for ruler labels: five rows of three bits each, top row first.
+const GLYPHS: Record<string, string> = {
+  "-": "000000111000000",
+  "0": "111101101101111",
+  "1": "010110010010111",
+  "2": "111001111100111",
+  "3": "111001011001111",
+  "4": "101101111001001",
+  "5": "111100111001111",
+  "6": "111100111101111",
+  "7": "111001010010010",
+  "8": "111101111101111",
+  "9": "111101111001111",
+};
+const GLYPH_W = 3;
+const GLYPH_H = 5;
+const FONT_SCALE = 2;
+const ADVANCE = (GLYPH_W + 1) * FONT_SCALE;
+const TEXT_H = GLYPH_H * FONT_SCALE;
+const RULER_PAD = 2;
+const TICK_MAJOR = 5;
+const TICK_MINOR = 2;
+const LABEL_GAP = 4;
+const RULER_TOP = TEXT_H + 2 * RULER_PAD + TICK_MAJOR;
+const RULER_BG: Rgb = [40, 40, 46];
+const RULER_INK: Rgb = [224, 224, 232];
+const RULER_MINOR: Rgb = [130, 130, 140];
+const NICE_STEPS = [1, 2, 5] as const;
+
+const textWidth = (text: string): number => text.length * ADVANCE - FONT_SCALE;
+
+const fillRect = (
+  out: Uint8Array,
+  rowBytes: number,
+  [x, y, w, h]: readonly [number, number, number, number],
+  [r, g, b]: Rgb
+): void => {
+  for (let row = y; row < y + h; row += 1) {
+    for (
+      let o = row * rowBytes + x * 4;
+      o < row * rowBytes + (x + w) * 4;
+      o += 4
+    ) {
+      out[o] = r;
+      out[o + 1] = g;
+      out[o + 2] = b;
+      out[o + 3] = 255;
+    }
+  }
+};
+
+const drawText = (
+  out: Uint8Array,
+  rowBytes: number,
+  x: number,
+  y: number,
+  text: string
+): void => {
+  const [r, g, b] = RULER_INK;
+  for (const [n, ch] of [...text].entries()) {
+    const bits = GLYPHS[ch];
+    for (let i = 0; i < bits.length; i += 1) {
+      if (bits[i] === "1") {
+        const gx = x + n * ADVANCE + (i % GLYPH_W) * FONT_SCALE;
+        const gy = y + Math.trunc(i / GLYPH_W) * FONT_SCALE;
+        fillBlock(out, rowBytes, gx, gy, FONT_SCALE, r, g, b, 255);
+      }
+    }
+  }
+};
+
+/** The smallest 1-2-5 step whose labels sit at least `needPx` apart at this scale. */
+const labelStep = (scale: number, needPx: number): number => {
+  for (let magnitude = 1; ; magnitude *= 10) {
+    for (const n of NICE_STEPS) {
+      if (n * magnitude * scale >= needPx) {
+        return n * magnitude;
+      }
+    }
+  }
+};
+
+/** The first coordinate, then multiples of the step that keep `needPx` from the previous label. */
+const labelCoords = (
+  start: number,
+  count: number,
+  scale: number,
+  needPx: number
+): number[] => {
+  const step = labelStep(scale, needPx);
+  const coords = [start];
+  let last = start;
+  for (let c = Math.ceil(start / step) * step; c < start + count; c += step) {
+    if ((c - last) * scale >= needPx) {
+      coords.push(c);
+      last = c;
+    }
+  }
+  return coords;
+};
+
+const rulerLeft = (origin: readonly [number, number], h: number): number =>
+  Math.max(textWidth(String(origin[1])), textWidth(String(origin[1] + h - 1))) +
+  2 * RULER_PAD +
+  TICK_MAJOR;
+
+/** Top and left margins with ticks on sprite-pixel boundaries and labels in sprite coordinates. */
+const drawRulers = (
+  out: Uint8Array,
+  rowBytes: number,
+  outSize: readonly [width: number, height: number],
+  left: number,
+  size: readonly [w: number, h: number, scale: number],
+  origin: readonly [number, number]
+): void => {
+  const [outW, outH] = outSize;
+  const [w, h, scale] = size;
+  const top = RULER_TOP;
+  fillRect(out, rowBytes, [0, 0, outW, top], RULER_BG);
+  fillRect(out, rowBytes, [0, top, left, outH - top], RULER_BG);
+  if (scale >= GRID_MIN_SCALE) {
+    for (let i = 1; i < w; i += 1) {
+      fillRect(
+        out,
+        rowBytes,
+        [left + i * scale, top - TICK_MINOR, 1, TICK_MINOR],
+        RULER_MINOR
+      );
+    }
+    for (let i = 1; i < h; i += 1) {
+      fillRect(
+        out,
+        rowBytes,
+        [left - TICK_MINOR, top + i * scale, TICK_MINOR, 1],
+        RULER_MINOR
+      );
+    }
+  }
+  const widestX = Math.max(
+    textWidth(String(origin[0])),
+    textWidth(String(origin[0] + w - 1))
+  );
+  for (const c of labelCoords(origin[0], w, scale, widestX + LABEL_GAP)) {
+    const x = left + (c - origin[0]) * scale;
+    const label = String(c);
+    fillRect(out, rowBytes, [x, top - TICK_MAJOR, 1, TICK_MAJOR], RULER_INK);
+    if (x + RULER_PAD + textWidth(label) <= outW) {
+      drawText(out, rowBytes, x + RULER_PAD, RULER_PAD, label);
+    }
+  }
+  for (const c of labelCoords(origin[1], h, scale, TEXT_H + LABEL_GAP)) {
+    const y = top + (c - origin[1]) * scale;
+    const label = String(c);
+    fillRect(out, rowBytes, [left - TICK_MAJOR, y, TICK_MAJOR, 1], RULER_INK);
+    if (y + 1 + TEXT_H <= outH) {
+      const x = left - TICK_MAJOR - RULER_PAD - textWidth(label);
+      drawText(out, rowBytes, x, y + 1, label);
+    }
+  }
+};
+
 /**
  * Upscaled view; transparency shows a grey checkerboard, or `background` when given. Without `scale` the longer
- * side lands near 512 px.
+ * side lands near 512 px. `grid` (scale 4 and up) and `rulers` add preview aids; see ViewAids.
  */
 export const renderView = (
   cv: Canvas,
@@ -267,13 +505,26 @@ export const renderView = (
     scale = defaultScale(cv.width, cv.height, 512),
     checker = true,
     background,
-  }: { scale?: number; checker?: boolean; background?: Backdrop } = {}
+    grid = 0,
+    rulers = false,
+    origin = [0, 0],
+    stride,
+  }: {
+    scale?: number;
+    checker?: boolean;
+    background?: Backdrop;
+  } & ViewAids = {}
 ): Rendered => {
   const { width: w, height: h, data } = cv;
   const W = w * scale;
   const H = h * scale;
-  guardSize(W, H, scale);
-  const out = new Uint8Array(W * H * 4);
+  const left = rulers ? rulerLeft(origin, h) : 0;
+  const top = rulers ? RULER_TOP : 0;
+  const outW = W + left;
+  const outH = H + top;
+  guardSize(outW, outH, scale);
+  const out = new Uint8Array(outW * outH * 4);
+  const rowBytes = outW * 4;
   const cell = Math.max(2, scale >> 1);
   const target: BlockTarget = {
     cell,
@@ -281,7 +532,7 @@ export const renderView = (
     cols: checker && !background ? checkerColumns(W, cell) : null,
     ground: background,
     out,
-    rowBytes: W * 4,
+    rowBytes,
     size: scale,
   };
   for (let sy = 0; sy < h; sy += 1) {
@@ -293,8 +544,8 @@ export const renderView = (
         target,
         x0,
         y0,
-        x0,
-        y0,
+        x0 + left,
+        y0 + top,
         data[s],
         data[s + 1],
         data[s + 2],
@@ -302,12 +553,69 @@ export const renderView = (
       );
     }
   }
+  const size = [w, h, scale] as const;
+  if (grid > 0 && scale >= GRID_MIN_SCALE) {
+    drawGrid(out, rowBytes, left, top, size, grid, origin, stride ?? w);
+  }
+  if (rulers) {
+    drawRulers(out, rowBytes, [outW, outH], left, size, origin);
+  }
   return {
-    height: H,
-    png: encodePng(W, H, out, VIEW_DEFLATE_LEVEL),
+    height: outH,
+    png: encodePng(outW, outH, out, VIEW_DEFLATE_LEVEL),
     scale,
-    width: W,
+    width: outW,
   };
+};
+
+/** Neighbouring frames for onion skinning, nearest first. */
+export interface OnionGhosts {
+  before: readonly Canvas[];
+  after: readonly Canvas[];
+}
+const ONION_OPACITY = 128;
+const ONION_BEFORE: Rgb = [255, 48, 48];
+const ONION_AFTER: Rgb = [48, 96, 255];
+
+/** A ghost's opacity (0-255) at `distance` frames from the current one: 128, then half per further frame. */
+export const onionOpacity = (distance: number): number =>
+  ONION_OPACITY >> (distance - 1);
+
+const tinted = (cv: Canvas, [tr, tg, tb]: Rgb): Uint8Array => {
+  const data = new Uint8Array(cv.data);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = (data[i] + tr) >> 1;
+    data[i + 1] = (data[i + 1] + tg) >> 1;
+    data[i + 2] = (data[i + 2] + tb) >> 1;
+  }
+  return data;
+};
+
+/**
+ * The current frame over faded, tinted ghosts of its neighbours: earlier frames red, later frames blue.
+ * The farthest ghosts go down first, so nearer ones sit on top.
+ */
+export const withOnion = (current: Canvas, ghosts: OnionGhosts): Canvas => {
+  const layers: Layer[] = [];
+  const reach = Math.max(ghosts.before.length, ghosts.after.length);
+  for (let d = reach; d >= 1; d -= 1) {
+    const before = ghosts.before[d - 1];
+    const after = ghosts.after[d - 1];
+    if (before) {
+      layers.push({
+        data: tinted(before, ONION_BEFORE),
+        opacity: onionOpacity(d),
+      });
+    }
+    if (after) {
+      layers.push({
+        data: tinted(after, ONION_AFTER),
+        opacity: onionOpacity(d),
+      });
+    }
+  }
+  layers.push({ data: current.data });
+  return composite(layers, current.width, current.height);
 };
 
 const deutanRgb = (r: number, g: number, b: number): Rgb => {
@@ -528,21 +836,43 @@ const gridSheet = (
   return { cells, sheet: { data, height, width } };
 };
 
-/** Renders one or more flattened frames as a single PNG view or critique sheet. */
+/**
+ * Renders one or more flattened frames as a single PNG view or critique sheet. A critique sheet ignores the
+ * preview aids and ghosts; a filmstrip (several frames) keeps the grid but ignores rulers and ghosts.
+ */
 export const renderSpriteView = (
   frames: readonly Canvas[],
   o: {
     scale?: number;
     critique?: boolean;
     background?: string;
-  } = {}
+    ghosts?: OnionGhosts;
+  } & Omit<ViewAids, "stride"> = {}
 ): Rendered => {
-  const cv = frames.length === 1 ? frames[0] : frameStrip(frames);
+  const strip = frames.length > 1;
   const rgb = o.background === undefined ? undefined : parseHex(o.background);
   const background = rgb && ([rgb[0], rgb[1], rgb[2]] as const);
-  return o.critique
-    ? critiqueSheet(cv, { background, scale: o.scale })
-    : renderView(cv, { background, scale: o.scale });
+  if (o.critique) {
+    const cv = strip ? frameStrip(frames) : frames[0];
+    return critiqueSheet(cv, { background, scale: o.scale });
+  }
+  if (strip) {
+    return renderView(frameStrip(frames), {
+      background,
+      grid: o.grid,
+      origin: o.origin,
+      scale: o.scale,
+      stride: frames[0].width + 1,
+    });
+  }
+  const cv = o.ghosts ? withOnion(frames[0], o.ghosts) : frames[0];
+  return renderView(cv, {
+    background,
+    grid: o.grid,
+    origin: o.origin,
+    rulers: o.rulers,
+    scale: o.scale,
+  });
 };
 
 const wholeOption = (name: string, value: unknown, fallback: number): number =>
@@ -577,6 +907,7 @@ export const buildSpriteExport = ({
   sheet = true,
   gif = false,
   columns: rawColumns,
+  aseprite,
 }: ExportInput): BuiltExport => {
   if (!sheet && !gif) {
     throw new Error("export: sheet and gif are both false; nothing to write.");
@@ -597,26 +928,39 @@ export const buildSpriteExport = ({
   if (sheet) {
     const columns = wholeOption("columns", rawColumns, scaled.length);
     const { sheet: cv, cells } = gridSheet(scaled, columns);
-    const data = {
-      frames: cells.map(([x, y], n) => ({
-        duration: durations[indices[n]],
-        h: height,
-        w: width,
-        x,
-        y,
-      })),
-      image: sheetImageName,
-      scale,
-      size: { h: cv.height, w: cv.width },
-      tags: tags
-        .filter((t) => t.from >= from && t.to <= to)
-        .map((t) => ({
-          direction: t.direction,
-          from: t.from - from,
-          name: t.name,
-          to: t.to - from,
-        })),
-    };
+    const data = aseprite
+      ? asepriteSheetJson({
+          ...aseprite,
+          cells,
+          durations: indices.map((f) => durations[f]),
+          height,
+          image: sheetImageName,
+          scale,
+          size: { h: cv.height, w: cv.width },
+          tags,
+          width,
+          ...(typeof tag === "string" && { tag }),
+        })
+      : {
+          frames: cells.map(([x, y], n) => ({
+            duration: durations[indices[n]],
+            h: height,
+            w: width,
+            x,
+            y,
+          })),
+          image: sheetImageName,
+          scale,
+          size: { h: cv.height, w: cv.width },
+          tags: tags
+            .filter((t) => t.from >= from && t.to <= to)
+            .map((t) => ({
+              direction: t.direction,
+              from: t.from - from,
+              name: t.name,
+              to: t.to - from,
+            })),
+        };
     out.sheetPng = encodePng(cv.width, cv.height, cv.data);
     out.sheetJson = `${JSON.stringify(data, null, 2)}\n`;
   }

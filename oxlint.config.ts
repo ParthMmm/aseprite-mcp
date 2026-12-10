@@ -6,9 +6,10 @@ export default defineConfig({
   ignorePatterns: core.ignorePatterns,
   overrides: [
     {
-      // Pixel packing, PNG/zip CRCs and colour-key hashing are bitwise by nature.
+      // Pixel packing, pixman-style rounding, PNG/zip CRCs and colour-key hashing are bitwise by nature.
       files: [
         "scripts/build-extension.ts",
+        "src/blend.ts",
         "src/codecs.ts",
         "src/lint.ts",
         "src/program.ts",

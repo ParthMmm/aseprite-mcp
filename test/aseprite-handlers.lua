@@ -41,6 +41,19 @@ local function rgbaCanvas(w, h, px)
   return table.concat(cells)
 end
 
+local function hexColor(c)
+  return string.format("#%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha)
+end
+
+local BLEND_MODE_NAMES = {}
+for _, k in ipairs({
+  "NORMAL", "MULTIPLY", "SCREEN", "OVERLAY", "DARKEN", "LIGHTEN", "COLOR_DODGE", "COLOR_BURN", "HARD_LIGHT",
+  "SOFT_LIGHT", "DIFFERENCE", "EXCLUSION", "HUE", "SATURATION", "COLOR", "LUMINOSITY", "ADDITION", "SUBTRACT",
+  "DIVIDE",
+}) do
+  BLEND_MODE_NAMES[BlendMode[k]] = k:lower()
+end
+
 local RED, BLUE = { 255, 0, 0, 255 }, { 0, 0, 255, 255 }
 
 local function failsWith(fn, pattern)
@@ -94,12 +107,85 @@ case("commit is one undo step and redo restores it", function()
   check(r.applied, "applied")
   local after = snap(id)
   same(after.result.frames, { { duration = 80 }, { duration = 120 } }, "durations")
-  same(after.result.tags, { { name = "walk", from = 0, to = 1, direction = "pingpong" } }, "tags")
+  same(after.result.tags, { { name = "walk", from = 0, to = 1, direction = "pingpong", color = "#000000ff" } }, "tags")
   check(celBytes(after, "Top", 1) == px, "second frame written")
   same(call("history", { action = "undo", steps = 1 }), { done = "undo", steps = 1 }, "history reply")
   same(snap(id), before, "one undo restores everything")
   call("history", { action = "redo", steps = 1 })
   same(snap(id), after, "redo restores the commit")
+end)
+
+case("commit keeps cel opacity, z-index, user data and links", function()
+  local id = call("new_sprite", { width = 4, height = 4 }).spriteId
+  local sprite = app.activeSprite
+  local layer = sprite.layers[1]
+  sprite:newEmptyFrame(2)
+  local img = Image(2, 2)
+  img:clear(Color { r = 0, g = 0, b = 255, a = 255 })
+  local cel = sprite:newCel(layer, 1, img, Point(1, 1))
+  cel.opacity, cel.zIndex, cel.data, cel.color = 100, 2, "note", Color { r = 1, g = 2, b = 3, a = 255 }
+  app.range.layers = { layer }
+  app.range.frames = { sprite.frames[1], sprite.frames[2] }
+  app.command.LinkCels()
+  check(layer:cel(2).image.id == layer:cel(1).image.id, "setup: frames 1 and 2 are linked")
+
+  local s = snap(id)
+  local next = rgbaCanvas(4, 4, { { 0, 0, RED }, { 3, 3, RED } })
+  local r = call("commit", {
+    sprite = id, label = "paint", ops = {}, writes = { { layer = "Layer 1", frame = 0, base = 0, next = 1 } },
+  }, { celBytes(s, "Layer 1", 0), next })
+  check(r.applied, "applied")
+  local a, b = layer:cel(1), layer:cel(2)
+  local kept = { opacity = a.opacity, zIndex = a.zIndex, data = a.data, color = hexColor(a.color) }
+  same(kept, { opacity = 100, zIndex = 2, data = "note", color = "#010203ff" }, "cel properties")
+  check(b.image.id == a.image.id, "link kept")
+  local painted = snap(id)
+  check(celBytes(painted, "Layer 1", 1) == next, "linked frame shows the new pixels")
+  call("history", { action = "undo", steps = 1 })
+  same(snap(id), s, "undo restores both linked frames")
+  call("history", { action = "redo", steps = 1 })
+  same(snap(id), painted, "redo")
+
+  local mine = rgbaCanvas(4, 4, { { 1, 1, BLUE } })
+  r = call("commit", {
+    sprite = id, label = "split", ops = {},
+    writes = { { layer = "Layer 1", frame = 0, base = 0, next = 0 }, { layer = "Layer 1", frame = 1, base = 0, next = 1 } },
+  }, { next, mine })
+  check(r.applied, "different pixels per linked frame applied")
+  local after = snap(id)
+  check(celBytes(after, "Layer 1", 0) == next and celBytes(after, "Layer 1", 1) == mine, "each frame got its own pixels")
+  check(layer:cel(2).opacity == 100 and layer:cel(2).zIndex == 2, "unlinked frame keeps its properties")
+end)
+
+case("snapshot reports linked cels and clearing one clears every linked frame", function()
+  local id = call("new_sprite", { width = 4, height = 4 }).spriteId
+  local sprite = app.activeSprite
+  local layer = sprite.layers[1]
+  sprite:newEmptyFrame(2)
+  sprite:newEmptyFrame(3)
+  local img = Image(2, 2)
+  img:clear(Color { r = 0, g = 0, b = 255, a = 255 })
+  sprite:newCel(layer, 2, img, Point(1, 1))
+  sprite:newCel(layer, 1, img, Point(0, 0))
+  app.range.layers = { layer }
+  app.range.frames = { sprite.frames[2], sprite.frames[3] }
+  app.command.LinkCels()
+  check(layer:cel(3).image.id == layer:cel(2).image.id, "setup: frames 2 and 3 are linked")
+
+  local s = snap(id)
+  local links = {}
+  for _, c in ipairs(s.result.cels) do links[c.frame] = c.link or "none" end
+  same(links, { [0] = "none", [1] = 1, [2] = 1 }, "link per frame")
+
+  local r = call("commit", {
+    sprite = id, label = "erase", ops = {}, writes = { { layer = "Layer 1", frame = 1, base = 0, next = nil } },
+  }, { celBytes(s, "Layer 1", 1) })
+  check(r.applied, "applied")
+  check(layer:cel(2) == nil and layer:cel(3) == nil, "both linked cels deleted")
+  check(layer:cel(1) ~= nil, "unlinked cel kept")
+  call("history", { action = "undo", steps = 1 })
+  same(snap(id), s, "undo restores the linked cels")
+  check(layer:cel(3).image.id == layer:cel(2).image.id, "undo keeps the link")
 end)
 
 case("canvas.resize moves art by the offset in one undo step and trims what leaves the canvas", function()
@@ -228,6 +314,125 @@ case("layer ops handle groups, below, rename and remove", function()
   check(r.reason == "structure", "duplicate layer")
 end)
 
+local function layerPaths(id)
+  local paths = {}
+  for i, l in ipairs(snap(id).result.layers) do paths[i] = l.path end
+  return paths
+end
+
+case("layer.add makes groups and layer.move moves layers into and out of them", function()
+  local id = call("new_sprite", { width = 2, height = 2 }).spriteId
+  local r = call("commit", {
+    sprite = id, label = "groups",
+    ops = {
+      { op = "layer.add", path = "body", group = true },
+      { op = "layer.add", path = "body/arm" },
+      { op = "layer.add", path = "body/leg", below = "body/arm" },
+      { op = "layer.move", path = "Layer 1", parent = "body", below = "body/leg" },
+    },
+    writes = { { layer = "body/arm", frame = 0, next = 0 } },
+  }, { rgbaCanvas(2, 2, { { 1, 1, RED } }) })
+  check(r.applied, "applied: " .. tostring(r.message))
+  same(layerPaths(id), { "body/Layer 1", "body/leg", "body/arm", "body" }, "into the group")
+  check(snap(id).result.layers[4].group == true, "group flag")
+
+  r = call("commit", {
+    sprite = id, label = "out",
+    ops = { { op = "layer.move", path = "body/arm", parent = "" }, { op = "layer.set", path = "body", visible = false } },
+    writes = {},
+  })
+  check(r.applied, "move out: " .. tostring(r.message))
+  same(layerPaths(id), { "body/Layer 1", "body/leg", "body", "arm" }, "out of the group, on top")
+  check(celBytes(snap(id), "arm", 0) == rgbaCanvas(2, 2, { { 1, 1, RED } }), "the cel moved with its layer")
+
+  for _, bad in ipairs({
+    { op = { op = "layer.move", path = "body", parent = "body" }, msg = "into itself" },
+    { op = { op = "layer.move", path = "arm", parent = "body/leg" }, msg = "is not a group" },
+    { op = { op = "layer.move", path = "arm", parent = "", below = "body/leg" }, msg = "is not inside" },
+    { op = { op = "layer.set", path = "body", opacity = 10 }, msg = "has no opacity" },
+    { op = { op = "layer.add", path = "nope/x" }, msg = "does not exist" },
+  }) do
+    r = call("commit", { sprite = id, label = "bad", ops = { bad.op }, writes = {} })
+    check(r.reason == "structure" and r.message:find(bad.msg, 1, true), bad.msg .. ": " .. tostring(r.message))
+  end
+end)
+
+case("frames.insert and frames.remove shift cels and tags the way Aseprite does", function()
+  local id = call("new_sprite", { width = 1, height = 1 }).spriteId
+  local px = function(c) return rgbaCanvas(1, 1, { { 0, 0, c } }) end
+  local r = call("commit", {
+    sprite = id, label = "seed",
+    ops = {
+      { op = "frames.set", count = 4, durations = { 100, 100, 100, 100 } },
+      { op = "tag.set", name = "a", from = 0, to = 1, direction = "forward" },
+      { op = "tag.set", name = "b", from = 2, to = 3, direction = "forward" },
+    },
+    writes = { { layer = "Layer 1", frame = 2, next = 0 } },
+  }, { px(RED) })
+  check(r.applied, "seed: " .. tostring(r.message))
+
+  r = call("commit", {
+    sprite = id, label = "insert",
+    ops = { { op = "frames.insert", at = 2, count = 2, durations = { 50, 60 } } },
+    writes = { { layer = "Layer 1", frame = 2, next = 0 } },
+  }, { px(BLUE) })
+  check(r.applied, "insert: " .. tostring(r.message))
+  local s = snap(id)
+  local d = {}
+  for i, f in ipairs(s.result.frames) do d[i] = f.duration end
+  same(d, { 100, 100, 50, 60, 100, 100 }, "durations")
+  same(s.result.tags, {
+    { name = "a", from = 0, to = 3, direction = "forward", color = "#000000ff" },
+    { name = "b", from = 4, to = 5, direction = "forward", color = "#000000ff" },
+  }, "a grows over the new frames, b shifts")
+  check(celBytes(s, "Layer 1", 4) == px(RED), "the old frame 2 cel is now on frame 4")
+  check(celBytes(s, "Layer 1", 2) == px(BLUE), "the write landed on the new frame")
+
+  r = call("commit", { sprite = id, label = "rm", ops = { { op = "frames.remove", at = 4, count = 2 } }, writes = {} })
+  check(r.applied, "remove: " .. tostring(r.message))
+  s = snap(id)
+  check(#s.result.frames == 4 and celBytes(s, "Layer 1", 4) == nil, "frames 4-5 removed")
+  same(s.result.tags, { { name = "a", from = 0, to = 3, direction = "forward", color = "#000000ff" } }, "b had no frames left")
+
+  r = call("commit", { sprite = id, label = "all", ops = { { op = "frames.remove", at = 0, count = 4 } }, writes = {} })
+  check(r.reason == "structure", "cannot remove every frame")
+  r = call("commit", { sprite = id, label = "far", ops = { { op = "frames.insert", at = 9, count = 1, durations = { 1 } } }, writes = {} })
+  check(r.reason == "structure", "insert past the end")
+end)
+
+case("an op's checks reject a removed frame the artist changed and pass one that matches", function()
+  local id = call("new_sprite", { width = 1, height = 1 }).spriteId
+  local px = function(c) return rgbaCanvas(1, 1, { { 0, 0, c } }) end
+  local r = call("commit", {
+    sprite = id, label = "seed",
+    ops = { { op = "frames.set", count = 3, durations = { 100, 100, 100 } } },
+    writes = { { layer = "Layer 1", frame = 1, next = 0 } },
+  }, { px(RED) })
+  check(r.applied, "seed: " .. tostring(r.message))
+  local before = snap(id)
+
+  local blobs
+  r, blobs = call("commit", {
+    sprite = id, label = "stale",
+    ops = { { op = "frames.remove", at = 1, count = 1, checks = {
+      { id = 0, layer = "Layer 1", frame = 1, base = 0 },
+      { id = 1, layer = "Layer 1", frame = 2 },
+    } } },
+    writes = {},
+  }, { px(BLUE) })
+  same(r, { applied = false, reason = "conflict", conflicts = { { check = 0, blob = 0 } } }, "reply")
+  check(blobs[1] == px(RED), "reply carries the cel as it is now")
+  same(snap(id), before, "sprite unchanged")
+
+  r = call("commit", {
+    sprite = id, label = "fresh",
+    ops = { { op = "frames.remove", at = 1, count = 1, checks = { { id = 0, layer = "Layer 1", frame = 1, base = 0 } } } },
+    writes = {},
+  }, { px(RED) })
+  check(r.applied, "matching check: " .. tostring(r.message))
+  check(#snap(id).result.frames == 2, "frame removed")
+end)
+
 case("indexed sprite round-trips index bytes", function()
   local id = call("new_sprite", { width = 3, height = 2, colorMode = "indexed" }).spriteId
   local s = snap(id)
@@ -253,6 +458,72 @@ case("gray sprite round-trips value and alpha bytes", function()
   }, { string.rep("\0", 8), bytes })
   check(r.applied, "applied")
   check(celBytes(snap(id), "Layer 1", 0) == bytes, "gray bytes back")
+end)
+
+local function indexedSprite(bytes)
+  local id = call("new_sprite", { width = 3, height = 1, colorMode = "indexed" }).spriteId
+  call("palette", { sprite = id, colors = { "#00000000", "#ff0000", "#00ff00", "#0000ff" } })
+  call("commit", { sprite = id, label = "idx", ops = {}, writes = { { layer = "Layer 1", frame = 0, next = 0 } } },
+    { bytes })
+  return id
+end
+
+case("palette with remap reorders entries and keeps every pixel's colour in one undo step", function()
+  local id = indexedSprite(string.char(1, 2, 3))
+  local sprite = app.activeSprite
+  sprite.layers[1].isContinuous = true
+  sprite:newFrame()
+  local r = call("palette", {
+    sprite = id, colors = { "#00000000", "#0000ff", "#ff0000", "#00ff00" }, remap = { 0, 2, 3, 1 },
+  })
+  same(r.palette, { "#00000000", "#0000ffff", "#ff0000ff", "#00ff00ff" }, "palette reply")
+  local s = snap(id)
+  check(celBytes(s, "Layer 1", 0) == string.char(2, 3, 1), "frame 0 indices remapped")
+  check(celBytes(s, "Layer 1", 1) == string.char(2, 3, 1), "linked frame 1 remapped once")
+  app.undo()
+  check(celBytes(snap(id), "Layer 1", 0) == string.char(1, 2, 3), "undo restores the indices")
+  check(snap(id).result.palette[2] == "#ff0000ff", "undo restores the palette")
+end)
+
+case("palette without remap keeps indices, so pixels take the new colours", function()
+  local id = indexedSprite(string.char(1, 2, 3))
+  call("palette", { sprite = id, colors = { "#00000000", "#ffffff", "#00ff00", "#0000ff" } })
+  local s = snap(id)
+  check(celBytes(s, "Layer 1", 0) == string.char(1, 2, 3), "indices kept")
+  check(s.result.palette[2] == "#ffffffff", "entry 1 changed")
+  failsWith(function() call("palette", { sprite = id, colors = {} }) end, "1 to 256 colours")
+  failsWith(function() call("palette", { sprite = id, colors = { "nope" } }) end, "Bad colour 'nope'")
+end)
+
+case("palette from the art quantizes an RGB sprite and refuses indexed ones", function()
+  local id = call("new_sprite", { width = 3, height = 1 }).spriteId
+  call("commit", { sprite = id, label = "rgb", ops = {}, writes = { { layer = "Layer 1", frame = 0, next = 0 } } },
+    { rgbaCanvas(3, 1, { { 0, 0, RED }, { 1, 0, BLUE }, { 2, 0, RED } }) })
+  local r = call("palette", { sprite = id, from = "art", max = 4 })
+  check(#r.palette <= 4, "at most 4 entries, got " .. #r.palette)
+  local has = {}
+  for _, c in ipairs(r.palette) do has[c] = true end
+  check(has["#ff0000ff"] and has["#0000ffff"], "art colours in the palette")
+  local idx = indexedSprite(string.char(1, 2, 3))
+  failsWith(function() call("palette", { sprite = idx, from = "art" }) end, "needs an RGB sprite")
+end)
+
+case("color_mode converts RGB to indexed and back, keeping the artist's active sprite", function()
+  local id = call("new_sprite", { width = 2, height = 1 }).spriteId
+  call("commit", { sprite = id, label = "rgb", ops = {}, writes = { { layer = "Layer 1", frame = 0, next = 0 } } },
+    { rgbaCanvas(2, 1, { { 0, 0, RED }, { 1, 0, BLUE } }) })
+  call("palette", { sprite = id, colors = { "#00000000", "#ff0000", "#0000ff" } })
+  local other = call("new_sprite", { width = 2, height = 2 }).spriteId
+  same(call("color_mode", { sprite = id, mode = "indexed", dither = "none" }), { colorMode = "indexed" }, "reply")
+  check(call("sprites", {}).active == other, "active sprite kept")
+  local s = snap(id)
+  check(s.result.sprite.colorMode == "indexed", "indexed now")
+  check(celBytes(s, "Layer 1", 0) == string.char(1, 2), "pixels mapped to their palette entries")
+  call("color_mode", { sprite = id, mode = "rgb" })
+  check(celBytes(snap(id), "Layer 1", 0) == rgbaCanvas(2, 1, { { 0, 0, RED }, { 1, 0, BLUE } }), "back to the same RGB")
+  same(call("color_mode", { sprite = id, mode = "gray" }), { colorMode = "gray" }, "gray")
+  failsWith(function() call("color_mode", { sprite = id, mode = "cmyk" }) end, "Unknown colour mode 'cmyk'")
+  failsWith(function() call("color_mode", { sprite = id, mode = "rgb", dither = "x" }) end, "Unknown dither 'x'")
 end)
 
 case("sprites lists stable ids and select activates by id or name", function()
@@ -331,7 +602,196 @@ case("binary frame decodes what Node encoded", function()
   same(blobs, { "\1\2\3", "" }, "blobs")
 end)
 
+-- Aseprite's own flattening of a 2-layer sprite in every blend mode, for render.test-style comparison in Node.
+local function blendFixture()
+  local w, h = 32, 32
+  local seed = 12345
+  local function rand(n)
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return (seed // 65536) % n
+  end
+  local function channelBytes()
+    local out, list = {}, {}
+    local alphas = { 0, 255, 255, 255, 128, 64, 200, 1 }
+    for i = 1, w * h do
+      local a = alphas[rand(#alphas) + 1]
+      local px = a == 0 and rand(4) == 0 and { 0, 0, 0, 0 } or { rand(256), rand(256), rand(256), a }
+      out[i] = string.char(table.unpack(px))
+      for _, v in ipairs(px) do list[#list + 1] = v end
+    end
+    return table.concat(out), list
+  end
+  local sprite = Sprite(w, h)
+  local bottomBytes, bottom = channelBytes()
+  local topBytes, top = channelBytes()
+  local base = Image(sprite.spec)
+  base.bytes = bottomBytes
+  sprite:newCel(sprite.layers[1], 1, base, Point(0, 0))
+  local layer = sprite:newLayer()
+  local img = Image(sprite.spec)
+  img.bytes = topBytes
+  sprite:newCel(layer, 1, img, Point(0, 0))
+  layer.opacity = 200
+  local modes = {}
+  for mode, name in pairs(BLEND_MODE_NAMES) do
+    layer.blendMode = mode
+    local flat = Image(sprite.spec)
+    flat:drawSprite(sprite, 1)
+    local list = {}
+    for i = 1, #flat.bytes do list[i] = flat.bytes:byte(i) end
+    modes[name] = list
+  end
+  sprite:close()
+  -- A group holding a normal layer and a multiply layer over the bottom layer: Aseprite blends each child
+  -- straight onto what is below the group.
+  local gs = Sprite(w, h)
+  local gBase = Image(gs.spec)
+  gBase.bytes = bottomBytes
+  gs:newCel(gs.layers[1], 1, gBase, Point(0, 0))
+  local group = gs:newGroup()
+  local midBytes, mid = channelBytes()
+  local midLayer = gs:newLayer()
+  midLayer.parent = group
+  local midImg = Image(gs.spec)
+  midImg.bytes = midBytes
+  gs:newCel(midLayer, 1, midImg, Point(0, 0))
+  local topLayer = gs:newLayer()
+  topLayer.parent = group
+  topLayer.blendMode = BlendMode.MULTIPLY
+  topLayer.opacity = 200
+  local topImg = Image(gs.spec)
+  topImg.bytes = topBytes
+  gs:newCel(topLayer, 1, topImg, Point(0, 0))
+  assert(gs.layers[2].layers[1] == midLayer and gs.layers[2].layers[2] == topLayer, "group order")
+  local gflat = Image(gs.spec)
+  gflat:drawSprite(gs, 1)
+  local grouped = {}
+  for i = 1, #gflat.bytes do grouped[i] = gflat.bytes:byte(i) end
+  gs:close()
+  return { width = w, height = h, opacity = 200, bottom = bottom, top = top, modes = modes, mid = mid, grouped = grouped }
+end
+
 local results = {}
+local function slicesOp(remove, set)
+  return { op = "slices.set", remove = remove, set = set }
+end
+
+case("slices.set creates, snapshots, renames, clears and removes slices in one undo step each", function()
+  local id = call("new_sprite", { width = 16, height = 16 }).spriteId
+  local r = call("commit", { sprite = id, label = "slices", ops = { slicesOp({}, {
+    { name = "btn|a, b", bounds = { 1, 2, 10, 8 }, center = { 2, 2, 6, 4 }, pivot = { 5, 7 }, color = "#0080ffff", data = "hi" },
+    { name = "plain", bounds = { 0, 0, 4, 4 } },
+  }) } })
+  check(r.applied, "applied")
+  local slices = snap(id).result.slices
+  same(slices, {
+    { name = "plain", bounds = { 0, 0, 4, 4 } },
+    { name = "btn|a, b", bounds = { 1, 2, 10, 8 }, center = { 2, 2, 6, 4 }, pivot = { 5, 7 }, color = "#0080ffff", data = "hi" },
+  }, "snapshot slices, newest first as Aseprite lists them in memory")
+  r = call("commit", { sprite = id, label = "edit", ops = { slicesOp({ "plain" }, {
+    { from = "btn|a, b", name = "b", bounds = { 1, 2, 10, 8 } },
+  }) } })
+  check(r.applied, "edit applied")
+  same(snap(id).result.slices, { { name = "b", bounds = { 1, 2, 10, 8 } } }, "pivot, centre, colour and data cleared")
+  call("history", { action = "undo", steps = 1 })
+  same(snap(id).result.slices, slices, "one undo restores the slices")
+end)
+
+case("slices.set resolves every target first, so swapped names land on the right slices", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  call("commit", { sprite = id, label = "two", ops = { slicesOp({}, {
+    { name = "a", bounds = { 0, 0, 1, 1 } }, { name = "b", bounds = { 0, 0, 2, 2 } },
+  }) } })
+  call("commit", { sprite = id, label = "swap", ops = { slicesOp({}, {
+    { from = "a", name = "b", bounds = { 0, 0, 1, 1 } }, { from = "b", name = "a", bounds = { 0, 0, 2, 2 } },
+  }) } })
+  same(snap(id).result.slices, {
+    { name = "a", bounds = { 0, 0, 2, 2 } }, { name = "b", bounds = { 0, 0, 1, 1 } },
+  }, "swapped")
+end)
+
+case("slices.set on a missing slice is a structure failure and changes nothing", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  local r = call("commit", { sprite = id, label = "bad", ops = { slicesOp({}, {
+    { name = "new", bounds = { 0, 0, 1, 1 } }, { from = "gone", name = "x", bounds = { 0, 0, 1, 1 } },
+  }) } })
+  same(r, { applied = false, reason = "structure", message = "slice 'gone' does not exist" }, "reply")
+  same(snap(id).result.slices, {}, "no slices")
+end)
+
+-- Slice names in the order Aseprite's own sheet export lists them.
+local function exportedSliceNames(sprite, name)
+  app.activeSprite = sprite
+  local data = app.fs.joinPath(dir, name .. ".json")
+  app.command.ExportSpriteSheet {
+    ui = false, type = SpriteSheetType.HORIZONTAL, textureFilename = app.fs.joinPath(dir, name .. ".png"),
+    dataFilename = data, dataFormat = SpriteSheetDataFormat.JSON_ARRAY, listSlices = true,
+  }
+  local f = io.open(data, "r")
+  local meta = json.decode(f:read("a")).meta
+  f:close()
+  local names = {}
+  for i, slice in ipairs(meta.slices) do names[i] = slice.name end
+  return names
+end
+
+local function snapSliceNames(ref)
+  local names = {}
+  for i, slice in ipairs(snap(ref).result.slices) do names[i] = slice.name end
+  return names
+end
+
+case("snapshot lists slices in Aseprite's export order, in memory and reopened from disk", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  call("commit", { sprite = id, label = "one", ops = { slicesOp({}, { { name = "first", bounds = { 0, 0, 1, 1 } } }) } })
+  call("commit", { sprite = id, label = "two", ops = { slicesOp({}, { { name = "second", bounds = { 0, 0, 2, 2 } } }) } })
+  local memory = snapSliceNames(id)
+  same(memory, { "second", "first" }, "in memory")
+  same(memory, exportedSliceNames(app.activeSprite, "order-memory"), "in memory matches Aseprite's export")
+  local path = app.fs.joinPath(dir, "order.aseprite")
+  call("backup", { sprite = id, path = path })
+  local reopened = call("open", { path = path }).id
+  local disk = snapSliceNames(reopened)
+  same(disk, { "first", "second" }, "reopened")
+  same(disk, exportedSliceNames(app.activeSprite, "order-disk"), "reopened matches Aseprite's export")
+end)
+
+case("clearing a pivot keeps the slice and its user properties", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  call("commit", { sprite = id, label = "s", ops = { slicesOp({}, { { name = "s", bounds = { 0, 0, 4, 4 }, pivot = { 1, 2 } } }) } })
+  local sprite = app.activeSprite
+  local slice = sprite.slices[1]
+  slice.properties.hp = 3
+  slice.properties("game").team = "red"
+  local r = call("commit", { sprite = id, label = "clear", ops = { slicesOp({}, { { from = "s", name = "s", bounds = { 0, 0, 4, 4 } } }) } })
+  check(r.applied, "applied")
+  same(snap(id).result.slices, { { name = "s", bounds = { 0, 0, 4, 4 } } }, "pivot cleared")
+  check(sprite.slices[1] == slice, "same slice")
+  check(slice.properties.hp == 3 and slice.properties("game").team == "red", "properties kept")
+  local path = app.fs.joinPath(dir, "pivot.aseprite")
+  call("backup", { sprite = id, path = path })
+  local reopened = app.open(path)
+  check(reopened.slices[1].pivot == nil, "no pivot on disk")
+end)
+
+case("tags keep pingpong_reverse", function()
+  local id = call("new_sprite", { width = 4, height = 4 }).spriteId
+  local r = call("commit", { sprite = id, label = "t", ops = {
+    { op = "frames.set", count = 2, durations = { 100, 100 } },
+    { op = "tag.set", name = "back", from = 0, to = 1, direction = "pingpong_reverse" },
+  } })
+  check(r.applied, "applied")
+  check(app.activeSprite.tags[1].aniDir == AniDir.PING_PONG_REVERSE, "aniDir")
+  same(snap(id).result.tags, { { name = "back", from = 0, to = 1, direction = "pingpong_reverse", color = "#000000ff" } }, "snapshot")
+end)
+
+case("canvas.resize moves slices with the art", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  call("commit", { sprite = id, label = "s", ops = { slicesOp({}, { { name = "s", bounds = { 1, 1, 2, 2 } } }) } })
+  call("commit", { sprite = id, label = "grow", ops = { { op = "canvas.resize", width = 12, height = 12, x = 2, y = 3 } } })
+  same(snap(id).result.slices, { { name = "s", bounds = { 3, 4, 2, 2 } } }, "moved")
+end)
+
 for _, c in ipairs(cases) do
   local ok, err = pcall(c.fn)
   results[#results + 1] = { name = c.name, ok = ok, error = ok and "" or tostring(err) }
@@ -352,5 +812,6 @@ out:write(wire.encode({
   },
   hmac = sha256.hmacHex("token-1234567890abcd", "client|a|b"),
   hmacLongKey = sha256.hmacHex(string.rep("k", 100), "server|b|a"),
+  blend = blendFixture(),
 }))
 out:close()

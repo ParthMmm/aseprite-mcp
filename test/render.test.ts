@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { decodePng } from "../src/codecs.ts";
@@ -6,8 +7,10 @@ import {
   buildSpriteExport,
   composite,
   critiqueSheet,
+  onionOpacity,
   renderSpriteView,
   renderView,
+  withOnion,
 } from "../src/render.ts";
 
 const pixel = (
@@ -34,6 +37,28 @@ test("composite blends visible layers bottom to top at their opacity", () => {
   assert.deepEqual([...out.data.subarray(0, 4)], [127, 0, 128, 255]);
   assert.deepEqual([...out.data.subarray(4, 8)], [0, 255, 0, 128]);
   assert.deepEqual([...out.data.subarray(8, 12)], [10, 20, 30, 255]);
+});
+
+const over = (blend: "multiply" | "screen" | "difference", back: number[]) => [
+  ...composite(
+    [
+      { data: Uint8Array.from(back) },
+      { blend, data: Uint8Array.of(128, 128, 255, 255) },
+    ],
+    1,
+    1
+  ).data,
+];
+
+test("composite applies Aseprite's blend modes, alpha handling included", () => {
+  const solid = [200, 100, 50, 255];
+  assert.deepEqual(over("multiply", solid), [100, 50, 50, 255]);
+  assert.deepEqual(over("screen", solid), [228, 178, 255, 255]);
+  assert.deepEqual(over("difference", solid), [72, 28, 205, 255]);
+  // Half-transparent backdrop: the blend mixes with the normal result by backdrop alpha.
+  assert.deepEqual(over("multiply", [200, 100, 50, 128]), [107, 69, 101, 255]);
+  // Over nothing, every mode draws the source as normal.
+  assert.deepEqual(over("difference", [0, 0, 0, 0]), [128, 128, 255, 255]);
 });
 
 test("renderView scales each pixel and shows a checkerboard or solid background", () => {
@@ -156,6 +181,146 @@ test("renderSpriteView joins multiple frames side by side with a 1px gap", () =>
   assert.deepEqual(pixel(img, 2, 1), [255, 255, 0, 255]);
 });
 
+const solid = (width: number, height: number, rgba: number[]) => {
+  const data = new Uint8Array(width * height * 4);
+  for (let i = 0; i < data.length; i += 4) {
+    data.set(rgba, i);
+  }
+  return { data, height, width };
+};
+
+test("renderView grid lines sit on pixel boundaries from scale 4 and are absent below", () => {
+  const cv = solid(16, 2, [255, 255, 255, 255]);
+  for (const scale of [4, 8]) {
+    const img = decodePng(renderView(cv, { grid: 8, scale }).png);
+    const row = scale + 1;
+    for (let x = 0; x < 16 * scale; x += 1) {
+      const onBoundary = x > 0 && x % scale === 0;
+      const [r] = pixel(img, x, row);
+      assert.equal(r < 255, onBoundary, `scale ${scale}, x ${x}`);
+    }
+    const [minor] = pixel(img, scale, row);
+    const [major] = pixel(img, 8 * scale, row);
+    assert.ok(major < minor, "every 8th line is stronger");
+    assert.ok(pixel(img, 1, scale)[0] < 255, "horizontal boundary line");
+  }
+  const small = decodePng(renderView(cv, { grid: 8, scale: 2 }).png);
+  assert.ok(
+    small.data.every((v) => v === 255),
+    "no grid at scale 2"
+  );
+
+  const dark = decodePng(
+    renderView(solid(2, 1, [8, 7, 7, 255]), { grid: 8, scale: 4 }).png
+  );
+  assert.ok(pixel(dark, 4, 1)[0] > 8, "lines lighten a dark ground");
+
+  const cropped = decodePng(
+    renderView(cv, { grid: 4, origin: [2, 0], scale: 4 }).png
+  );
+  assert.ok(
+    pixel(cropped, 2 * 4, 1)[0] < pixel(cropped, 4, 1)[0],
+    "major lines follow sprite coordinates, not view columns"
+  );
+});
+
+/** Reads a ruler label: the 3x5 glyphs drawn at 2x starting at (x, y). */
+const DIGITS: Record<string, string> = {
+  "010110010010111": "1",
+  "101101111001001": "4",
+  "111001010010010": "7",
+  "111001011001111": "3",
+  "111001111100111": "2",
+  "111100111001111": "5",
+  "111100111101111": "6",
+  "111101101101111": "0",
+  "111101111001111": "9",
+  "111101111101111": "8",
+};
+const readLabel = (
+  img: { data: Uint8Array; width: number },
+  x: number,
+  y: number,
+  length: number
+): string => {
+  let text = "";
+  for (let n = 0; n < length; n += 1) {
+    let bits = "";
+    for (let i = 0; i < 15; i += 1) {
+      const [r] = pixel(
+        img,
+        x + n * 8 + (i % 3) * 2,
+        y + Math.trunc(i / 3) * 2
+      );
+      bits += r > 200 ? "1" : "0";
+    }
+    text += DIGITS[bits] ?? "?";
+  }
+  return text;
+};
+
+test("renderView rulers label sprite coordinates of a cropped rect", () => {
+  const cv = solid(10, 6, [0, 0, 0, 255]);
+  const view = renderView(cv, { origin: [12, 30], rulers: true, scale: 8 });
+  const left = 2 * 8 - 2 + 2 * 2 + 5;
+  const top = 19;
+  assert.deepEqual([view.width, view.height], [10 * 8 + left, 6 * 8 + top]);
+  const img = decodePng(view.png);
+  assert.equal(readLabel(img, left + 2, 2, 2), "12", "first column label");
+  assert.equal(readLabel(img, left + 3 * 8 + 2, 2, 2), "15");
+  assert.equal(readLabel(img, left + 8 * 8 + 2, 2, 2), "20");
+  assert.equal(readLabel(img, 2, top + 1, 2), "30", "first row label");
+  assert.equal(readLabel(img, 2, top + 2 * 8 + 1, 2), "32");
+  assert.deepEqual(pixel(img, left, top - 1), [224, 224, 232, 255], "tick");
+  assert.deepEqual(pixel(img, left, top), [0, 0, 0, 255], "sprite starts");
+});
+
+test("withOnion draws tinted ghosts under the frame at fading opacity", () => {
+  const current = { data: new Uint8Array(12), height: 1, width: 3 };
+  current.data.set([0, 255, 0, 255], 0);
+  const red = solid(3, 1, [255, 0, 0, 255]);
+  const blue = solid(3, 1, [0, 0, 255, 255]);
+  const out = withOnion(current, { after: [blue], before: [red, red] });
+  assert.deepEqual(pixel(out, 0, 0), [0, 255, 0, 255], "frame covers ghosts");
+  const [r, g, b, a] = pixel(out, 1, 0);
+  assert.equal(onionOpacity(1), 128);
+  assert.equal(onionOpacity(2), 64);
+  // Ghosts at 64 (two back) then 128 (one back and one ahead) stack to 1 - (1 - 64/255)(1 - 128/255)^2.
+  assert.equal(
+    a,
+    Math.round(255 * (1 - (1 - 64 / 255) * (1 - 128 / 255) ** 2))
+  );
+  assert.ok(b > r && b > g, "nearest after-ghost (blue) is on top");
+
+  const lone = withOnion(
+    { data: new Uint8Array(4), height: 1, width: 1 },
+    {
+      after: [],
+      before: [
+        { data: new Uint8Array([200, 200, 200, 255]), height: 1, width: 1 },
+      ],
+    }
+  );
+  assert.deepEqual(pixel(lone, 0, 0), [227, 124, 124, 128], "red tint at 128");
+});
+
+test("renderSpriteView ignores aids in critique and rulers in a filmstrip", () => {
+  const cv = solid(2, 2, [255, 255, 255, 255]);
+  const plain = renderSpriteView([cv], { critique: true, scale: 4 });
+  const aided = renderSpriteView([cv], {
+    critique: true,
+    grid: 8,
+    rulers: true,
+    scale: 4,
+  });
+  assert.deepEqual(aided.png, plain.png);
+  const strip = renderSpriteView([cv, cv], { grid: 8, rulers: true, scale: 4 });
+  assert.deepEqual([strip.width, strip.height], [5 * 4, 2 * 4]);
+  const img = decodePng(strip.png);
+  assert.ok(pixel(img, 4, 1)[0] < 255, "grid inside the first frame");
+  assert.ok(pixel(img, 12, 1)[0] < 255, "grid restarts at the second frame");
+});
+
 test("buildSpriteExport builds scaled grid sheet JSON/PNG, GIF, and slices by tag", () => {
   const frames = [0, 1, 2, 3].map((i) => ({
     data: new Uint8Array([i * 60, 10, 20, 255, 0, 0, 0, 0]),
@@ -225,4 +390,69 @@ test("buildSpriteExport builds scaled grid sheet JSON/PNG, GIF, and slices by ta
       }),
     /no tag 'missing'/u
   );
+});
+
+test("json: aseprite matches the Aseprite CLI's json-array data field for field", () => {
+  // test/fixtures/aseprite-sheet.json is `aseprite -b fx.aseprite [--scale 2 | --tag run] --sheet sheet.png
+  // --data x.json --format json-array --list-tags --list-slices --list-layers` from Aseprite 1.3.18.
+  const cli = JSON.parse(
+    readFileSync(
+      new URL("fixtures/aseprite-sheet.json", import.meta.url),
+      "utf-8"
+    )
+  );
+  const frames = [0, 1, 2].map(() => ({
+    data: new Uint8Array(16 * 12 * 4),
+    height: 12,
+    width: 16,
+  }));
+  const tags = [
+    {
+      color: "#ff0000ff",
+      direction: "pingpong",
+      from: 0,
+      name: "run",
+      to: 1,
+    },
+    { color: "#000000ff", direction: "forward", from: 2, name: "idle", to: 2 },
+  ];
+  const layer = { blend: "normal", group: false, opacity: 255, visible: true };
+  const aseprite = {
+    layers: [
+      { ...layer, path: "Layer 1" },
+      { ...layer, blend: "multiply", opacity: 128, path: "grp/child" },
+      { ...layer, group: true, path: "grp" },
+      { ...layer, path: "hidden", visible: false },
+    ],
+    slices: [
+      {
+        bounds: [1, 2, 10, 8] as [number, number, number, number],
+        center: [2, 2, 6, 4] as [number, number, number, number],
+        color: "#0080ffff",
+        data: "hello",
+        name: "btn|a, b",
+        pivot: [5, 7] as [number, number],
+      },
+      {
+        bounds: [0, 0, 4, 4] as [number, number, number, number],
+        name: "plain",
+      },
+    ],
+    title: "fx.aseprite",
+    version: "1.3.18.6-x64",
+  };
+  const build = (o: { scale?: number; tag?: string }) =>
+    JSON.parse(
+      buildSpriteExport({
+        aseprite,
+        durations: [100, 150, 100],
+        frames,
+        sheetImageName: "sheet.png",
+        tags,
+        ...o,
+      }).sheetJson ?? ""
+    );
+  assert.deepEqual(build({}), cli.scale1);
+  assert.deepEqual(build({ scale: 2 }), cli.scale2);
+  assert.deepEqual(build({ tag: "run" }), cli.tagRun);
 });

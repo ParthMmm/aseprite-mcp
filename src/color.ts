@@ -43,8 +43,8 @@ export const toLinear = (v: number): number =>
 export const fromLinear = (v: number): number =>
   v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055;
 
-/** [L 0..1, chroma, hue in degrees 0..360) */
-export const rgbToOklch = (r: number, g: number, b: number): Oklch => {
+/** [L 0..1, a, b] */
+export const rgbToOklab = (r: number, g: number, b: number): Oklch => {
   const [lr, lg, lb] = [r, g, b].map((v) => toLinear(v / 255));
   const l = Math.cbrt(
     0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb
@@ -55,15 +55,49 @@ export const rgbToOklch = (r: number, g: number, b: number): Oklch => {
   const s = Math.cbrt(
     0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb
   );
-  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
-  const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
-  const bb = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
+};
+
+/** [L 0..1, chroma, hue in degrees 0..360) */
+export const rgbToOklch = (r: number, g: number, b: number): Oklch => {
+  const [L, a, bb] = rgbToOklab(r, g, b);
   const C = Math.hypot(a, bb);
   return [
     L,
     C,
     C < 1e-7 ? 0 : ((Math.atan2(bb, a) * 180) / Math.PI + 360) % 360,
   ];
+};
+
+/**
+ * Index of the colour in `colors` nearest to (r, g, b, a) by OKLab distance, alpha as a fourth axis (0..1).
+ * Fully transparent entries are never chosen; -1 when there is none to choose.
+ */
+export const nearestColor = (
+  colors: readonly string[]
+): ((r: number, g: number, b: number, a: number) => number) => {
+  const entries = colors.flatMap((c, i) => {
+    const [r, g, b, a] = parseHex(c);
+    return a === 0 ? [] : [[i, ...rgbToOklab(r, g, b), a / 255]];
+  });
+  return (r, g, b, a) => {
+    const [L, A, B] = rgbToOklab(r, g, b);
+    const alpha = a / 255;
+    let best = -1;
+    let bestD = Infinity;
+    for (const [i, eL, eA, eB, eAlpha] of entries) {
+      const d =
+        (eL - L) ** 2 + (eA - A) ** 2 + (eB - B) ** 2 + (eAlpha - alpha) ** 2;
+      if (d < bestD) {
+        [best, bestD] = [i, d];
+      }
+    }
+    return best;
+  };
 };
 
 const LMS_TO_LINEAR: readonly Oklch[] = [
@@ -157,4 +191,36 @@ export const ramp = (
   }
   const colors = rampColors(base, chars.length, hueShift);
   return Object.fromEntries(chars.map((k, i) => [k, colors[i]]));
+};
+
+/**
+ * Old palette index -> new index that shows the same colour, so indexed pixels keep their look when the palette
+ * changes: the same index when its colour is unchanged, else the first exact match, else the nearest colour.
+ * The transparent index and transparent colours map to the transparent index.
+ */
+export const remapIndices = (
+  old: readonly string[],
+  next: readonly string[],
+  transparentIndex: number
+): number[] => {
+  const hexes = next.map((c, i) =>
+    i === transparentIndex ? "00000000" : normHex(c)
+  );
+  const nearest = nearestColor(hexes);
+  return old.map((c, i) => {
+    const want = normHex(c);
+    if (i === transparentIndex || want.endsWith("00")) {
+      return transparentIndex;
+    }
+    if (hexes[i] === want) {
+      return i;
+    }
+    const exact = hexes.indexOf(want);
+    if (exact !== -1) {
+      return exact;
+    }
+    const [r, g, b, a] = parseHex(want);
+    const to = nearest(r, g, b, a);
+    return to === -1 ? transparentIndex : to;
+  });
 };

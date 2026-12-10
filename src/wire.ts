@@ -120,7 +120,7 @@ const pixelCount = (bytes: Uint8Array, colorMode: ColorMode): number => {
 };
 
 /** Aseprite's rgba_luma. */
-const luma = (r: number, g: number, b: number): number =>
+export const luma = (r: number, g: number, b: number): number =>
   Math.floor((r * 2126 + g * 7152 + b * 722) / 10_000);
 
 /**
