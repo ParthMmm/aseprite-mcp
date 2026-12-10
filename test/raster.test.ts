@@ -248,13 +248,32 @@ test("transform rejects bad rotate, scale and flip", () => {
     /scale must be a whole number/u
   );
   assert.throws(
-    () => R.transform(src, { scale: 0 }),
+    () => R.transform(src, { scale: -2 }),
     /scale must be a whole number/u
   );
   assert.throws(
     () => R.transform(src, { flip: "x" as R.Flip }),
     /flip must be/u
   );
+});
+
+test("transform and copy treat falsy flip, rotate and scale as not set", () => {
+  const src = canvas(["rg", "b."]);
+  for (const off of [false, "", null, 0, undefined]) {
+    const o = {
+      flip: off,
+      rotate: off,
+      scale: off,
+    } as unknown as R.TransformOptions;
+    assert.deepEqual(show(R.transform(src, o)), ["rg", "b."], String(off));
+    const dst = R.blank(2, 2);
+    assert.equal(R.copy(dst, src, o), 3);
+    assert.deepEqual(show(dst), ["rg", "b."]);
+  }
+  const dst = R.blank(2, 2);
+  const mirror = false as boolean;
+  R.copy(dst, src, { flip: mirror && "h" } as R.CopyOptions);
+  assert.deepEqual(show(dst), ["rg", "b."]);
 });
 
 test("copy rotates and scales the rect, placing the result's top-left at (x, y)", () => {
@@ -311,7 +330,20 @@ test("dither gradients ramp from colorA to colorB", () => {
   assert.deepEqual(show(h), ["rrbb"]);
   const v = R.blank(1, 4);
   R.dither(v, [0, 0, 1, 4], P.r, P.b, { gradient: "v" });
-  assert.deepEqual(show(v), ["b", "r", "b", "r"]);
+  assert.deepEqual(show(v), ["r", "r", "b", "b"]);
+});
+
+test("dither gradients start pure colorA and end pure colorB, even when narrow", () => {
+  const h = R.blank(3, 8);
+  R.dither(h, [0, 0, 3, 8], P.r, P.b, { gradient: "h", pattern: "bayer8" });
+  assert.ok(show(h).every((row) => row[0] === "r" && row[2] === "b"));
+  const v = R.blank(8, 3);
+  R.dither(v, [0, 0, 8, 3], P.r, P.b, { gradient: "v", pattern: "bayer8" });
+  assert.deepEqual([show(v)[0], show(v)[2]], ["rrrrrrrr", "bbbbbbbb"]);
+  // A one-pixel-wide gradient is the 50% mix.
+  const one = R.blank(1, 2);
+  R.dither(one, [0, 0, 1, 2], P.r, P.b, { gradient: "h", pattern: "checker" });
+  assert.deepEqual(show(one), ["b", "r"]);
 });
 
 test("dither checker and Bayer maps are complete rank tables", () => {

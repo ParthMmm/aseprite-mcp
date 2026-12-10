@@ -137,7 +137,58 @@ test("layer and frame narrow the cels; unknown names fail", () => {
     issues.map((i) => [i.layer, i.frame]),
     [["a", 1]]
   );
-  assert.throws(() => lint(s, { layer: "nope" }), /no drawable layer "nope"/u);
+  assert.throws(
+    () => lint(s, { layer: "nope" }),
+    /no drawable layer "nope"; pass its full path\. Drawable layers: a, b\./u
+  );
   assert.throws(() => lint(s, { frame: 2 }), /frame 2 does not exist/u);
   assert.throws(() => lint(s, { checks: ["typo"] }), /unknown check "typo"/u);
+});
+
+test("past the cap, counts stay exact and the issues are the colours with most pixels", () => {
+  // 60 colours on one row: colour i has i + 1 pixels, so 1 orphan; every colour is off the palette.
+  const width = (60 * 61) / 2;
+  const cv = R.blank(width, 1);
+  let x = 0;
+  for (let i = 0; i < 60; i += 1) {
+    const hex = `#0001${i.toString(16).padStart(2, "0")}`;
+    R.line(cv, x, 0, x + i, 0, hex);
+    x += i + 1;
+  }
+  const s: LintSprite = {
+    cel: () => cv.data,
+    durations: [100],
+    height: 1,
+    layers: ["a"],
+    tags: [],
+    width,
+  };
+  const r = lint(s, {
+    checks: ["off-palette", "orphan", "colors"],
+    palette: ["#000000"],
+  });
+  assert.deepEqual(r.counts, { colors: 1, "off-palette": 60, orphan: 1 });
+  assert.equal(r.total, 62);
+  assert.equal(r.issues.length, MAX_ISSUES);
+  assert.deepEqual(
+    r.issues.map((i) => i.count),
+    Array.from({ length: MAX_ISSUES }, (_, i) => 60 - i)
+  );
+  assert.ok(r.issues.every((i) => i.check === "off-palette"));
+  // Equal counts keep first-seen order.
+  const ties = R.blank(4, 1);
+  R.map(ties, P, ["rgkh"]);
+  const tied = lint(
+    { ...s, cel: () => ties.data, width: 4 },
+    { checks: ["orphan"] }
+  );
+  assert.deepEqual(
+    tied.issues.map((i) => i.at),
+    [
+      [0, 0],
+      [1, 0],
+      [2, 0],
+      [3, 0],
+    ]
+  );
 });

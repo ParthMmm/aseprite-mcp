@@ -152,7 +152,7 @@ const TOPICS: Record<HelpTopic, string> = {
   { total, counts, issues }: at most 50 issues, warnings first; total and counts (per check) are before the cap.
   Each issue is { check, severity, layer, frame, at: [x, y], count, message }; sprite-wide checks have layer,
   frame and at null.
-- Narrow it: s.lint({ layer: "body", frame: 0, checks: ["stray", "semi-alpha"] }).
+- Narrow it: s.lint({ layer: "body", frame: 0, checks: ["stray", "semi-alpha"] }). layer is the full path.
 - Checks (default on unless noted):
   stray: a pixel with no other pixel among its 8 neighbours (a lone dot; diagonal lines are fine).
   semi-alpha: alpha between 0 and 255, one issue per colour; pixel art uses fully opaque or clear pixels.
@@ -187,10 +187,11 @@ const TOPICS: Record<HelpTopic, string> = {
 - copy(from, { rect, x, y, flip, rotate, scale }): the rect is cut from the source first, then flipped, then rotated
   clockwise (90, 180 or 270), then scaled up by a whole number (nearest neighbour, no new colours). (x, y) is the
   top-left of the result; it defaults to the rect's top-left. Rotating by 90 or 270 swaps width and height, so a
-  [0, 0, 4, 2] rect rotated 90 and scaled 2 covers 4x8 pixels.
+  [0, 0, 4, 2] rect rotated 90 and scaled 2 covers 4x8 pixels. A falsy flip, rotate or scale is "not set", so
+  { flip: mirrored && "h" } works.
 - c.dither(rect, colorA, colorB, { ratio: 0.25 }) fills the rect with an ordered mix: ratio is the share of colorB
-  (0 = all A, 1 = all B, default 0.5). gradient: "h" ramps A to B left to right, "v" top to bottom (pass ratio or
-  gradient, not both). pattern: "bayer4" (default), "bayer2", "bayer8" (more steps) or "checker" (50/50 only).
+  (0 = all A, 1 = all B, default 0.5). gradient: "h" ramps A to B left to right, "v" top to bottom; the first column (or row)
+  is all A and the last all B (pass ratio or gradient, not both). pattern: "bayer4" (default), "bayer2", "bayer8" (more steps) or "checker" (50/50 only).
   The pattern follows canvas x and y, so two dithered rects side by side tile without a seam. "#00000000" as a
   colour dithers to transparency. Returns pixels changed.`,
 };

@@ -610,28 +610,36 @@ export const crop = (cv: Canvas, r: Rect): Canvas => {
   return out;
 };
 
-const ROTATIONS = new Set<unknown>([undefined, 0, 90, 180, 270]);
-const FLIPS = new Set<unknown>([undefined, "h", "v", "hv"]);
+const ROTATIONS = new Set<unknown>([90, 180, 270]);
+const FLIPS = new Set<unknown>(["h", "v", "hv"]);
 
 /**
  * A new canvas: `cv` flipped, then rotated clockwise, then scaled up by a whole factor (nearest neighbour).
- * Rotating by 90 or 270 swaps width and height.
+ * Rotating by 90 or 270 swaps width and height. A falsy option means "not set", so `flip: cond && "h"` works.
  */
-export const transform = (
-  cv: Canvas,
-  { flip, rotate, scale = 1 }: TransformOptions = {}
-): Canvas => {
-  if (!FLIPS.has(flip)) {
+const transformOptions = (o: TransformOptions): Required<TransformOptions> => {
+  const flip = o.flip || undefined;
+  const rotate = o.rotate || undefined;
+  const scale = o.scale || 1;
+  if (flip !== undefined && !FLIPS.has(flip)) {
     throw new Error(
       `flip must be "h", "v" or "hv", got ${JSON.stringify(flip)}.`
     );
   }
-  if (!ROTATIONS.has(rotate)) {
+  if (rotate !== undefined && !ROTATIONS.has(rotate)) {
     throw new Error(
       `rotate must be 90, 180 or 270 (clockwise), got ${JSON.stringify(rotate)}.`
     );
   }
   wholeNumber("scale", scale);
+  return { flip, rotate, scale } as Required<TransformOptions>;
+};
+
+export const transform = (
+  cv: Canvas,
+  options: TransformOptions = {}
+): Canvas => {
+  const { flip, rotate, scale } = transformOptions(options);
   const { width: w, height: h, data: d } = cv;
   const fh = flip === "h" || flip === "hv";
   const fv = flip === "v" || flip === "hv";
@@ -724,6 +732,9 @@ export const DITHER_PATTERNS: Record<DitherPattern, readonly number[][]> = {
   checker: CHECKER,
 };
 
+/** Share of colorB at step i of n: 0 at the first step, 1 at the last; a single step is the 50% mix. */
+const ramp = (i: number, n: number): number => (n > 1 ? i / (n - 1) : 0.5);
+
 /**
  * Fill rect with an ordered-dither mix of colorA and colorB. A pixel takes colorB when its threshold
  * (rank + 0.5) / levels is below the ratio. The map is indexed by canvas x and y, so neighbouring dithers tile.
@@ -770,9 +781,9 @@ export const dither = (
     for (let x = x0; x < x1; x += 1) {
       let share = flat;
       if (gradient === "h") {
-        share = (x - bx + 0.5) / bw;
+        share = ramp(x - bx, bw);
       } else if (gradient === "v") {
-        share = (y - by + 0.5) / bh;
+        share = ramp(y - by, bh);
       }
       changed += put(cv, x, y, (row[x % n] + 0.5) / levels < share ? b : a);
     }

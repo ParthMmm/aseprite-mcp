@@ -10,6 +10,7 @@ export default defineConfig({
       files: [
         "scripts/build-extension.ts",
         "src/codecs.ts",
+        "src/lint.ts",
         "src/program.ts",
         "src/raster.ts",
         "src/render.ts",

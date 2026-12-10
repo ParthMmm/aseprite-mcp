@@ -49,10 +49,12 @@ export interface LintSprite {
 export const MAX_ISSUES = 50;
 const DEFAULT_MAX_COLORS = 32;
 
-interface ColorUse {
-  count: number;
-  /** Byte offset / 4 of the first pixel. */
-  first: number;
+/** The opaque or semi-transparent colours of a cel. Slot i holds one colour. */
+interface ColorUses {
+  keys: Uint32Array;
+  counts: Int32Array;
+  /** Pixel index (byte offset / 4) of the colour's first pixel. */
+  firsts: Int32Array;
 }
 
 /** One cel plus colour counts computed on first use and shared by the checks. */
@@ -60,61 +62,150 @@ interface CelContext {
   cv: Canvas;
   palette: Set<number> | null;
   maxColors: number;
-  uses: () => Map<number, ColorUse>;
+  uses: () => ColorUses;
 }
 
 type Found = Omit<LintIssue, "check" | "severity" | "layer" | "frame">;
+
+/** Every match is counted; only the first `limit` become issues, so a noisy cel stays cheap. */
+interface Findings {
+  count: number;
+  found: Found[];
+}
 
 interface Check<C> {
   severity: LintSeverity;
   /** Runs when the caller passes no checks list. */
   byDefault: boolean;
-  run: (ctx: C) => Found[];
+  run: (ctx: C, limit: number) => Findings;
 }
+
+const one = (f: Found): Findings => ({ count: 1, found: [f] });
+const NONE: Findings = { count: 0, found: [] };
 
 const plural = (n: number, word: string): string =>
   `${n} ${word}${n === 1 ? "" : "s"}`;
 
-const colorUses = (cv: Canvas): Map<number, ColorUse> => {
-  const uses = new Map<number, ColorUse>();
+const EMPTY = -1;
+const HASH = 0x9e_37_79_b1;
+const MAX_TABLE_BITS = 20;
+
+/** `to` with `from` copied into its start. */
+const bigger = <T extends Uint32Array | Int32Array>(from: T, to: T): T => {
+  to.set(from);
+  return to;
+};
+
+/**
+ * Counts colours with an open-addressing hash table that doubles when half full. A Map is several times slower
+ * on noisy cels.
+ */
+const colorUses = (cv: Canvas): ColorUses => {
+  const pixels = cv.width * cv.height;
+  // Room for every pixel up front, up to a 4 MB table; larger cels grow it only when they need to.
+  let bits = Math.min(
+    MAX_TABLE_BITS,
+    Math.max(8, Math.ceil(Math.log2(pixels * 2)))
+  );
+  let table = new Int32Array(1 << bits).fill(EMPTY);
+  // Slot arrays hold up to half the table size.
+  let keys = new Uint32Array(table.length / 2);
+  let counts = new Int32Array(keys.length);
+  let firsts = new Int32Array(keys.length);
+  let used = 0;
+  const find = (key: number): number => {
+    const mask = table.length - 1;
+    let h = Math.imul(key, HASH) >>> (32 - bits);
+    while (table[h] !== EMPTY && keys[table[h]] !== key) {
+      h = (h + 1) & mask;
+    }
+    return h;
+  };
+  const grow = (): void => {
+    bits += 1;
+    table = new Int32Array(1 << bits).fill(EMPTY);
+    keys = bigger(keys, new Uint32Array(table.length / 2));
+    counts = bigger(counts, new Int32Array(table.length / 2));
+    firsts = bigger(firsts, new Int32Array(table.length / 2));
+    for (let slot = 0; slot < used; slot += 1) {
+      table[find(keys[slot])] = slot;
+    }
+  };
   const d = cv.data;
-  for (let p = 0; p < cv.width * cv.height; p += 1) {
+  for (let p = 0; p < pixels; p += 1) {
     const key = keyAt(d, p * 4);
     if (key === 0) {
       continue;
     }
-    const u = uses.get(key);
-    if (u) {
-      u.count += 1;
-    } else {
-      uses.set(key, { count: 1, first: p });
+    const h = find(key);
+    if (table[h] !== EMPTY) {
+      counts[table[h]] += 1;
+      continue;
+    }
+    table[h] = used;
+    keys[used] = key;
+    counts[used] = 1;
+    firsts[used] = p;
+    used += 1;
+    if (used === keys.length) {
+      grow();
     }
   }
-  return uses;
+  return {
+    counts: counts.subarray(0, used),
+    firsts: firsts.subarray(0, used),
+    keys: keys.subarray(0, used),
+  };
 };
 
-/** Colours matching `keep`, one issue per colour, most pixels first. */
+/**
+ * Colours matching `keep`, one issue per colour, most pixels first (ties in first-seen order). Counts every
+ * match but builds issues only for the top `limit`.
+ */
 const byColor = (
   ctx: CelContext,
-  keep: (key: number, use: ColorUse) => boolean,
-  message: (hex: string, use: ColorUse, at: [number, number]) => string
-): Found[] =>
-  [...ctx.uses()]
-    .filter(([key, use]) => keep(key, use))
-    .toSorted((a, b) => b[1].count - a[1].count)
-    .map(([key, use]) => {
-      const at: [number, number] = [
-        use.first % ctx.cv.width,
-        Math.floor(use.first / ctx.cv.width),
-      ];
-      return { at, count: use.count, message: message(keyHex(key), use, at) };
-    });
+  limit: number,
+  keep: (key: number, count: number) => boolean,
+  message: (hex: string, count: number, at: [number, number]) => string
+): Findings => {
+  const { keys, counts, firsts } = ctx.uses();
+  // Slots of the top `limit` matches, most pixels first.
+  const top: number[] = [];
+  let count = 0;
+  for (let slot = 0; slot < keys.length; slot += 1) {
+    const n = counts[slot];
+    if (!keep(keys[slot], n)) {
+      continue;
+    }
+    count += 1;
+    if (top.length === limit && (limit === 0 || counts[top.at(-1) ?? 0] >= n)) {
+      continue;
+    }
+    let i = top.length;
+    while (i > 0 && counts[top[i - 1]] < n) {
+      i -= 1;
+    }
+    top.splice(i, 0, slot);
+    top.length = Math.min(top.length, limit);
+  }
+  const { width } = ctx.cv;
+  const found = top.map((slot): Found => {
+    const at: [number, number] = [
+      firsts[slot] % width,
+      Math.floor(firsts[slot] / width),
+    ];
+    const n = counts[slot];
+    return { at, count: n, message: message(keyHex(keys[slot]), n, at) };
+  });
+  return { count, found };
+};
 
-const stray = ({ cv }: CelContext): Found[] => {
+const stray = ({ cv }: CelContext, limit: number): Findings => {
   const { width: w, height: h, data: d } = cv;
   const filled = (x: number, y: number): boolean =>
     x >= 0 && y >= 0 && x < w && y < h && d[(y * w + x) * 4 + 3] !== 0;
-  const out: Found[] = [];
+  const found: Found[] = [];
+  let count = 0;
   for (let y = 0; y < h; y += 1) {
     for (let x = 0; x < w; x += 1) {
       if (!filled(x, y)) {
@@ -127,8 +218,11 @@ const stray = ({ cv }: CelContext): Found[] => {
         }
       }
       if (lonely) {
+        count += 1;
+      }
+      if (lonely && found.length < limit) {
         const hex = keyHex(keyAt(d, (y * w + x) * 4));
-        out.push({
+        found.push({
           at: [x, y],
           count: 1,
           message: `Lone ${hex} pixel at (${x}, ${y}) touches no other pixel; remove it or connect it.`,
@@ -136,60 +230,61 @@ const stray = ({ cv }: CelContext): Found[] => {
       }
     }
   }
-  return out;
+  return { count, found };
 };
 
 const CEL_CHECKS: Record<string, Check<CelContext>> = {
   colors: {
     byDefault: true,
     run: (ctx) => {
-      const n = ctx.uses().size;
+      const n = ctx.uses().keys.length;
       return n > ctx.maxColors
-        ? [
-            {
-              at: null,
-              count: n,
-              message: `${n} colours on this cel (more than ${ctx.maxColors}); merge near shades into a smaller palette.`,
-            },
-          ]
-        : [];
+        ? one({
+            at: null,
+            count: n,
+            message: `${n} colours on this cel (more than ${ctx.maxColors}); merge near shades into a smaller palette.`,
+          })
+        : NONE;
     },
     severity: "info",
   },
   "off-palette": {
     byDefault: true,
-    run: (ctx) => {
+    run: (ctx, limit) => {
       const { palette } = ctx;
       return palette
         ? byColor(
             ctx,
+            limit,
             (key) => !palette.has(key),
-            (hex, use, [x, y]) =>
-              `${hex} is not in the palette: ${plural(use.count, "pixel")}, first at (${x}, ${y}).`
+            (hex, n, [x, y]) =>
+              `${hex} is not in the palette: ${plural(n, "pixel")}, first at (${x}, ${y}).`
           )
-        : [];
+        : NONE;
     },
     severity: "warning",
   },
   orphan: {
     byDefault: false,
-    run: (ctx) =>
+    run: (ctx, limit) =>
       byColor(
         ctx,
-        (_key, use) => use.count === 1,
-        (hex, _use, [x, y]) =>
+        limit,
+        (_key, n) => n === 1,
+        (hex, _n, [x, y]) =>
           `${hex} is used by one pixel only, at (${x}, ${y}); a stray shade or a misclick?`
       ),
     severity: "info",
   },
   "semi-alpha": {
     byDefault: true,
-    run: (ctx) =>
+    run: (ctx, limit) =>
       byColor(
         ctx,
+        limit,
         (key) => key % 256 !== 255,
-        (hex, use, [x, y]) =>
-          `${plural(use.count, "pixel")} of ${hex} ${use.count === 1 ? "is" : "are"} semi-transparent, first at (${x}, ${y}); pixel art uses alpha 0 or 255.`
+        (hex, n, [x, y]) =>
+          `${plural(n, "pixel")} of ${hex} ${n === 1 ? "is" : "are"} semi-transparent, first at (${x}, ${y}); pixel art uses alpha 0 or 255.`
       ),
     severity: "warning",
   },
@@ -215,34 +310,30 @@ const SPRITE_CHECKS: Record<string, Check<LintSprite>> = {
     byDefault: true,
     run: ({ durations }) =>
       durations.length > 1 && durations.every((ms) => ms === durations[0])
-        ? [
-            {
-              at: null,
-              count: durations.length,
-              message: `All ${durations.length} frames last ${durations[0]} ms; hold key poses longer for timing (setFrames duration array).`,
-            },
-          ]
-        : [],
+        ? one({
+            at: null,
+            count: durations.length,
+            message: `All ${durations.length} frames last ${durations[0]} ms; hold key poses longer for timing (setFrames duration array).`,
+          })
+        : NONE,
     severity: "info",
   },
   untagged: {
     byDefault: true,
     run: ({ durations, tags }) => {
       if (durations.length < 2) {
-        return [];
+        return NONE;
       }
       const loose = durations
         .map((_, f) => f)
         .filter((f) => !tags.some((t) => f >= t.from && f <= t.to));
       return loose.length
-        ? [
-            {
-              at: null,
-              count: loose.length,
-              message: `${loose.length === 1 ? "Frame" : "Frames"} ${ranges(loose)} ${loose.length === 1 ? "is" : "are"} in no tag; name animations with s.tag().`,
-            },
-          ]
-        : [];
+        ? one({
+            at: null,
+            count: loose.length,
+            message: `${loose.length === 1 ? "Frame" : "Frames"} ${ranges(loose)} ${loose.length === 1 ? "is" : "are"} in no tag; name animations with s.tag().`,
+          })
+        : NONE;
     },
     severity: "info",
   },
@@ -298,7 +389,7 @@ export const lint = (sprite: LintSprite, o: LintOptions = {}): LintResult => {
   }
   if (o.layer !== undefined && !sprite.layers.includes(o.layer)) {
     throw new Error(
-      `lint: no drawable layer ${JSON.stringify(o.layer)}. Layers: ${sprite.layers.join(", ")}.`
+      `lint: no drawable layer ${JSON.stringify(o.layer)}; pass its full path. Drawable layers: ${sprite.layers.join(", ") || "(none)"}.`
     );
   }
   const maxColors = o.maxColors ?? DEFAULT_MAX_COLORS;
@@ -306,7 +397,25 @@ export const lint = (sprite: LintSprite, o: LintOptions = {}): LintResult => {
   const layers = o.layer === undefined ? sprite.layers : [o.layer];
   const frames =
     o.frame === undefined ? sprite.durations.map((_, f) => f) : [o.frame];
-  const issues: LintIssue[] = [];
+  // The result lists warnings, then infos, each in the order found; neither list needs more than MAX_ISSUES.
+  const kept: Record<LintSeverity, LintIssue[]> = { info: [], warning: [] };
+  const counts: Record<string, number> = {};
+  const add = (
+    check: string,
+    severity: LintSeverity,
+    layer: string | null,
+    frame: number | null,
+    { count, found }: Findings
+  ): void => {
+    if (count > 0) {
+      counts[check] = (counts[check] ?? 0) + count;
+    }
+    for (const f of found.slice(0, MAX_ISSUES - kept[severity].length)) {
+      kept[severity].push({ check, frame, layer, severity, ...f });
+    }
+  };
+  const room = (severity: LintSeverity): number =>
+    MAX_ISSUES - kept[severity].length;
   const celChecks = Object.entries(CEL_CHECKS).filter(([n]) => chosen.has(n));
   for (const layer of layers) {
     for (const frame of frames) {
@@ -315,7 +424,7 @@ export const lint = (sprite: LintSprite, o: LintOptions = {}): LintResult => {
         height: sprite.height,
         width: sprite.width,
       };
-      let uses: Map<number, ColorUse> | undefined;
+      let uses: ColorUses | undefined;
       const ctx: CelContext = {
         cv,
         maxColors,
@@ -326,27 +435,18 @@ export const lint = (sprite: LintSprite, o: LintOptions = {}): LintResult => {
         },
       };
       for (const [check, { run, severity }] of celChecks) {
-        for (const f of run(ctx)) {
-          issues.push({ check, frame, layer, severity, ...f });
-        }
+        add(check, severity, layer, frame, run(ctx, room(severity)));
       }
     }
   }
   for (const [check, { run, severity }] of Object.entries(SPRITE_CHECKS)) {
     if (chosen.has(check)) {
-      for (const f of run(sprite)) {
-        issues.push({ check, frame: null, layer: null, severity, ...f });
-      }
+      add(check, severity, null, null, run(sprite, room(severity)));
     }
   }
-  const counts: Record<string, number> = {};
-  for (const i of issues) {
-    counts[i.check] = (counts[i.check] ?? 0) + 1;
-  }
-  const rank = (i: LintIssue): number => (i.severity === "warning" ? 0 : 1);
   return {
     counts,
-    issues: issues.toSorted((a, b) => rank(a) - rank(b)).slice(0, MAX_ISSUES),
-    total: issues.length,
+    issues: [...kept.warning, ...kept.info].slice(0, MAX_ISSUES),
+    total: Object.values(counts).reduce((sum, n) => sum + n, 0),
   };
 };
