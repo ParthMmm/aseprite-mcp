@@ -3,7 +3,7 @@
 import type { Link, LinkReply, LinkStatus } from "../src/link.ts";
 import type { Rect } from "../src/raster.ts";
 import { moveCanvas } from "../src/session.ts";
-import type { Op, Tag } from "../src/session.ts";
+import type { Op, Tag, WireCheck } from "../src/session.ts";
 import { fromRgba, toRgba } from "../src/wire.ts";
 import type { ColorMode } from "../src/wire.ts";
 
@@ -450,8 +450,30 @@ export const createFakeLink = ({
     ): Reply {
       const entry = need(sprite);
       const next = clone(entry.state);
+      const conflicts: { write?: number; check?: number; blob?: number }[] = [];
+      const current: Uint8Array[] = [];
+      const compare = (
+        which: { write?: number; check?: number },
+        cur: Uint8Array | null,
+        base: Uint8Array | null
+      ) => {
+        const blank = blankRaw(next);
+        if (!equal(cur ?? blank, base ?? blank)) {
+          conflicts.push({
+            ...which,
+            ...(cur && { blob: current.push(Uint8Array.from(cur)) - 1 }),
+          });
+        }
+      };
       try {
-        for (const op of ops) {
+        for (const op of ops as (Op & { checks?: WireCheck[] })[]) {
+          for (const c of op.checks ?? []) {
+            compare(
+              { check: c.id },
+              next.cels.get(key(c.layer, c.frame)) ?? null,
+              c.base === null ? null : blobs[c.base]
+            );
+          }
           applyOp(next, op);
         }
         for (const w of writes) {
@@ -475,18 +497,12 @@ export const createFakeLink = ({
         }
         throw error;
       }
-      const blank = blankRaw(next);
-      const conflicts: { write: number; blob?: number }[] = [];
-      const current: Uint8Array[] = [];
       for (const [i, w] of writes.entries()) {
-        const cur = next.cels.get(key(w.layer, w.frame)) ?? null;
-        const base = w.base === null ? null : blobs[w.base];
-        if (!equal(cur ?? blank, base ?? blank)) {
-          conflicts.push({
-            write: i,
-            ...(cur && { blob: current.push(Uint8Array.from(cur)) - 1 }),
-          });
-        }
+        compare(
+          { write: i },
+          next.cels.get(key(w.layer, w.frame)) ?? null,
+          w.base === null ? null : blobs[w.base]
+        );
       }
       if (conflicts.length) {
         return {

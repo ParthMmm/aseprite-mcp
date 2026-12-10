@@ -99,6 +99,8 @@ export interface OpenSpriteOptions {
 
 export interface DiscardedSprite {
   cels: number;
+  /** Staged layer, frame, tag and canvas changes; left out when there are none. */
+  changes?: number;
   sprite: number;
 }
 
@@ -197,6 +199,27 @@ interface DraftState {
   structure: Structure;
   cels: Map<CelKey, CelBuf>;
   ops: Op[];
+  /** The cels each frame-removing op drops, with what Aseprite held there when the draft saw it. */
+  drops: WeakMap<Op, DropCheck[]>;
+}
+
+/**
+ * A cel an op deletes. Aseprite checks it still holds `base` there just before the op runs, so an artist edit
+ * on a removed frame shows up as a conflict instead of vanishing.
+ */
+interface DropCheck {
+  layer: string;
+  frame: number;
+  base: Uint8Array | null;
+  raw: Uint8Array | null;
+}
+
+/** A DropCheck as it travels on the wire: `base` indexes the blob list; `id` comes back in a conflict. */
+export interface WireCheck {
+  id: number;
+  layer: string;
+  frame: number;
+  base: number | null;
 }
 
 interface SnapshotReply {
@@ -214,7 +237,8 @@ interface CommitReply {
   cels?: number;
   reason?: string;
   message?: string;
-  conflicts?: { write: number; blob?: number | null }[];
+  /** write indexes the plan's writes; check indexes the DropChecks sent with the ops. */
+  conflicts?: { write?: number; check?: number; blob?: number | null }[];
 }
 
 interface CelWrite {
@@ -410,6 +434,7 @@ const buildDraft = (
   }
   return {
     cels,
+    drops: new WeakMap(),
     ops: [],
     sprite: {
       ...s,
@@ -421,7 +446,12 @@ const buildDraft = (
   };
 };
 
-/** A layer by full path, or by bare name when exactly one layer has that name. */
+const unknownLayer = (d: DraftState, path: string): Error =>
+  new Error(
+    `Unknown layer '${path}'. Layers: ${d.structure.layers.map((x) => x.path).join(", ") || "(none)"}.`
+  );
+
+/** A layer by full path, or by bare name when exactly one layer has that name. For reads and drawing only. */
 const findLayer = (d: DraftState, name: string): Layer | undefined => {
   const { layers } = d.structure;
   const exact = layers.find((x) => x.path === name);
@@ -440,15 +470,22 @@ const findLayer = (d: DraftState, name: string): Layer | undefined => {
 const layerOf = (d: DraftState, name: string): Layer => {
   const l = findLayer(d, name);
   if (!l) {
-    throw new Error(
-      `Unknown layer '${name}'. Layers: ${d.structure.layers.map((x) => x.path).join(", ") || "(none)"}.`
-    );
+    throw unknownLayer(d, name);
   }
   return l;
 };
 
-const groupOf = (d: DraftState, name: string): string => {
-  const g = layerOf(d, name);
+/** A layer by exact path, as s.layer() names them: a name without "/" is a top-level layer. */
+const layerAt = (d: DraftState, path: string): Layer => {
+  const l = d.structure.layers.find((x) => x.path === path);
+  if (!l) {
+    throw unknownLayer(d, path);
+  }
+  return l;
+};
+
+const groupOf = (d: DraftState, path: string): string => {
+  const g = layerAt(d, path);
   if (!g.group) {
     throw new Error(
       `'${g.path}' is not a group; make one with s.layer("${nameOf(g.path)}2", { group: true }).`
@@ -574,7 +611,28 @@ const insertFrames = (d: DraftState, at: number, durations: number[]): void => {
   d.ops.push({ at, count, durations: [...durations], op: "frames.insert" });
 };
 
+/** What Aseprite should hold, per pixel layer, in the frames an op is about to delete. */
+const dropChecks = (d: DraftState, at: number, count: number): DropCheck[] => {
+  const out: DropCheck[] = [];
+  for (const l of d.structure.layers) {
+    if (l.group) {
+      continue;
+    }
+    for (let frame = at; frame < at + count; frame += 1) {
+      const buf = d.cels.get(celKey(l.path, frame));
+      out.push({
+        base: buf?.base ?? null,
+        frame,
+        layer: l.path,
+        raw: buf?.raw ?? null,
+      });
+    }
+  }
+  return out;
+};
+
 const removeFrames = (d: DraftState, at: number, count: number): void => {
+  const checks = dropChecks(d, at, count);
   moveCels(d, (f) => {
     if (f < at) {
       return f;
@@ -583,16 +641,26 @@ const removeFrames = (d: DraftState, at: number, count: number): void => {
   });
   d.structure.tags = removeTagFrames(d.structure.tags, at, count);
   d.structure.durations.splice(at, count);
-  d.ops.push({ at, count, op: "frames.remove" });
+  const op: Op = { at, count, op: "frames.remove" };
+  d.ops.push(op);
+  d.drops.set(op, checks);
 };
 
-const stageDurations = (d: DraftState, durations: number[]): void => {
+const stageDurations = (
+  d: DraftState,
+  durations: number[],
+  checks: DropCheck[] = []
+): void => {
   d.structure.durations = durations;
-  d.ops.push({
+  const op: Op = {
     count: durations.length,
     durations: [...durations],
     op: "frames.set",
-  });
+  };
+  d.ops.push(op);
+  if (checks.length) {
+    d.drops.set(op, checks);
+  }
 };
 
 const applySetFrames = (
@@ -647,13 +715,14 @@ const applySetFrames = (
       }
     }
   }
+  const checks = count < n ? dropChecks(d, count, n - count) : [];
   if (count < n) {
     moveCels(d, (f) => (f < count ? f : null));
     d.structure.tags = removeTagFrames(d.structure.tags, count, n - count);
   } else {
     insertTagFrames(d.structure.tags, n, count - n);
   }
-  stageDurations(d, next);
+  stageDurations(d, next, checks);
 };
 
 const insertBefore = (
@@ -685,7 +754,10 @@ const insertBefore = (
   );
 };
 
-/** A remove then an insert; the frame's cels are rewritten at the new index. */
+/**
+ * A remove then an insert; the frame's cels are rewritten at the new index, so a cel linked to other frames
+ * comes back unlinked.
+ */
 const moveFrame = (
   d: DraftState,
   index: number,
@@ -790,7 +862,7 @@ const insertAt = (layers: Layer[], parent: string, below?: string): number => {
 };
 
 const removeLayer = (d: DraftState, name: string, recursive: boolean): void => {
-  const l = layerOf(d, name);
+  const l = layerAt(d, name);
   const inside = d.structure.layers.filter(
     (x) => x !== l && within(x.path, l.path)
   ).length;
@@ -816,7 +888,7 @@ const targetParent = (
   o: LayerOptions,
   fallback: string
 ): { parent: string; below?: string } => {
-  const below = o.below === undefined ? undefined : layerOf(d, o.below).path;
+  const below = o.below === undefined ? undefined : layerAt(d, o.below).path;
   let parent = fallback;
   if (o.parent !== undefined) {
     parent = o.parent === null || o.parent === "" ? "" : groupOf(d, o.parent);
@@ -866,7 +938,22 @@ const addLayer = (d: DraftState, name: string, o: LayerOptions): Layer => {
   return l;
 };
 
-const moveLayer = (d: DraftState, l: Layer, o: LayerOptions): void => {
+interface LayerMove {
+  parent: string;
+  below?: string;
+  to: string;
+  layers: Layer[];
+}
+
+/**
+ * Where { parent, below } puts an existing layer, or null when it stays where it is: `below` that names the
+ * layer right above it, or `parent` alone for the group it is already in.
+ */
+const planMove = (
+  d: DraftState,
+  l: Layer,
+  o: LayerOptions
+): LayerMove | null => {
   const { parent, below } = targetParent(d, o, parentOf(l.path));
   if (within(parent, l.path)) {
     throw new Error(`Cannot move '${l.path}' into itself.`);
@@ -879,16 +966,28 @@ const moveLayer = (d: DraftState, l: Layer, o: LayerOptions): void => {
   if (to !== from && d.structure.layers.some((x) => x.path === to)) {
     throw new Error(`A layer named '${to}' already exists.`);
   }
-  const block = d.structure.layers.filter((x) => within(x.path, from));
-  const rest = d.structure.layers.filter((x) => !within(x.path, from));
+  if (to === from && below === undefined) {
+    return null;
+  }
+  const { layers } = d.structure;
+  const block = layers.filter((x) => within(x.path, from));
+  const rest = layers.filter((x) => !within(x.path, from));
   rest.splice(insertAt(rest, parent, below), 0, ...block);
-  d.structure.layers = rest;
-  repath(d, from, to);
+  if (to === from && rest.every((x, i) => x === layers[i])) {
+    return null;
+  }
+  return { layers: rest, parent, to, ...(below !== undefined && { below }) };
+};
+
+const moveLayer = (d: DraftState, l: Layer, m: LayerMove): void => {
+  const from = l.path;
+  d.structure.layers = m.layers;
+  repath(d, from, m.to);
   d.ops.push({
     op: "layer.move",
-    parent,
+    parent: m.parent,
     path: from,
-    ...(below !== undefined && { below }),
+    ...(m.below !== undefined && { below: m.below }),
   });
 };
 
@@ -907,7 +1006,30 @@ const renameLayer = (d: DraftState, l: Layer, rename: string): void => {
   d.ops.push({ op: "layer.set", path: from, rename });
 };
 
-/** Which options need extension 0.4.0 (group layers, moves) for this call. */
+const placed = (o: LayerOptions): boolean =>
+  o.parent !== undefined || o.below !== undefined;
+
+/**
+ * The existing layer s.layer(name, o) means. `name` is a path, so "arm" is a top-level layer even when
+ * "body/arm" exists. A bare name with parent or below also matches that layer inside the target group, so a
+ * program that runs again finds the layer it made the first time.
+ */
+const addressed = (
+  d: DraftState,
+  name: string,
+  o: LayerOptions
+): Layer | undefined => {
+  const at = (path: string): Layer | undefined =>
+    d.structure.layers.find((x) => x.path === path);
+  const l = at(name);
+  if (l || name.includes("/") || !placed(o)) {
+    return l;
+  }
+  const { parent } = targetParent(d, o, "");
+  return parent ? at(joinPath(parent, name)) : undefined;
+};
+
+/** Which options need extension 0.4.0 (group layers, real moves) for this call. */
 const structureFeature = (
   d: DraftState,
   name: string,
@@ -916,13 +1038,11 @@ const structureFeature = (
   if (o.remove) {
     return null;
   }
-  const l = findLayer(d, name);
+  const l = addressed(d, name, o);
   if (!l) {
     return o.group || o.parent !== undefined ? "group layers" : null;
   }
-  return o.parent !== undefined || o.below !== undefined
-    ? "moving layers"
-    : null;
+  return placed(o) && planMove(d, l, o) ? "moving layers" : null;
 };
 
 const setLayerProps = (d: DraftState, l: Layer, o: LayerOptions): void => {
@@ -956,7 +1076,7 @@ const applyStageLayer = (
     removeLayer(d, name, Boolean(o.recursive));
     return;
   }
-  const found = findLayer(d, name);
+  const found = addressed(d, name, o);
   if (found && o.group && !found.group) {
     throw new Error(
       `'${found.path}' already exists and is not a group; pick another name.`
@@ -968,8 +1088,9 @@ const applyStageLayer = (
     );
   }
   const l = found ?? addLayer(d, name, o);
-  if (found && (o.parent !== undefined || o.below !== undefined)) {
-    moveLayer(d, l, o);
+  const move = found && placed(o) ? planMove(d, found, o) : null;
+  if (move) {
+    moveLayer(d, l, move);
   }
   setLayerProps(d, l, o);
 };
@@ -1113,15 +1234,19 @@ const buildPlan = (d: DraftState): Plan => {
   return { ops, palette, pixels, staged: d.ops.length, writes };
 };
 
-const pendingOf = (d: DraftState): { cels: number; dirty: boolean } => {
+const pendingOf = (
+  d: DraftState
+): { cels: number; changes: number; dirty: boolean } => {
+  const changes = d.ops.length;
   try {
     const p = buildPlan(d);
     return {
       cels: p.writes.length,
+      changes,
       dirty: p.ops.length > 0 || p.writes.length > 0,
     };
   } catch {
-    return { cels: 0, dirty: true };
+    return { cels: 0, changes, dirty: true };
   }
 };
 
@@ -1174,22 +1299,33 @@ const rebaseDraft = (
   d.sprite.palette = [...applied.palette];
 };
 
-/** Aseprite's order: each group's children composite on their own, then the group blends in at its opacity. */
-const flattenDraft = (d: DraftState, frame: number): R.Canvas => {
-  const { width, height } = d.sprite;
-  const flatten = (parent: string): R.Canvas =>
-    composite(
-      d.structure.layers
-        .filter((l) => l.visible && parentOf(l.path) === parent)
-        .map((l) => ({
-          data: l.group ? flatten(l.path).data : readableOf(d, l.path, frame),
-          opacity: l.opacity,
-        })),
-      width,
-      height
-    );
-  return flatten("");
+/**
+ * The pixel layers that show, bottom to top. Aseprite blends each layer in a group straight onto everything
+ * below it, as if the group were not there: a group has no opacity or blend mode of its own. A hidden group
+ * hides every layer inside it.
+ */
+const visibleLayers = (d: DraftState): Layer[] => {
+  const byPath = new Map(d.structure.layers.map((l) => [l.path, l]));
+  const shown = (path: string): boolean => {
+    for (let p = path; p; p = parentOf(p)) {
+      if (!byPath.get(p)?.visible) {
+        return false;
+      }
+    }
+    return true;
+  };
+  return d.structure.layers.filter((l) => !l.group && shown(l.path));
 };
+
+const flattenDraft = (d: DraftState, frame: number): R.Canvas =>
+  composite(
+    visibleLayers(d).map((l) => ({
+      data: readableOf(d, l.path, frame),
+      opacity: l.opacity,
+    })),
+    d.sprite.width,
+    d.sprite.height
+  );
 
 export const createSpriteStore = ({
   link,
@@ -1299,16 +1435,28 @@ export const createSpriteStore = ({
           blobs.push(bytes);
           return blobs.length - 1;
         };
+        const encode = (rgba: Uint8Array): Uint8Array =>
+          fromRgba(rgba, mode, p.palette, ti).bytes;
+        const checks: DropCheck[] = [];
+        const ops = p.ops.map((op) => {
+          const drops = d.drops.get(op);
+          if (!drops) {
+            return op;
+          }
+          const wire = drops.map((c): WireCheck => ({
+            base: c.base ? add(c.raw ?? encode(c.base)) : null,
+            frame: c.frame,
+            id: checks.push(c) - 1,
+            layer: c.layer,
+          }));
+          return { ...op, checks: wire };
+        });
         const nextRaw: (Uint8Array | null)[] = [];
         const writes = p.writes.map((w) => {
-          const encodedNext = w.next
-            ? fromRgba(w.next, mode, p.palette, ti).bytes
-            : null;
+          const encodedNext = w.next ? encode(w.next) : null;
           nextRaw.push(encodedNext);
           return {
-            base: w.base
-              ? add(w.baseRaw ?? fromRgba(w.base, mode, p.palette, ti).bytes)
-              : null,
+            base: w.base ? add(w.baseRaw ?? encode(w.base)) : null,
             frame: w.frame,
             layer: w.layer,
             next: encodedNext ? add(encodedNext) : null,
@@ -1316,7 +1464,7 @@ export const createSpriteStore = ({
         });
         const { result, blobs: current } = await link.request(
           "commit",
-          { label, ops: p.ops, sprite: d.sprite.id, writes },
+          { label, ops, sprite: d.sprite.id, writes },
           blobs
         );
         if (!isCommitReply(result)) {
@@ -1348,10 +1496,21 @@ export const createSpriteStore = ({
           );
         }
         for (const c of result.conflicts ?? []) {
-          const w = p.writes[c.write];
           const raw =
             c.blob === undefined || c.blob === null ? null : current[c.blob];
           const theirs = raw ? toRgba(raw, mode, d.sprite.palette, ti) : null;
+          const drop = c.check === undefined ? undefined : checks[c.check];
+          if (drop) {
+            // The artist drew on a cel this commit deletes: their pixels go with it.
+            lost += diffCount(drop.base, theirs);
+            drop.base = theirs;
+            drop.raw = raw;
+            continue;
+          }
+          const w = c.write === undefined ? undefined : p.writes[c.write];
+          if (!w) {
+            throw new Error("Aseprite sent a malformed commit conflict.");
+          }
           const buf = d.cels.get(w.key);
           if (!buf) {
             throw new Error(`No cel ${w.key} in the draft.`);
@@ -1571,7 +1730,11 @@ export const createSpriteStore = ({
       [...states.values()]
         .map((st) => ({ sprite: st.d.sprite.id, ...pendingOf(st.d) }))
         .filter((x) => x.dirty)
-        .map(({ sprite, cels }) => ({ cels, sprite }));
+        .map(({ sprite, cels, changes }) => ({
+          cels,
+          sprite,
+          ...(changes > 0 && { changes }),
+        }));
 
     return {
       commitAll,

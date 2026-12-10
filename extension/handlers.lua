@@ -447,10 +447,36 @@ function handlers.commit(args, blobs)
   local sprite = resolve(args.sprite)
   local writes = args.writes or {}
   local conflict
+  local conflicts, current = {}, {}
+
+  -- A conflict entry for a cel that no longer holds `base`; it carries the cel's bytes as they are now.
+  local function compare(entry, now, base, blank)
+    if (now or blank) == (base or blank) then return end
+    if now then
+      current[#current + 1] = now
+      entry.blob = #current - 1
+    end
+    conflicts[#conflicts + 1] = entry
+  end
+
+  -- An op's checks name the cels it deletes; each must still hold the pixels the daemon saw.
+  local function checkDrops(op)
+    if op.checks == nil then return end
+    local blank = blankBytes(sprite)
+    for _, c in ipairs(op.checks) do
+      local layer = needLayer(sprite, c.layer)
+      if math.type(c.frame) ~= "integer" or c.frame < 0 or c.frame >= #sprite.frames then
+        structure("check frame " .. tostring(c.frame) .. " does not exist")
+      end
+      local now = layer.isImage and canvasBytes(sprite, layer:cel(c.frame + 1), blank) or nil
+      compare({ check = c.id }, now, blobAt(blobs, c.base, #blank), blank)
+    end
+  end
 
   local ok, err = pcall(app.transaction, "MCP: " .. tostring(args.label), function()
     for _, op in ipairs(args.ops or {}) do
       local apply = ops[op.op] or structure("unknown op '" .. tostring(op.op) .. "'")
+      checkDrops(op)
       apply(sprite, op)
     end
     -- After the ops, so a canvas.resize sets the size the blobs must have.
@@ -470,19 +496,9 @@ function handlers.commit(args, blobs)
       targets[i] = { layer = layer, frame = w.frame + 1 }
     end
 
-    local conflicts, current = {}, {}
     for i, w in ipairs(writes) do
       local t = targets[i]
-      local now = canvasBytes(sprite, t.layer:cel(t.frame), blank)
-      local base = blobAt(blobs, w.base, #blank)
-      if (now or blank) ~= (base or blank) then
-        local c = { write = i - 1 }
-        if now then
-          current[#current + 1] = now
-          c.blob = #current - 1
-        end
-        conflicts[#conflicts + 1] = c
-      end
+      compare({ write = i - 1 }, canvasBytes(sprite, t.layer:cel(t.frame), blank), blobAt(blobs, w.base, #blank), blank)
     end
     if #conflicts > 0 then
       conflict = { conflicts = conflicts, current = current }

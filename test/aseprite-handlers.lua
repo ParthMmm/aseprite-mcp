@@ -314,6 +314,39 @@ case("frames.insert and frames.remove shift cels and tags the way Aseprite does"
   check(r.reason == "structure", "insert past the end")
 end)
 
+case("an op's checks reject a removed frame the artist changed and pass one that matches", function()
+  local id = call("new_sprite", { width = 1, height = 1 }).spriteId
+  local px = function(c) return rgbaCanvas(1, 1, { { 0, 0, c } }) end
+  local r = call("commit", {
+    sprite = id, label = "seed",
+    ops = { { op = "frames.set", count = 3, durations = { 100, 100, 100 } } },
+    writes = { { layer = "Layer 1", frame = 1, next = 0 } },
+  }, { px(RED) })
+  check(r.applied, "seed: " .. tostring(r.message))
+  local before = snap(id)
+
+  local blobs
+  r, blobs = call("commit", {
+    sprite = id, label = "stale",
+    ops = { { op = "frames.remove", at = 1, count = 1, checks = {
+      { id = 0, layer = "Layer 1", frame = 1, base = 0 },
+      { id = 1, layer = "Layer 1", frame = 2 },
+    } } },
+    writes = {},
+  }, { px(BLUE) })
+  same(r, { applied = false, reason = "conflict", conflicts = { { check = 0, blob = 0 } } }, "reply")
+  check(blobs[1] == px(RED), "reply carries the cel as it is now")
+  same(snap(id), before, "sprite unchanged")
+
+  r = call("commit", {
+    sprite = id, label = "fresh",
+    ops = { { op = "frames.remove", at = 1, count = 1, checks = { { id = 0, layer = "Layer 1", frame = 1, base = 0 } } } },
+    writes = {},
+  }, { px(RED) })
+  check(r.applied, "matching check: " .. tostring(r.message))
+  check(#snap(id).result.frames == 2, "frame removed")
+end)
+
 case("indexed sprite round-trips index bytes", function()
   local id = call("new_sprite", { width = 3, height = 2, colorMode = "indexed" }).spriteId
   local s = snap(id)

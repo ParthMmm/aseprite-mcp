@@ -41,7 +41,7 @@ Rect = [x, y, w, h] | "selection". Colours are "#rgb", "#rrggbb" or "#rrggbbaa".
 
 Rules:
 - Edits go to a draft. When the program returns, each touched sprite commits as ONE undo step ("MCP: program").
-- A throw or timeout commits nothing; the result lists the discarded cels. await s.commit("label") is a checkpoint that survives a later throw.
+- A throw or timeout commits nothing; the result lists the discarded cels and layer/frame changes. await s.commit("label") is a checkpoint that survives a later throw.
 - Pixel loops belong in methods: map/rect/fill/shift run natively; a JS loop per pixel is slow.
 - Return only what you need (counts, a few rows), never whole sprites or handles.
 - view() writes a PNG and returns its path; open the file to look. Use critique: true to judge colour, values and silhouette in one image.
@@ -79,7 +79,8 @@ const TOPICS: Record<HelpTopic, string> = {
   s.frame(2, { remove: true }) deletes frame 2; s.frame(0, { moveTo: 3 }) moves frame 0 so it becomes frame 3;
   s.frame(1, { duration: 200 }) sets one frame's duration. With insert, duration applies to the new frames.
 - Tags follow Aseprite's rules: a frame inserted right after a tag's last frame joins that tag, and a tag whose
-  frames are all removed is deleted. moveTo is a remove then an insert. Check s.tags and fix with s.tag().
+  frames are all removed is deleted. moveTo is a remove then an insert, so a moved cel loses its links to other
+  frames. Check s.tags and fix with s.tag().
 - Check motion with s.view({ frame: "all" }): every frame side by side in one image.
 - The whole animation still commits as one undo step when the program returns.`,
 
@@ -88,6 +89,8 @@ const TOPICS: Record<HelpTopic, string> = {
 - If the artist changed a cel you also changed, the two edits are merged: your pixels where only you changed
   them, the artist's elsewhere; where both changed the same pixel, the artist wins. The commit entry reports
   merged (cels) and lost (your pixels the artist overrode). The merge retries at most 3 times.
+- If the artist drew on a frame your program removes (frame(i, { remove }), moveTo, or setFrames with fewer
+  frames), the commit still removes it and adds the artist's changed pixels there to lost.
 - If the artist removed or renamed a layer you write to, the commit fails with a message; call sprite() again.
 - s.changes() lists what the artist drew since you last looked (layer, frame, rect, palette, rows).
   The first call on a sprite compares against the state your first sprite() call saw.
@@ -140,14 +143,18 @@ const TOPICS: Record<HelpTopic, string> = {
 
   layers: `Layers and groups
 - s.layers() lists paths bottom to top; a group follows its children: ["body/leg", "body/arm", "body", "bg"].
-- s.layer("bg") makes a layer when the name is new. s.layer("body", { group: true }) makes a group;
-  s.layer("body/arm") or s.layer("arm", { parent: "body" }) makes a layer on top inside it.
-- A bare name finds a layer anywhere in the tree when exactly one layer has that name: s.cel("arm") is
-  "body/arm". When several match, the call fails and lists the paths; pass the full path.
+- s.layer(name) takes a path: "arm" is a top-level layer, "body/arm" is inside body. It makes the layer when
+  that path is new, even if "body/arm" exists. s.layer("body", { group: true }) makes a group;
+  s.layer("body/arm") or s.layer("arm", { parent: "body" }) makes a layer on top inside it, and running the
+  same call again finds that layer.
+- Reads and drawing (s.cel, s.cels) also take a bare name for a layer inside a group when no top-level layer has
+  it and exactly one layer does: s.cel("arm") is "body/arm". When several match, the call fails and lists the paths.
 - Move a layer (or a whole group) into a group with { parent: "body" }, to the top level with { parent: null }, and
   under another layer with { below: "body/leg" }, which also moves it into that layer's group. The cels move with it.
+  A layer already in that place stays put and nothing is staged.
 - Groups have no cels: draw on the layers inside them. visible and rename work on a group; opacity does not,
-  because Aseprite groups have none. A hidden group hides everything in it in view() and export().
+  because Aseprite groups have none. In view() and export() each layer inside a group blends straight onto the
+  layers below the group; a hidden group hides everything in it.
 - { remove: true } removes a layer or an empty group. A group with layers inside needs
   { remove: true, recursive: true }, which removes everything in it; or move the layers out first.
 - Groups, moves and frame(i, { insert, remove, moveTo }) need Aseprite extension 0.4.0.`,
