@@ -10,7 +10,7 @@ MCP server that lets an AI agent draw pixel art live in Aseprite. The agent send
 - `src/help.ts` - `execute` tool description and `help(topic)` texts
 - `src/session.ts` - Sprite Session: drafts, diffs, compare-and-swap commits, conflict merges
 - `src/link.ts`, `src/wire.ts` - WebSocket link to the extension and the binary frame protocol
-- `src/render.ts`, `src/codecs.ts` - views, critique sheets, sprite sheet and GIF export, PNG/GIF codecs
+- `src/render.ts`, `src/blend.ts`, `src/codecs.ts` - views, critique sheets, sprite sheet and GIF export, Aseprite blend modes, PNG/GIF codecs
 - `src/raster.ts`, `src/color.ts` - per-pixel ops and OKLCH/hex color math
 - `src/files.ts`, `src/library.ts` - Workspace storage (path sandboxing, tokens, views, backups, palettes) and saved libraries
 - `src/tailnet.ts` - Tailscale Serve and address discovery

@@ -1,5 +1,7 @@
 // Deep Sprite Rendering & Export module: layer compositing, upscaled views, critique sheets,
 // sprite-sheet layouts, and export artifact assembly. Binary PNG/GIF encoding lives in codecs.ts.
+import { blendInto } from "./blend.ts";
+import type { BlendMode } from "./blend.ts";
 import { wholeNumber } from "./check.ts";
 import { encodeGif, encodePng, guardImage } from "./codecs.ts";
 import { fromLinear, parseHex, toLinear } from "./color.ts";
@@ -15,6 +17,7 @@ export interface Layer {
   data: Uint8Array;
   visible?: boolean;
   opacity?: number;
+  blend?: BlendMode;
 }
 export type CritiquePanel = "color" | "gray" | "silhouette" | "deutan" | "1x";
 export interface ExportTag {
@@ -65,33 +68,21 @@ const DEUTAN: readonly Rgb[] = [
   [-0.01182, 0.04294, 0.968881],
 ];
 
-/**
- * Visible layers, bottom to top, source-over at their opacity (0-255).
- * Aseprite's other blend modes are drawn as normal on purpose: a view only has to be close.
- */
+/** Visible layers, bottom to top, in their blend mode at their opacity (0-255), as Aseprite renders them. */
 export const composite = (
   layers: Layer[],
   width: number,
   height: number
 ): Canvas => {
   const data = new Uint8Array(width * height * 4);
-  for (const { data: src, visible = true, opacity = 255 } of layers) {
-    if (!visible || opacity <= 0) {
-      continue;
-    }
-    for (let i = 0; i < data.length; i += 4) {
-      const sa = (src[i + 3] * opacity) / 65_025;
-      if (sa === 0) {
-        continue;
-      }
-      const da = data[i + 3] / 255;
-      const outA = sa + da * (1 - sa);
-      for (let c = 0; c < 3; c += 1) {
-        data[i + c] = Math.round(
-          (src[i + c] * sa + data[i + c] * da * (1 - sa)) / outA
-        );
-      }
-      data[i + 3] = Math.round(outA * 255);
+  for (const {
+    data: src,
+    visible = true,
+    opacity = 255,
+    blend = "normal",
+  } of layers) {
+    if (visible && opacity > 0) {
+      blendInto(data, src, blend, opacity);
     }
   }
   return { data, height, width };

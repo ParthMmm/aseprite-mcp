@@ -213,6 +213,9 @@ const applyOp = (s: State, op: Op) => {
       if (op.opacity !== undefined) {
         l.opacity = op.opacity;
       }
+      if (op.blend !== undefined) {
+        l.blend = op.blend;
+      }
       if (op.rename !== undefined) {
         renameLayer(s, l, op.rename);
       }
@@ -267,7 +270,7 @@ const applyOp = (s: State, op: Op) => {
 };
 
 export const createFakeLink = ({
-  extension: initialExtension = "0.3.0",
+  extension: initialExtension = "0.4.0",
 }: FakeLinkOptions = {}): FakeLink => {
   let extension = initialExtension;
   const sprites = new Map<number, Entry>();
@@ -361,11 +364,24 @@ export const createFakeLink = ({
         };
       }
       for (const w of writes) {
+        // Like Aseprite's pencil and eraser, a write to a linked cel writes every frame linked to it.
         const k = key(w.layer, w.frame);
-        if (w.next === null) {
-          next.cels.delete(k);
-        } else {
-          next.cels.set(k, Uint8Array.from(blobs[w.next]));
+        const group = next.links.get(k);
+        const targets =
+          group === undefined
+            ? [k]
+            : [...next.links.keys()].filter(
+                (x) =>
+                  x.slice(0, x.lastIndexOf("@")) === w.layer &&
+                  next.links.get(x) === group
+              );
+        for (const t of targets) {
+          if (w.next === null) {
+            next.cels.delete(t);
+            next.links.delete(t);
+          } else {
+            next.cels.set(t, Uint8Array.from(blobs[w.next]));
+          }
         }
       }
       entry.undo.push({ label: `MCP: ${label}`, state: entry.state });

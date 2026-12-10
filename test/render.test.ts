@@ -38,6 +38,28 @@ test("composite blends visible layers bottom to top at their opacity", () => {
   assert.deepEqual([...out.data.subarray(8, 12)], [10, 20, 30, 255]);
 });
 
+const over = (blend: "multiply" | "screen" | "difference", back: number[]) => [
+  ...composite(
+    [
+      { data: Uint8Array.from(back) },
+      { blend, data: Uint8Array.of(128, 128, 255, 255) },
+    ],
+    1,
+    1
+  ).data,
+];
+
+test("composite applies Aseprite's blend modes, alpha handling included", () => {
+  const solid = [200, 100, 50, 255];
+  assert.deepEqual(over("multiply", solid), [100, 50, 50, 255]);
+  assert.deepEqual(over("screen", solid), [228, 178, 255, 255]);
+  assert.deepEqual(over("difference", solid), [72, 28, 205, 255]);
+  // Half-transparent backdrop: the blend mixes with the normal result by backdrop alpha.
+  assert.deepEqual(over("multiply", [200, 100, 50, 128]), [107, 69, 101, 255]);
+  // Over nothing, every mode draws the source as normal.
+  assert.deepEqual(over("difference", [0, 0, 0, 0]), [128, 128, 255, 255]);
+});
+
 test("renderView scales each pixel and shows a checkerboard or solid background", () => {
   const cv = {
     data: new Uint8Array([255, 0, 0, 255, 0, 0, 0, 0]),

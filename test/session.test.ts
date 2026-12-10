@@ -105,6 +105,61 @@ test("linked cels share one buffer and commit once per linked group", async () =
   assert.equal(info.pixels, 1);
 });
 
+const linkedSprite = async (
+  link: FakeLink,
+  store: ReturnType<typeof setup>["store"]
+) => {
+  const s0 = store.openSession();
+  const d0 = await s0.open({ new: [2, 1] });
+  d0.setFrames(2);
+  d0.writable("Layer 1", 0).set(R, 0);
+  await s0.commitAll();
+  const st = link.sprite(d0.id).state;
+  st.cels.set("Layer 1@1", Uint8Array.from(st.cels.get("Layer 1@0") ?? []));
+  st.links.set("Layer 1@0", 0);
+  st.links.set("Layer 1@1", 0);
+  return d0.id;
+};
+
+test("a write to a linked cel shows in every linked frame and later commits do not conflict", async () => {
+  const { link, store } = setup();
+  const id = await linkedSprite(link, store);
+  const s = store.openSession();
+  const d = await s.open({ id });
+  // The setup linked frame 1 behind the daemon's back; take that as seen.
+  await d.changes();
+
+  d.writable("Layer 1", 0).set(G, 0);
+  assert.deepEqual([...d.readable("Layer 1", 1).subarray(0, 4)], G);
+  const first = await d.commit("paint 0");
+  assert.equal(first.cels, 1);
+  assert.deepEqual(pixel(celRgba(link, id, "Layer 1", 1), 2, 0, 0), G);
+  assert.deepEqual([...d.readable("Layer 1", 1).subarray(0, 4)], G);
+
+  d.writable("Layer 1", 1).set(B, 4);
+  const second = await d.commit("paint 1");
+  assert.equal(second.merged, 0);
+  assert.equal(second.lost, 0);
+  assert.deepEqual(pixel(celRgba(link, id, "Layer 1", 0), 2, 0, 0), G);
+  assert.deepEqual(pixel(celRgba(link, id, "Layer 1", 0), 2, 1, 0), B);
+  assert.deepEqual(pixel(celRgba(link, id, "Layer 1", 1), 2, 1, 0), B);
+  assert.deepEqual(await d.changes(), []);
+});
+
+test("clearing a linked cel clears every linked frame", async () => {
+  const { link, store } = setup();
+  const id = await linkedSprite(link, store);
+  const s = store.openSession();
+  const d = await s.open({ id });
+  d.writable("Layer 1", 1).fill(0);
+  assert.deepEqual([...d.readable("Layer 1", 0).subarray(0, 4)], T);
+  const info = await d.commit("erase");
+  assert.equal(info.cels, 1);
+  const { cels } = link.sprite(id).state;
+  assert.equal(cels.has("Layer 1@0"), false);
+  assert.equal(cels.has("Layer 1@1"), false);
+});
+
 test("clearing all pixels deletes the cel on commit; touching an empty cel writes nothing", async () => {
   const { link, store } = setup();
   const s = store.openSession();
@@ -230,6 +285,40 @@ test("layers, groups, renames, removals, frames and tags stage and commit cleanl
     link.sprite(d.id).state.layers.map((l) => l.path),
     ["body"]
   );
+});
+
+test("layer blend modes stage, commit, flatten and reject unknown names", async () => {
+  const { link, store } = setup();
+  const s = store.openSession();
+  const d = await s.open({ new: [1, 1] });
+  d.writable("Layer 1", 0).set([200, 100, 50, 255], 0);
+  d.layer("top");
+  d.writable("top", 0).set([128, 128, 255, 255], 0);
+  d.layer("top", { blend: "multiply" });
+  assert.deepEqual([...d.flatten(0).data], [100, 50, 50, 255]);
+  assert.throws(
+    () => d.layer("top", { blend: "Multiply" as never }),
+    /Unknown blend mode "Multiply"; use one of normal, multiply, .*divide\./u
+  );
+  await d.commit("blend");
+  assert.deepEqual(
+    link.sprite(d.id).state.layers.map((l) => [l.path, l.blend]),
+    [
+      ["Layer 1", "normal"],
+      ["top", "multiply"],
+    ]
+  );
+  d.layer("top", { blend: "normal" });
+  await d.commit("back to normal");
+  assert.equal(link.sprite(d.id).state.layers[1].blend, "normal");
+
+  const old = setup({ extension: "0.3.0" });
+  const od = await old.store.openSession().open({ new: [1, 1] });
+  assert.throws(
+    () => od.layer("Layer 1", { blend: "screen" }),
+    /blend needs the Aseprite extension 0\.4\.0; the connected one is 0\.3\.0/u
+  );
+  od.layer("Layer 1", { opacity: 10 });
 });
 
 test("CAS conflicts merge up to 3 retries and fail cleanly on the 4th conflict", async () => {
