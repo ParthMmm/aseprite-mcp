@@ -164,7 +164,8 @@ export const stageSlice = (
     next.name = renameArg(slices, name, o.rename);
   }
   if (i === -1) {
-    slices.push(next);
+    // Aseprite lists a new slice first until the file is saved and reopened.
+    slices.unshift(next);
   } else {
     slices[i] = next;
   }
@@ -194,7 +195,8 @@ export const slicesOp = (
   const kept = new Set(now.map((s) => s.from));
   const remove = was.map((s) => s.name).filter((n) => !kept.has(n));
   const set: SlicesOp["set"] = [];
-  for (const s of now) {
+  // Aseprite puts each new slice first, so create the draft's last one first to end in the draft's order.
+  for (const s of now.toReversed()) {
     const base = was.find((b) => b.name === s.from);
     if (base && same(base, s)) {
       continue;

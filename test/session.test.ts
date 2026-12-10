@@ -330,7 +330,10 @@ test("slices stage, commit, rename and remove by name; odd names survive", async
   });
   d.slice("plain", { bounds: [0, 0, 4, 4] });
   await d.commit("slices");
+  // Newest first, as Aseprite lists slices it made in memory.
+  assert.deepEqual(d.slices(), link.sprite(d.id).state.slices);
   assert.deepEqual(link.sprite(d.id).state.slices, [
+    { bounds: [0, 0, 4, 4], name: "plain" },
     {
       bounds: [1, 2, 10, 8],
       center: [2, 2, 6, 4],
@@ -339,7 +342,6 @@ test("slices stage, commit, rename and remove by name; odd names survive", async
       name: "btn|a, b",
       pivot: [5, 7],
     },
-    { bounds: [0, 0, 4, 4], name: "plain" },
   ]);
 
   const fresh = await store.openSession().open({ id: d.id });
@@ -368,8 +370,8 @@ test("slice renames that swap names apply to the right slices", async () => {
   assert.deepEqual(
     link.sprite(d.id).state.slices.map((s) => [s.name, s.bounds[2]]),
     [
-      ["b", 1],
       ["a", 2],
+      ["b", 1],
     ]
   );
 });
@@ -390,8 +392,8 @@ test("slice validates bounds, center, names and the extension version", async ()
   d.slice("y", { bounds: [0, 0, 1, 1] });
   assert.throws(() => d.slice("y", { rename: "x" }), /already exists/u);
   assert.deepEqual(d.slices(), [
-    { bounds: [0, 0, 4, 4], center: [1, 1, 2, 2], name: "x" },
     { bounds: [0, 0, 1, 1], name: "y" },
+    { bounds: [0, 0, 4, 4], center: [1, 1, 2, 2], name: "x" },
   ]);
 
   const old = setup({ extension: "0.3.0" });
@@ -408,4 +410,60 @@ test("resize moves slices with the art, as Aseprite's crop does", async () => {
   assert.deepEqual(d.slices()[0].bounds, [3, 4, 2, 2]);
   await d.commit("resize");
   assert.deepEqual(link.sprite(d.id).state.slices[0].bounds, [3, 4, 2, 2]);
+});
+
+test("resize sends only the slices the program changed, so artist edits survive", async () => {
+  const { link, store } = setup();
+  const d = await store.openSession().open({ new: [8, 8] });
+  d.slice("mine", { bounds: [0, 0, 1, 1] });
+  d.slice("theirs", { bounds: [1, 1, 2, 2] });
+  await d.commit("slices");
+  // The artist moves "theirs" in Aseprite while the program runs.
+  link.sprite(d.id).state.slices[0].bounds = [5, 5, 2, 2];
+  d.resize(10, 10, { x: 1, y: 1 });
+  d.slice("mine", { data: "x" });
+  const ops: unknown[] = [];
+  link.beforeRequest = (cmd, args) => {
+    if (cmd === "commit") {
+      ops.push(...(args as { ops: unknown[] }).ops);
+    }
+  };
+  await d.commit("resize");
+  assert.deepEqual(
+    ops.find((o) => (o as { op: string }).op === "slices.set"),
+    {
+      op: "slices.set",
+      remove: [],
+      set: [{ bounds: [1, 1, 1, 1], data: "x", from: "mine", name: "mine" }],
+    }
+  );
+  assert.deepEqual(
+    link.sprite(d.id).state.slices.map((s) => s.bounds),
+    [
+      [6, 6, 2, 2],
+      [1, 1, 1, 1],
+    ]
+  );
+});
+
+test("tags accept pingpong_reverse from extension 0.4.0", async () => {
+  const { link, store } = setup();
+  const d = await store.openSession().open({ new: [4, 4] });
+  d.setFrames(2);
+  d.tag("back", 0, 1, { direction: "pingpong_reverse" });
+  await d.commit("tag");
+  assert.equal(link.sprite(d.id).state.tags[0].direction, "pingpong_reverse");
+  const fresh = await store.openSession().open({ id: d.id });
+  assert.equal(fresh.tags[0].direction, "pingpong_reverse");
+  assert.throws(
+    () => d.tag("x", 0, 1, { direction: "pingpong reverse" as never }),
+    /pingpong or pingpong_reverse/u
+  );
+
+  const old = setup({ extension: "0.3.0" });
+  const o = await old.store.openSession().open({ new: [4, 4] });
+  assert.throws(
+    () => o.tag("back", 0, 0, { direction: "pingpong_reverse" }),
+    /tag direction "pingpong_reverse": .*update the Aseprite extension to 0\.4\.0/u
+  );
 });

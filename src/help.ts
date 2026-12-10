@@ -18,7 +18,7 @@ Sprite { id, name, width, height, colorMode
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
   layer(name, o?: { below?, visible?, opacity? (0-255), rename?, remove? }): void  // unknown name = new layer
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
-  tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong" }): void
+  tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
   slice(name, o?: { bounds?: Rect, center?: Rect, pivot?: [x, y], color?, data?, rename?, remove? }): void  // unknown name = new slice; see help("export")
   slices(): { name, bounds, center?, pivot?, color?, data? }[]
   view(o?: { frame?: number | "all"; rect?: Rect; scale?: number; critique?: boolean; background?: "#080707" }): Promise<{ path, width, height }>  // background replaces the checkerboard
@@ -74,7 +74,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - for (const c of s.cels("body")) c.shift(0, c.frame % 2) moves one layer per frame; copy(), map() with x/y,
   and recolor() work the same way per cel.
 - Put parts that move independently (head, arm, effect) on their own layer: s.layer("arm") creates it.
-- s.tag("run", 0, 7, { direction: "pingpong" }) names a frame range.
+- s.tag("run", 0, 7, { direction: "pingpong" }) names a frame range. "pingpong_reverse" needs extension 0.4.0.
 - Check motion with s.view({ frame: "all" }): every frame side by side in one image.
 - The whole animation still commits as one undo step when the program returns.`,
 
@@ -120,6 +120,7 @@ const TOPICS: Record<HelpTopic, string> = {
   must fit inside bounds. null clears center, pivot, color or data. rename: "new name"; remove: true deletes it.
   s.slices() lists them; center, pivot, color and data appear only when set. A slice has one key (frame 0):
   per-frame slice keys are not supported. Names are free text ("a|b, c" works); with duplicate names the first wins.
+  Order is Aseprite's: a new slice comes first until the file is saved and reopened.
   resize() moves slices with the art. Needs extension 0.4.0.
 - The GIF loops, keeps each frame's duration (rounded to 10 ms, at least 20 ms) and has one transparent colour:
   alpha below 128 becomes transparent. More than 255 colours is an error; use fewer colours or the sheet only.

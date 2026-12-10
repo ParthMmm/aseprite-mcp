@@ -208,7 +208,8 @@ const setSlices = (s: State, op: Extract<Op, { op: "slices.set" }>): void => {
     if (target) {
       s.slices[s.slices.indexOf(target)] = next;
     } else {
-      s.slices.push(next);
+      // Like Aseprite in memory: the newest slice comes first.
+      s.slices.unshift(next);
     }
   }
 };

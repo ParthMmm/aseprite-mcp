@@ -411,7 +411,7 @@ test("aborting a program stops execution and discards uncommitted edits", async 
 });
 
 test("export json: aseprite writes Aseprite's sheet data with scaled slices", async () => {
-  const { dir, run } = await setup();
+  const { dir, link, run } = await setup();
   const out = nodePath.join(dir, "hero");
   const r = pass(
     await run(`
@@ -455,4 +455,14 @@ return { list, json: e.json }`)
     await run(`const s = await sprite(); await s.export("x", { json: "xml" })`)
   );
   assert.match(bad.error.message, /json must be "default" or "aseprite"/u);
+  link.setExtension("0.3.0");
+  const old = fail(
+    await run(
+      `const s = await sprite({ new: [4, 4] }); await s.export(${JSON.stringify(out)}, { json: "aseprite" })`
+    )
+  );
+  assert.match(
+    old.error.message,
+    /^Error: export\(\{ json: "aseprite" \}\): the connected Aseprite extension is 0\.3\.0/u
+  );
 });

@@ -72,13 +72,12 @@ for _, k in ipairs({
   BLEND_NAMES[BlendMode[k]] = k:lower()
 end
 
-local DIRECTIONS = { forward = AniDir.FORWARD, reverse = AniDir.REVERSE, pingpong = AniDir.PING_PONG }
-local DIRECTION_NAMES = {
-  [AniDir.FORWARD] = "forward",
-  [AniDir.REVERSE] = "reverse",
-  [AniDir.PING_PONG] = "pingpong",
-  [AniDir.PING_PONG_REVERSE] = "pingpong",
+local DIRECTIONS = {
+  forward = AniDir.FORWARD, reverse = AniDir.REVERSE, pingpong = AniDir.PING_PONG,
+  pingpong_reverse = AniDir.PING_PONG_REVERSE,
 }
+local DIRECTION_NAMES = {}
+for name, dir in pairs(DIRECTIONS) do DIRECTION_NAMES[dir] = name end
 
 local function modeOf(sprite)
   return MODE_NAMES[sprite.colorMode] or fail("Unsupported colour mode in '" .. nameOf(sprite) .. "'.")
@@ -253,10 +252,9 @@ function handlers.snapshot(args)
     }
   end
 
-  -- Lua lists slices newest first; Aseprite's own sheet JSON lists them oldest first.
+  -- Lua order is Aseprite's order: its sheet JSON lists slices the same way (newest first in memory, file order once reopened).
   local slices = {}
-  for i = #sprite.slices, 1, -1 do
-    local slice = sprite.slices[i]
+  for _, slice in ipairs(sprite.slices) do
     local b = slice.bounds
     local s = { name = slice.name, bounds = { b.x, b.y, b.width, b.height } }
     local c = slice.center
@@ -346,17 +344,15 @@ local function rect(r)
   return Rectangle(r[1], r[2], r[3], r[4])
 end
 
--- Aseprite cannot unset a pivot (pivot = nil stores 0,0), so clearing one rebuilds the slice.
+-- pivot = nil stores 0,0; Aseprite's own "no pivot" value is INT_MIN, INT_MIN (SliceKey::NoPivot).
+local NO_PIVOT = Point(-2147483648, -2147483648)
+
 local function writeSlice(sprite, slice, s)
-  if slice and slice.pivot and not s.pivot then
-    sprite:deleteSlice(slice)
-    slice = nil
-  end
   slice = slice or sprite:newSlice(rect(s.bounds))
   slice.name = s.name
   slice.bounds = rect(s.bounds)
   slice.center = s.center and rect(s.center) or nil
-  if s.pivot then slice.pivot = Point(s.pivot[1], s.pivot[2]) end
+  slice.pivot = s.pivot and Point(s.pivot[1], s.pivot[2]) or NO_PIVOT
   slice.color = s.color and parseColor(s.color) or Color { r = 0, g = 0, b = 0, a = 0 }
   slice.data = s.data or ""
 end

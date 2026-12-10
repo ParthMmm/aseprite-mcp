@@ -21,7 +21,11 @@ import type { ColorMode } from "./wire.ts";
 /** `${layerPath}@${frame}`, frame 0-based. */
 export type CelKey = `${string}@${number}`;
 
-export type TagDirection = "forward" | "reverse" | "pingpong";
+export type TagDirection =
+  | "forward"
+  | "reverse"
+  | "pingpong"
+  | "pingpong_reverse";
 
 /** Snapshot tags may carry any direction Aseprite knows; staged tags use TagDirection. */
 export interface Tag {
@@ -129,7 +133,8 @@ export interface SpriteDraft {
     o?: { direction?: TagDirection }
   ) => void;
   slice: (name: unknown, o?: SliceOptions) => void;
-  slices: () => Slice[];
+  /** `caller` names the API in the extension-version error. */
+  slices: (caller?: string) => Slice[];
   resize: (
     width: number,
     height: number,
@@ -245,8 +250,14 @@ const MAX_RETRIES = 3;
 const RESIZE_EXTENSION = "0.2.0";
 const DIRECT_TARGET_EXTENSION = "0.3.0";
 const SLICES_EXTENSION = "0.4.0";
+const PINGPONG_REVERSE_EXTENSION = "0.4.0";
 const AUTO_LABEL = "program";
-const TAG_DIRECTIONS = new Set<string>(["forward", "reverse", "pingpong"]);
+const TAG_DIRECTIONS = new Set<string>([
+  "forward",
+  "reverse",
+  "pingpong",
+  "pingpong_reverse",
+]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -660,7 +671,9 @@ const applyStageTag = (
     throw new Error(`Tag '${name}': from (${from}) is after to (${to}).`);
   }
   if (!TAG_DIRECTIONS.has(direction)) {
-    throw new Error("Tag direction must be forward, reverse or pingpong.");
+    throw new Error(
+      "Tag direction must be forward, reverse, pingpong or pingpong_reverse."
+    );
   }
   const i = d.structure.tags.findIndex((t) => t.name === name);
   const color = d.structure.tags[i]?.color;
@@ -706,6 +719,8 @@ const applyResize = (
   }
   const sel = d.sprite.selection;
   d.sprite.selection = sel && [sel[0] + r.x, sel[1] + r.y, sel[2], sel[3]];
+  // The commit's canvas.resize moves Aseprite's slices too, so the base moves with them.
+  moveSlices(d.baseStructure.slices, r.x, r.y);
   moveSlices(d.structure.slices, r.x, r.y);
   d.sprite.width = r.width;
   d.sprite.height = r.height;
@@ -1291,11 +1306,17 @@ export const createSpriteStore = ({
         needExtension("slice", SLICES_EXTENSION);
         stageSlice(st.d.structure.slices, name, o);
       },
-      slices: () => {
-        needExtension("slices", SLICES_EXTENSION);
+      slices: (caller = "slices") => {
+        needExtension(caller, SLICES_EXTENSION);
         return listSlices(st.d.structure.slices);
       },
       tag: (name, from, to, o) => {
+        if (o?.direction === "pingpong_reverse") {
+          needExtension(
+            'tag direction "pingpong_reverse"',
+            PINGPONG_REVERSE_EXTENSION
+          );
+        }
         applyStageTag(st.d, name, from, to, o);
       },
       get tags() {

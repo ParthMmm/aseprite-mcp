@@ -345,9 +345,9 @@ case("slices.set creates, snapshots, renames, clears and removes slices in one u
   check(r.applied, "applied")
   local slices = snap(id).result.slices
   same(slices, {
-    { name = "btn|a, b", bounds = { 1, 2, 10, 8 }, center = { 2, 2, 6, 4 }, pivot = { 5, 7 }, color = "#0080ffff", data = "hi" },
     { name = "plain", bounds = { 0, 0, 4, 4 } },
-  }, "snapshot slices")
+    { name = "btn|a, b", bounds = { 1, 2, 10, 8 }, center = { 2, 2, 6, 4 }, pivot = { 5, 7 }, color = "#0080ffff", data = "hi" },
+  }, "snapshot slices, newest first as Aseprite lists them in memory")
   r = call("commit", { sprite = id, label = "edit", ops = { slicesOp({ "plain" }, {
     { from = "btn|a, b", name = "b", bounds = { 1, 2, 10, 8 } },
   }) } })
@@ -366,7 +366,7 @@ case("slices.set resolves every target first, so swapped names land on the right
     { from = "a", name = "b", bounds = { 0, 0, 1, 1 } }, { from = "b", name = "a", bounds = { 0, 0, 2, 2 } },
   }) } })
   same(snap(id).result.slices, {
-    { name = "b", bounds = { 0, 0, 1, 1 } }, { name = "a", bounds = { 0, 0, 2, 2 } },
+    { name = "a", bounds = { 0, 0, 2, 2 } }, { name = "b", bounds = { 0, 0, 1, 1 } },
   }, "swapped")
 end)
 
@@ -377,6 +377,72 @@ case("slices.set on a missing slice is a structure failure and changes nothing",
   }) } })
   same(r, { applied = false, reason = "structure", message = "slice 'gone' does not exist" }, "reply")
   same(snap(id).result.slices, {}, "no slices")
+end)
+
+-- Slice names in the order Aseprite's own sheet export lists them.
+local function exportedSliceNames(sprite, name)
+  app.activeSprite = sprite
+  local data = app.fs.joinPath(dir, name .. ".json")
+  app.command.ExportSpriteSheet {
+    ui = false, type = SpriteSheetType.HORIZONTAL, textureFilename = app.fs.joinPath(dir, name .. ".png"),
+    dataFilename = data, dataFormat = SpriteSheetDataFormat.JSON_ARRAY, listSlices = true,
+  }
+  local f = io.open(data, "r")
+  local meta = json.decode(f:read("a")).meta
+  f:close()
+  local names = {}
+  for i, slice in ipairs(meta.slices) do names[i] = slice.name end
+  return names
+end
+
+local function snapSliceNames(ref)
+  local names = {}
+  for i, slice in ipairs(snap(ref).result.slices) do names[i] = slice.name end
+  return names
+end
+
+case("snapshot lists slices in Aseprite's export order, in memory and reopened from disk", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  call("commit", { sprite = id, label = "one", ops = { slicesOp({}, { { name = "first", bounds = { 0, 0, 1, 1 } } }) } })
+  call("commit", { sprite = id, label = "two", ops = { slicesOp({}, { { name = "second", bounds = { 0, 0, 2, 2 } } }) } })
+  local memory = snapSliceNames(id)
+  same(memory, { "second", "first" }, "in memory")
+  same(memory, exportedSliceNames(app.activeSprite, "order-memory"), "in memory matches Aseprite's export")
+  local path = app.fs.joinPath(dir, "order.aseprite")
+  call("backup", { sprite = id, path = path })
+  local reopened = call("open", { path = path }).id
+  local disk = snapSliceNames(reopened)
+  same(disk, { "first", "second" }, "reopened")
+  same(disk, exportedSliceNames(app.activeSprite, "order-disk"), "reopened matches Aseprite's export")
+end)
+
+case("clearing a pivot keeps the slice and its user properties", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  call("commit", { sprite = id, label = "s", ops = { slicesOp({}, { { name = "s", bounds = { 0, 0, 4, 4 }, pivot = { 1, 2 } } }) } })
+  local sprite = app.activeSprite
+  local slice = sprite.slices[1]
+  slice.properties.hp = 3
+  slice.properties("game").team = "red"
+  local r = call("commit", { sprite = id, label = "clear", ops = { slicesOp({}, { { from = "s", name = "s", bounds = { 0, 0, 4, 4 } } }) } })
+  check(r.applied, "applied")
+  same(snap(id).result.slices, { { name = "s", bounds = { 0, 0, 4, 4 } } }, "pivot cleared")
+  check(sprite.slices[1] == slice, "same slice")
+  check(slice.properties.hp == 3 and slice.properties("game").team == "red", "properties kept")
+  local path = app.fs.joinPath(dir, "pivot.aseprite")
+  call("backup", { sprite = id, path = path })
+  local reopened = app.open(path)
+  check(reopened.slices[1].pivot == nil, "no pivot on disk")
+end)
+
+case("tags keep pingpong_reverse", function()
+  local id = call("new_sprite", { width = 4, height = 4 }).spriteId
+  local r = call("commit", { sprite = id, label = "t", ops = {
+    { op = "frames.set", count = 2, durations = { 100, 100 } },
+    { op = "tag.set", name = "back", from = 0, to = 1, direction = "pingpong_reverse" },
+  } })
+  check(r.applied, "applied")
+  check(app.activeSprite.tags[1].aniDir == AniDir.PING_PONG_REVERSE, "aniDir")
+  same(snap(id).result.tags, { { name = "back", from = 0, to = 1, direction = "pingpong_reverse", color = "#000000ff" } }, "snapshot")
 end)
 
 case("canvas.resize moves slices with the art", function()

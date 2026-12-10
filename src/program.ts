@@ -437,7 +437,7 @@ export const createRuntime = ({
       json === "aseprite"
         ? {
             layers: draft.layerInfo(),
-            slices: draft.slices(),
+            slices: draft.slices('export({ json: "aseprite" })'),
             title: draft.name,
             version: draft.asepriteVersion,
           }
