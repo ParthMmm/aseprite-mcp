@@ -1,6 +1,8 @@
 // The deep Sprite Session module: owns the host-side mirror of open sprites, compare-and-swap commits,
 // 3-way conflict merging, raw sprite-mode base bytes, extension version gating, and artist-change tracking
 // directly over the Link seam.
+import { BLEND_MODES, isBlendMode } from "./blend.ts";
+import type { BlendMode } from "./blend.ts";
 import { checkCanvasSize, wholeNumber } from "./check.ts";
 import { compareVersions } from "./link.ts";
 import type { Link } from "./link.ts";
@@ -26,6 +28,7 @@ export interface LayerOptions {
   below?: string;
   visible?: boolean;
   opacity?: number;
+  blend?: BlendMode;
   rename?: string;
   remove?: boolean;
 }
@@ -38,7 +41,11 @@ export interface Resize {
   y: number;
 }
 
-type LayerProps = Partial<{ visible: boolean; opacity: number }>;
+type LayerProps = Partial<{
+  visible: boolean;
+  opacity: number;
+  blend: BlendMode;
+}>;
 
 /** One structural change for extension/handlers.lua, applied in list order. */
 export type Op =
@@ -153,7 +160,7 @@ interface Layer {
   from: string | null;
   visible: boolean;
   opacity: number;
-  blend: string;
+  blend: BlendMode;
   group: boolean;
   below?: string;
   seq?: number;
@@ -191,7 +198,9 @@ interface SnapshotReply {
   palette: string[];
   selection?: R.Rect | null;
   frames: { duration: number }[];
-  layers: Pick<Layer, "path" | "visible" | "opacity" | "blend" | "group">[];
+  layers: (Pick<Layer, "path" | "visible" | "opacity" | "group"> & {
+    blend: string;
+  })[];
   tags: Tag[];
   cels: { layer: string; frame: number; blob: number; link?: number | null }[];
 }
@@ -222,6 +231,7 @@ interface Plan {
 
 const MAX_RETRIES = 3;
 const RESIZE_EXTENSION = "0.2.0";
+const BLEND_EXTENSION = "0.4.0";
 const DIRECT_TARGET_EXTENSION = "0.3.0";
 const AUTO_LABEL = "program";
 const TAG_DIRECTIONS = new Set<string>(["forward", "reverse", "pingpong"]);
@@ -363,7 +373,7 @@ const buildDraft = (
   const structure: Structure = {
     durations: reply.frames.map((f) => f.duration),
     layers: reply.layers.map((l) => ({
-      blend: l.blend,
+      blend: isBlendMode(l.blend) ? l.blend : "normal",
       from: l.path,
       group: l.group,
       opacity: l.opacity,
@@ -603,6 +613,11 @@ const applyStageLayer = (
   ) {
     throw new Error(`opacity must be a whole number 0-255, got ${o.opacity}.`);
   }
+  if (o.blend !== undefined && !isBlendMode(o.blend)) {
+    throw new Error(
+      `Unknown blend mode ${JSON.stringify(o.blend)}; use one of ${BLEND_MODES.join(", ")}.`
+    );
+  }
   if (o.remove) {
     removeLayer(d, name);
     return;
@@ -615,6 +630,9 @@ const applyStageLayer = (
   }
   if (o.opacity !== undefined) {
     l.opacity = o.opacity;
+  }
+  if (o.blend !== undefined) {
+    l.blend = o.blend;
   }
   if (o.rename !== undefined && o.rename !== nameOf(l.path)) {
     renameLayer(d, l, o.rename);
@@ -688,6 +706,7 @@ const applyResize = (
 const changedProps = (l: Layer, b: Layer | null | undefined): LayerProps => ({
   ...(l.visible !== (b?.visible ?? true) && { visible: l.visible }),
   ...(l.opacity !== (b?.opacity ?? 255) && { opacity: l.opacity }),
+  ...(l.blend !== (b?.blend ?? "normal") && { blend: l.blend }),
 });
 
 const layerOps = (was: Structure, now: Structure): Op[] => {
@@ -924,6 +943,7 @@ const flattenDraft = (d: DraftState, frame: number): R.Canvas => {
   const layers = d.structure.layers
     .filter((l) => !l.group && shown(l.path))
     .map((l) => ({
+      blend: l.blend,
       data: readableOf(d, l.path, frame),
       opacity: l.opacity,
     }));
@@ -1187,6 +1207,15 @@ export const createSpriteStore = ({
         return st.d.sprite.id;
       },
       layer: (name, o) => {
+        const { extension } = link.status();
+        if (
+          o?.blend !== undefined &&
+          compareVersions(extension, BLEND_EXTENSION) < 0
+        ) {
+          throw new Error(
+            `layer: blend needs the Aseprite extension ${BLEND_EXTENSION}; the connected one is ${extension ?? "unknown"}.`
+          );
+        }
         applyStageLayer(st.d, name, o);
       },
       layers: () => st.d.structure.layers.map((l) => l.path),

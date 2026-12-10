@@ -10,13 +10,13 @@ ramp(base: string, keys: string, o?: { hueShift?: number }): Record<string, stri
 palette(name, colors?): Promise<Record<string, string>>  // load, or save with colors, a named palette
 lib(name?, code?): Promise<string[] | string>  // save helper code: lib(name, code); read: lib(name); list: lib()
 use(name): void  // top-level use("style") puts a saved library's functions in scope; see help("lib")
-help(topic?): string  // topics: maps, animation, critique, conflicts, files, export, lib
+help(topic?): string  // topics: maps, animation, layers, critique, conflicts, files, export, lib
 
 Sprite { id, name, width, height, colorMode
   layers(): string[]  // paths, bottom to top; "group/child"
   frames(): number; selection(): Rect | null
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
-  layer(name, o?: { below?, visible?, opacity? (0-255), rename?, remove? }): void  // unknown name = new layer
+  layer(name, o?: { below?, visible?, opacity? (0-255), blend? ("multiply" etc., see help("layers")), rename?, remove? }): void  // unknown name = new layer
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong" }): void
   view(o?: { frame?: number | "all"; rect?: Rect; scale?: number; critique?: boolean; background?: "#080707" }): Promise<{ path, width, height }>  // background replaces the checkerboard
@@ -62,6 +62,7 @@ type HelpTopic =
   | "critique"
   | "export"
   | "files"
+  | "layers"
   | "lib"
   | "maps";
 
@@ -106,7 +107,7 @@ const TOPICS: Record<HelpTopic, string> = {
   next to each other; a name such as "slime" or "slime.png" means the sprites folder. Pending edits are committed
   first. It returns { sheet, json, gif, frames, width, height }: absolute paths, the frame count and one frame's
   size in the output.
-- Each frame is the visible layers composited at their opacity, scaled up by scale (whole number, nearest
+- Each frame is the visible layers composited in their blend mode at their opacity, scaled up by scale (whole number, nearest
   neighbour). The sheet puts frames left to right in one row; columns: 4 wraps it into a grid.
 - tag: "idle" exports only that tag's frames. sheet: false skips the PNG and JSON.
 - The JSON lists frames ({ x, y, w, h, duration } in ms), tags ({ name, from, to, direction }), size and scale.
@@ -130,6 +131,17 @@ const TOPICS: Record<HelpTopic, string> = {
   sprite sheet, its JSON and a GIF (see help("export")).
 - Lost or unsaved work: the daemon keeps automatic backup copies after each commit.
 - Keep sprites small: 16x16 to 64x64 is typical pixel art.`,
+
+  layers: `Layers and blend modes
+- s.layer("shade") adds a layer on top; { below: "body" } puts it under another. Paths name groups: "fx/glow".
+- s.layer("shade", { blend: "multiply", opacity: 160 }) sets how the layer mixes with the layers under it.
+  Modes: normal, multiply, screen, overlay, darken, lighten, color_dodge, color_burn, hard_light, soft_light,
+  difference, exclusion, hue, saturation, color, luminosity, addition, subtract, divide.
+- Shading layer: paint one flat colour on a multiply layer to darken what is under it; screen or addition lightens.
+  The base colours stay unchanged on their own layer, so you can change the shading later.
+- view() and export() draw each mode with Aseprite's own formulas, so they show what Aseprite shows.
+  Group layers draw their children in their own modes; the group's own blend and opacity are not drawn.
+- blend needs extension 0.4.0. visible: false hides a layer; rename: "x" renames it; remove: true deletes it.`,
 
   lib: `Saved helper code (lib / use)
 - await lib("style", code) saves code as a library (a-z, 0-9, _ and -, at most 40 characters). The code is parsed
@@ -170,6 +182,7 @@ const TOPICS: Record<HelpTopic, string> = {
 const TOPIC_ORDER: readonly HelpTopic[] = [
   "maps",
   "animation",
+  "layers",
   "critique",
   "conflicts",
   "files",

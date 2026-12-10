@@ -1,6 +1,6 @@
 -- The commands the daemon sends. Pixels cross only as Image.bytes strings: full-canvas, in the sprite's mode.
 
-local M = { VERSION = "0.3.0" }
+local M = { VERSION = "0.4.0" }
 
 local STRUCTURE = "\0structure:"
 
@@ -63,13 +63,14 @@ local MODE_NAMES = {
 local MODES = { rgb = ColorMode.RGB, indexed = ColorMode.INDEXED, gray = ColorMode.GRAY }
 local BYTES_PER_PIXEL = { rgb = 4, gray = 2, indexed = 1 }
 
-local BLEND_NAMES = {}
+local BLEND_NAMES, BLEND_MODES = {}, {}
 for _, k in ipairs({
   "NORMAL", "MULTIPLY", "SCREEN", "OVERLAY", "DARKEN", "LIGHTEN", "COLOR_DODGE", "COLOR_BURN", "HARD_LIGHT",
   "SOFT_LIGHT", "DIFFERENCE", "EXCLUSION", "HUE", "SATURATION", "COLOR", "LUMINOSITY", "ADDITION", "SUBTRACT",
   "DIVIDE",
 }) do
   BLEND_NAMES[BlendMode[k]] = k:lower()
+  BLEND_MODES[k:lower()] = BlendMode[k]
 end
 
 local DIRECTIONS = { forward = AniDir.FORWARD, reverse = AniDir.REVERSE, pingpong = AniDir.PING_PONG }
@@ -286,6 +287,9 @@ ops["layer.set"] = function(sprite, op)
   local layer = needLayer(sprite, op.path)
   if op.visible ~= nil then layer.isVisible = op.visible end
   if op.opacity ~= nil then layer.opacity = op.opacity end
+  if op.blend ~= nil then
+    layer.blendMode = BLEND_MODES[op.blend] or structure("unknown blend mode '" .. tostring(op.blend) .. "'")
+  end
   if op.rename ~= nil then layer.name = op.rename end
 end
 
@@ -367,19 +371,59 @@ local function blobAt(blobs, index, size)
   return blob
 end
 
-local function writeCel(sprite, layer, frame, bytes)
-  local old = layer:cel(frame)
-  if old then sprite:deleteCel(old) end
-  if bytes == nil then return end
+-- The canvas bytes trimmed to their content, or nil when nothing is drawn.
+local function trimmedImage(sprite, bytes)
+  if bytes == nil then return nil end
   local whole = Image(sprite.spec)
   whole.bytes = bytes
   local box = whole:shrinkBounds(sprite.colorMode == ColorMode.INDEXED and sprite.transparentColor or 0)
-  if box.isEmpty then return end
+  if box.isEmpty then return nil end
   local spec = sprite.spec
   spec.width, spec.height = box.width, box.height
   local trimmed = Image(spec)
   trimmed:drawImage(whole, Point(-box.x, -box.y), 255, BlendMode.SRC)
-  sprite:newCel(layer, frame, trimmed, Point(box.x, box.y))
+  return trimmed, Point(box.x, box.y)
+end
+
+-- Keeps the cel and its opacity, z-index and user data. Replacing the image of a linked cel writes every frame
+-- linked to it, as Aseprite's own drawing tools do; `unlink` gives this frame its own cel instead.
+local function writeCel(sprite, layer, frame, bytes, unlink)
+  local old = layer:cel(frame)
+  local image, position = trimmedImage(sprite, bytes)
+  if old and image and not unlink then
+    old.image = image
+    old.position = position
+    return
+  end
+  local keep = old and { opacity = old.opacity, zIndex = old.zIndex, data = old.data, color = old.color }
+  if old then sprite:deleteCel(old) end
+  if not image then return end
+  local cel = sprite:newCel(layer, frame, image, position)
+  if keep then cel.opacity, cel.zIndex, cel.data, cel.color = keep.opacity, keep.zIndex, keep.data, keep.color end
+end
+
+-- Write indexes whose cel shares its image with another write that brings different pixels.
+local function splitLinks(targets, nexts)
+  local groups, split = {}, {}
+  for i, t in ipairs(targets) do
+    local cel = t.layer:cel(t.frame)
+    if cel then
+      local id = cel.image.id
+      local g = groups[id]
+      if g == nil then
+        groups[id] = { bytes = nexts[i] or false, writes = { i } }
+      else
+        g.writes[#g.writes + 1] = i
+        if (nexts[i] or false) ~= g.bytes then g.split = true end
+      end
+    end
+  end
+  for _, g in pairs(groups) do
+    if g.split then
+      for _, i in ipairs(g.writes) do split[i] = true end
+    end
+  end
+  return split
 end
 
 function handlers.commit(args, blobs)
@@ -428,8 +472,11 @@ function handlers.commit(args, blobs)
       error("conflict", 0)
     end
 
-    for i, w in ipairs(writes) do
-      writeCel(sprite, targets[i].layer, targets[i].frame, blobAt(blobs, w.next, #blank))
+    local nexts = {}
+    for i, w in ipairs(writes) do nexts[i] = blobAt(blobs, w.next, #blank) end
+    local split = splitLinks(targets, nexts)
+    for i in ipairs(writes) do
+      writeCel(sprite, targets[i].layer, targets[i].frame, nexts[i], split[i])
     end
   end)
 

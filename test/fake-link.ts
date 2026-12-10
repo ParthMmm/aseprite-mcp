@@ -213,6 +213,9 @@ const applyOp = (s: State, op: Op) => {
       if (op.opacity !== undefined) {
         l.opacity = op.opacity;
       }
+      if (op.blend !== undefined) {
+        l.blend = op.blend;
+      }
       if (op.rename !== undefined) {
         renameLayer(s, l, op.rename);
       }
@@ -267,7 +270,7 @@ const applyOp = (s: State, op: Op) => {
 };
 
 export const createFakeLink = ({
-  extension: initialExtension = "0.3.0",
+  extension: initialExtension = "0.4.0",
 }: FakeLinkOptions = {}): FakeLink => {
   let extension = initialExtension;
   const sprites = new Map<number, Entry>();

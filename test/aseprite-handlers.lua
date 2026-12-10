@@ -41,6 +41,19 @@ local function rgbaCanvas(w, h, px)
   return table.concat(cells)
 end
 
+local function hexColor(c)
+  return string.format("#%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha)
+end
+
+local BLEND_MODE_NAMES = {}
+for _, k in ipairs({
+  "NORMAL", "MULTIPLY", "SCREEN", "OVERLAY", "DARKEN", "LIGHTEN", "COLOR_DODGE", "COLOR_BURN", "HARD_LIGHT",
+  "SOFT_LIGHT", "DIFFERENCE", "EXCLUSION", "HUE", "SATURATION", "COLOR", "LUMINOSITY", "ADDITION", "SUBTRACT",
+  "DIVIDE",
+}) do
+  BLEND_MODE_NAMES[BlendMode[k]] = k:lower()
+end
+
 local RED, BLUE = { 255, 0, 0, 255 }, { 0, 0, 255, 255 }
 
 local function failsWith(fn, pattern)
@@ -100,6 +113,48 @@ case("commit is one undo step and redo restores it", function()
   same(snap(id), before, "one undo restores everything")
   call("history", { action = "redo", steps = 1 })
   same(snap(id), after, "redo restores the commit")
+end)
+
+case("commit keeps cel opacity, z-index, user data and links", function()
+  local id = call("new_sprite", { width = 4, height = 4 }).spriteId
+  local sprite = app.activeSprite
+  local layer = sprite.layers[1]
+  sprite:newEmptyFrame(2)
+  local img = Image(2, 2)
+  img:clear(Color { r = 0, g = 0, b = 255, a = 255 })
+  local cel = sprite:newCel(layer, 1, img, Point(1, 1))
+  cel.opacity, cel.zIndex, cel.data, cel.color = 100, 2, "note", Color { r = 1, g = 2, b = 3, a = 255 }
+  app.range.layers = { layer }
+  app.range.frames = { sprite.frames[1], sprite.frames[2] }
+  app.command.LinkCels()
+  check(layer:cel(2).image.id == layer:cel(1).image.id, "setup: frames 1 and 2 are linked")
+
+  local s = snap(id)
+  local next = rgbaCanvas(4, 4, { { 0, 0, RED }, { 3, 3, RED } })
+  local r = call("commit", {
+    sprite = id, label = "paint", ops = {}, writes = { { layer = "Layer 1", frame = 0, base = 0, next = 1 } },
+  }, { celBytes(s, "Layer 1", 0), next })
+  check(r.applied, "applied")
+  local a, b = layer:cel(1), layer:cel(2)
+  local kept = { opacity = a.opacity, zIndex = a.zIndex, data = a.data, color = hexColor(a.color) }
+  same(kept, { opacity = 100, zIndex = 2, data = "note", color = "#010203ff" }, "cel properties")
+  check(b.image.id == a.image.id, "link kept")
+  local painted = snap(id)
+  check(celBytes(painted, "Layer 1", 1) == next, "linked frame shows the new pixels")
+  call("history", { action = "undo", steps = 1 })
+  same(snap(id), s, "undo restores both linked frames")
+  call("history", { action = "redo", steps = 1 })
+  same(snap(id), painted, "redo")
+
+  local mine = rgbaCanvas(4, 4, { { 1, 1, BLUE } })
+  r = call("commit", {
+    sprite = id, label = "split", ops = {},
+    writes = { { layer = "Layer 1", frame = 0, base = 0, next = 0 }, { layer = "Layer 1", frame = 1, base = 0, next = 1 } },
+  }, { next, mine })
+  check(r.applied, "different pixels per linked frame applied")
+  local after = snap(id)
+  check(celBytes(after, "Layer 1", 0) == next and celBytes(after, "Layer 1", 1) == mine, "each frame got its own pixels")
+  check(layer:cel(2).opacity == 100 and layer:cel(2).zIndex == 2, "unlinked frame keeps its properties")
 end)
 
 case("canvas.resize moves art by the offset in one undo step and trims what leaves the canvas", function()
@@ -331,6 +386,49 @@ case("binary frame decodes what Node encoded", function()
   same(blobs, { "\1\2\3", "" }, "blobs")
 end)
 
+-- Aseprite's own flattening of a 2-layer sprite in every blend mode, for render.test-style comparison in Node.
+local function blendFixture()
+  local w, h = 32, 32
+  local seed = 12345
+  local function rand(n)
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return (seed // 65536) % n
+  end
+  local function channelBytes()
+    local out, list = {}, {}
+    local alphas = { 0, 255, 255, 255, 128, 64, 200, 1 }
+    for i = 1, w * h do
+      local a = alphas[rand(#alphas) + 1]
+      local px = a == 0 and rand(4) == 0 and { 0, 0, 0, 0 } or { rand(256), rand(256), rand(256), a }
+      out[i] = string.char(table.unpack(px))
+      for _, v in ipairs(px) do list[#list + 1] = v end
+    end
+    return table.concat(out), list
+  end
+  local sprite = Sprite(w, h)
+  local bottomBytes, bottom = channelBytes()
+  local topBytes, top = channelBytes()
+  local base = Image(sprite.spec)
+  base.bytes = bottomBytes
+  sprite:newCel(sprite.layers[1], 1, base, Point(0, 0))
+  local layer = sprite:newLayer()
+  local img = Image(sprite.spec)
+  img.bytes = topBytes
+  sprite:newCel(layer, 1, img, Point(0, 0))
+  layer.opacity = 200
+  local modes = {}
+  for mode, name in pairs(BLEND_MODE_NAMES) do
+    layer.blendMode = mode
+    local flat = Image(sprite.spec)
+    flat:drawSprite(sprite, 1)
+    local list = {}
+    for i = 1, #flat.bytes do list[i] = flat.bytes:byte(i) end
+    modes[name] = list
+  end
+  sprite:close()
+  return { width = w, height = h, opacity = 200, bottom = bottom, top = top, modes = modes }
+end
+
 local results = {}
 for _, c in ipairs(cases) do
   local ok, err = pcall(c.fn)
@@ -352,5 +450,6 @@ out:write(wire.encode({
   },
   hmac = sha256.hmacHex("token-1234567890abcd", "client|a|b"),
   hmacLongKey = sha256.hmacHex(string.rep("k", 100), "server|b|a"),
+  blend = blendFixture(),
 }))
 out:close()

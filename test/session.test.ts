@@ -232,6 +232,40 @@ test("layers, groups, renames, removals, frames and tags stage and commit cleanl
   );
 });
 
+test("layer blend modes stage, commit, flatten and reject unknown names", async () => {
+  const { link, store } = setup();
+  const s = store.openSession();
+  const d = await s.open({ new: [1, 1] });
+  d.writable("Layer 1", 0).set([200, 100, 50, 255], 0);
+  d.layer("top");
+  d.writable("top", 0).set([128, 128, 255, 255], 0);
+  d.layer("top", { blend: "multiply" });
+  assert.deepEqual([...d.flatten(0).data], [100, 50, 50, 255]);
+  assert.throws(
+    () => d.layer("top", { blend: "Multiply" as never }),
+    /Unknown blend mode "Multiply"; use one of normal, multiply, .*divide\./u
+  );
+  await d.commit("blend");
+  assert.deepEqual(
+    link.sprite(d.id).state.layers.map((l) => [l.path, l.blend]),
+    [
+      ["Layer 1", "normal"],
+      ["top", "multiply"],
+    ]
+  );
+  d.layer("top", { blend: "normal" });
+  await d.commit("back to normal");
+  assert.equal(link.sprite(d.id).state.layers[1].blend, "normal");
+
+  const old = setup({ extension: "0.3.0" });
+  const od = await old.store.openSession().open({ new: [1, 1] });
+  assert.throws(
+    () => od.layer("Layer 1", { blend: "screen" }),
+    /blend needs the Aseprite extension 0\.4\.0; the connected one is 0\.3\.0/u
+  );
+  od.layer("Layer 1", { opacity: 10 });
+});
+
 test("CAS conflicts merge up to 3 retries and fail cleanly on the 4th conflict", async () => {
   const { link, store } = setup();
   const s = store.openSession();
