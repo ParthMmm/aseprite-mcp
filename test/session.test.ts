@@ -105,6 +105,61 @@ test("linked cels share one buffer and commit once per linked group", async () =
   assert.equal(info.pixels, 1);
 });
 
+const linkedSprite = async (
+  link: FakeLink,
+  store: ReturnType<typeof setup>["store"]
+) => {
+  const s0 = store.openSession();
+  const d0 = await s0.open({ new: [2, 1] });
+  d0.setFrames(2);
+  d0.writable("Layer 1", 0).set(R, 0);
+  await s0.commitAll();
+  const st = link.sprite(d0.id).state;
+  st.cels.set("Layer 1@1", Uint8Array.from(st.cels.get("Layer 1@0") ?? []));
+  st.links.set("Layer 1@0", 0);
+  st.links.set("Layer 1@1", 0);
+  return d0.id;
+};
+
+test("a write to a linked cel shows in every linked frame and later commits do not conflict", async () => {
+  const { link, store } = setup();
+  const id = await linkedSprite(link, store);
+  const s = store.openSession();
+  const d = await s.open({ id });
+  // The setup linked frame 1 behind the daemon's back; take that as seen.
+  await d.changes();
+
+  d.writable("Layer 1", 0).set(G, 0);
+  assert.deepEqual([...d.readable("Layer 1", 1).subarray(0, 4)], G);
+  const first = await d.commit("paint 0");
+  assert.equal(first.cels, 1);
+  assert.deepEqual(pixel(celRgba(link, id, "Layer 1", 1), 2, 0, 0), G);
+  assert.deepEqual([...d.readable("Layer 1", 1).subarray(0, 4)], G);
+
+  d.writable("Layer 1", 1).set(B, 4);
+  const second = await d.commit("paint 1");
+  assert.equal(second.merged, 0);
+  assert.equal(second.lost, 0);
+  assert.deepEqual(pixel(celRgba(link, id, "Layer 1", 0), 2, 0, 0), G);
+  assert.deepEqual(pixel(celRgba(link, id, "Layer 1", 0), 2, 1, 0), B);
+  assert.deepEqual(pixel(celRgba(link, id, "Layer 1", 1), 2, 1, 0), B);
+  assert.deepEqual(await d.changes(), []);
+});
+
+test("clearing a linked cel clears every linked frame", async () => {
+  const { link, store } = setup();
+  const id = await linkedSprite(link, store);
+  const s = store.openSession();
+  const d = await s.open({ id });
+  d.writable("Layer 1", 1).fill(0);
+  assert.deepEqual([...d.readable("Layer 1", 0).subarray(0, 4)], T);
+  const info = await d.commit("erase");
+  assert.equal(info.cels, 1);
+  const { cels } = link.sprite(id).state;
+  assert.equal(cels.has("Layer 1@0"), false);
+  assert.equal(cels.has("Layer 1@1"), false);
+});
+
 test("clearing all pixels deletes the cel on commit; touching an empty cel writes nothing", async () => {
   const { link, store } = setup();
   const s = store.openSession();

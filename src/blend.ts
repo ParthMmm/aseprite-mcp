@@ -1,5 +1,28 @@
 // Layer blend modes, ported from Aseprite's src/doc/blend_funcs.cpp (RGBA blenders with the default
-// "new blending" method), so views match what Aseprite shows. Integer rounding follows pixman's MUL_UN8/DIV_UN8.
+// "new blending" method), so views match what Aseprite shows.
+//
+// This file is under the MIT license, unlike the rest of this repository (the Unlicense).
+//
+// Copyright (c) 2019-2025 Igara Studio S.A.
+// Copyright (c) 2001-2017 David Capello
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+// documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+// the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+// to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all copies or substantial portions
+// of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+// TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+// THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+// CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+// DEALINGS IN THE SOFTWARE.
+//
+// mul() and div() port MUL_UN8 and DIV_UN8 from pixman's pixman/pixman-combine32.h, which Aseprite uses. pixman
+// is also MIT-licensed; its copyright holders are listed in pixman's COPYING file
+// (https://gitlab.freedesktop.org/pixman/pixman/-/blob/master/COPYING).
 
 export const BLEND_MODES = [
   "normal",
@@ -93,43 +116,90 @@ const SEPARABLE: Partial<Record<BlendMode, Channel>> = {
   subtract: (b, s) => Math.max(b - s, 0),
 };
 
-type Rgb = [number, number, number];
-const lum = ([r, g, b]: Rgb): number => 0.3 * r + 0.59 * g + 0.11 * b;
-const sat = (c: Rgb): number => Math.max(...c) - Math.min(...c);
+// The HSL modes work on channels in 0-1 and write their result to these registers, so a pixel allocates nothing.
+let outR = 0;
+let outG = 0;
+let outB = 0;
 
-const clipColor = (c: Rgb): Rgb => {
-  const l = lum(c);
-  const n = Math.min(...c);
-  const x = Math.max(...c);
-  let out = c;
+const lum = (r: number, g: number, b: number): number =>
+  0.3 * r + 0.59 * g + 0.11 * b;
+const sat = (r: number, g: number, b: number): number =>
+  Math.max(r, g, b) - Math.min(r, g, b);
+
+/** SetLum then ClipColor; ClipColor keeps the luminosity and maximum it read before the first clip. */
+const setLum = (r0: number, g0: number, b0: number, l0: number): void => {
+  const d = l0 - lum(r0, g0, b0);
+  let r = r0 + d;
+  let g = g0 + d;
+  let b = b0 + d;
+  const l = lum(r, g, b);
+  const n = Math.min(r, g, b);
+  const x = Math.max(r, g, b);
   if (n < 0) {
-    out = out.map((v) => l + ((v - l) * l) / (l - n)) as Rgb;
+    r = l + ((r - l) * l) / (l - n);
+    g = l + ((g - l) * l) / (l - n);
+    b = l + ((b - l) * l) / (l - n);
   }
   if (x > 1) {
-    out = out.map((v) => l + ((v - l) * (1 - l)) / (x - l)) as Rgb;
+    r = l + ((r - l) * (1 - l)) / (x - l);
+    g = l + ((g - l) * (1 - l)) / (x - l);
+    b = l + ((b - l) * (1 - l)) / (x - l);
   }
-  return out;
+  outR = r;
+  outG = g;
+  outB = b;
 };
-const setLum = (c: Rgb, l: number): Rgb => {
-  const d = l - lum(c);
-  return clipColor([c[0] + d, c[1] + d, c[2] + d]);
-};
+
 // Aseprite's SetSat scales every channel against the range, unlike the W3C mid-channel form.
-const setSat = (c: Rgb, s: number): Rgb => {
-  const lo = Math.min(...c);
-  const range = Math.max(...c) - lo;
-  return range > 0 ? (c.map((v) => ((v - lo) * s) / range) as Rgb) : [0, 0, 0];
+const setSat = (r: number, g: number, b: number, s: number): void => {
+  const lo = Math.min(r, g, b);
+  const range = Math.max(r, g, b) - lo;
+  if (range > 0) {
+    outR = ((r - lo) * s) / range;
+    outG = ((g - lo) * s) / range;
+    outB = ((b - lo) * s) / range;
+  } else {
+    outR = 0;
+    outG = 0;
+    outB = 0;
+  }
 };
 
-type NonSeparable = (b: Rgb, s: Rgb) => Rgb;
-const HSL: Partial<Record<BlendMode, NonSeparable>> = {
-  color: (b, s) => setLum(s, lum(b)),
-  hue: (b, s) => setLum(setSat(s, sat(b)), lum(b)),
-  luminosity: (b, s) => setLum(b, lum(s)),
-  saturation: (b, s) => setLum(setSat(b, sat(s)), lum(b)),
+const HSL_MODES: ReadonlySet<BlendMode> = new Set([
+  "color",
+  "hue",
+  "luminosity",
+  "saturation",
+]);
+
+/** Writes the HSL mode's colour for backdrop (br, bg, bb) and source (sr, sg, sb) to the registers. */
+const hsl = (mode: BlendMode, back: Pixel, src: Pixel): void => {
+  const br = red(back) / 255;
+  const bg = green(back) / 255;
+  const bb = blue(back) / 255;
+  const sr = red(src) / 255;
+  const sg = green(src) / 255;
+  const sb = blue(src) / 255;
+  if (mode === "color") {
+    setLum(sr, sg, sb, lum(br, bg, bb));
+  } else if (mode === "luminosity") {
+    setLum(br, bg, bb, lum(sr, sg, sb));
+  } else if (mode === "hue") {
+    setSat(sr, sg, sb, sat(br, bg, bb));
+    setLum(outR, outG, outB, lum(br, bg, bb));
+  } else {
+    setSat(br, bg, bb, sat(sr, sg, sb));
+    setLum(outR, outG, outB, lum(br, bg, bb));
+  }
 };
 
-const unit = (p: Pixel): Rgb => [red(p) / 255, green(p) / 255, blue(p) / 255];
+const toByte = (v: number): number =>
+  Math.min(255, Math.max(0, Math.trunc(255 * v)));
+
+const over = (bc: number, sc: number, sa: number, ra: number): number =>
+  bc + Math.trunc(((sc - bc) * sa) / ra);
+const mix = (bc: number, sc: number, opacity: number): number =>
+  bc + mul(sc - bc, opacity);
 
 /** rgba_blender_normal: source-over at `opacity`, Aseprite's integer form. */
 const normal = (back: Pixel, src: Pixel, opacity: number): Pixel => {
@@ -143,12 +213,10 @@ const normal = (back: Pixel, src: Pixel, opacity: number): Pixel => {
   const ba = alpha(back);
   const sa = mul(sa0, opacity);
   const ra = sa + ba - mul(ba, sa);
-  const over = (bc: number, sc: number): number =>
-    bc + Math.trunc(((sc - bc) * sa) / ra);
   return pack(
-    over(red(back), red(src)),
-    over(green(back), green(src)),
-    over(blue(back), blue(src)),
+    over(red(back), red(src), sa, ra),
+    over(green(back), green(src), sa, ra),
+    over(blue(back), blue(src), sa, ra),
     ra
   );
 };
@@ -167,11 +235,10 @@ const merge = (back: Pixel, src: Pixel, opacity: number): Pixel => {
   if (sa === 0) {
     return pack(red(back), green(back), blue(back), ra);
   }
-  const mix = (bc: number, sc: number): number => bc + mul(sc - bc, opacity);
   return pack(
-    mix(red(back), red(src)),
-    mix(green(back), green(src)),
-    mix(blue(back), blue(src)),
+    mix(red(back), red(src), opacity),
+    mix(green(back), green(src), opacity),
+    mix(blue(back), blue(src), opacity),
     ra
   );
 };
@@ -187,14 +254,11 @@ const blendColor = (mode: BlendMode, back: Pixel, src: Pixel): Pixel => {
       alpha(src)
     );
   }
-  const hsl = HSL[mode];
-  if (!hsl) {
+  if (!HSL_MODES.has(mode)) {
     return src;
   }
-  const [r, g, b] = hsl(unit(back), unit(src)).map((v) =>
-    Math.min(255, Math.max(0, Math.trunc(255 * v)))
-  );
-  return pack(r, g, b, alpha(src));
+  hsl(mode, back, src);
+  return pack(toByte(outR), toByte(outG), toByte(outB), alpha(src));
 };
 
 /**

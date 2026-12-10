@@ -364,11 +364,24 @@ export const createFakeLink = ({
         };
       }
       for (const w of writes) {
+        // Like Aseprite's pencil and eraser, a write to a linked cel writes every frame linked to it.
         const k = key(w.layer, w.frame);
-        if (w.next === null) {
-          next.cels.delete(k);
-        } else {
-          next.cels.set(k, Uint8Array.from(blobs[w.next]));
+        const group = next.links.get(k);
+        const targets =
+          group === undefined
+            ? [k]
+            : [...next.links.keys()].filter(
+                (x) =>
+                  x.slice(0, x.lastIndexOf("@")) === w.layer &&
+                  next.links.get(x) === group
+              );
+        for (const t of targets) {
+          if (w.next === null) {
+            next.cels.delete(t);
+            next.links.delete(t);
+          } else {
+            next.cels.set(t, Uint8Array.from(blobs[w.next]));
+          }
         }
       }
       entry.undo.push({ label: `MCP: ${label}`, state: entry.state });

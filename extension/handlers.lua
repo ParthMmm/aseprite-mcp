@@ -233,11 +233,23 @@ function handlers.snapshot(args)
       blend = BLEND_NAMES[layer.blendMode] or "normal", group = layer.isGroup,
     }
     if layer.isImage and not layer.isTilemap then
+      -- Linked cels share one image; `link` names the first frame of the group.
+      local first, count = {}, {}
+      for _, cel in ipairs(layer.cels) do
+        local id = cel.image.id
+        local f = cel.frameNumber - 1
+        if first[id] == nil or f < first[id] then first[id] = f end
+        count[id] = (count[id] or 0) + 1
+      end
       for f = 1, #sprite.frames do
-        local bytes = canvasBytes(sprite, layer:cel(f), blank)
+        local cel = layer:cel(f)
+        local bytes = canvasBytes(sprite, cel, blank)
         if bytes then
           blobs[#blobs + 1] = bytes
-          cels[#cels + 1] = { layer = entry.path, frame = f - 1, blob = #blobs - 1 }
+          local c = { layer = entry.path, frame = f - 1, blob = #blobs - 1 }
+          local id = cel.image.id
+          if count[id] > 1 then c.link = first[id] end
+          cels[#cels + 1] = c
         end
       end
     end
@@ -385,14 +397,23 @@ local function trimmedImage(sprite, bytes)
   return trimmed, Point(box.x, box.y)
 end
 
--- Keeps the cel and its opacity, z-index and user data. Replacing the image of a linked cel writes every frame
--- linked to it, as Aseprite's own drawing tools do; `unlink` gives this frame its own cel instead.
+-- Keeps the cel and its opacity, z-index and user data. Writing a linked cel writes every frame linked to it,
+-- as Aseprite's own pencil and eraser do: new pixels show in all of them, and clearing it deletes all of them.
+-- `unlink` gives this frame its own cel instead.
 local function writeCel(sprite, layer, frame, bytes, unlink)
   local old = layer:cel(frame)
   local image, position = trimmedImage(sprite, bytes)
-  if old and image and not unlink then
-    old.image = image
-    old.position = position
+  if old and not unlink then
+    if image then
+      old.image = image
+      old.position = position
+      return
+    end
+    local id, linked = old.image.id, {}
+    for _, cel in ipairs(layer.cels) do
+      if cel.image.id == id then linked[#linked + 1] = cel end
+    end
+    for _, cel in ipairs(linked) do sprite:deleteCel(cel) end
     return
   end
   local keep = old and { opacity = old.opacity, zIndex = old.zIndex, data = old.data, color = old.color }

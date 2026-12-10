@@ -350,3 +350,5 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 ## License
 
 Public domain under [the Unlicense](LICENSE). Use, copy, change and sell it for any purpose, with no conditions and no attribution needed.
+
+One file has its own licence: `src/blend.ts` ports Aseprite's blend functions and pixman's rounding helpers, so it is under the MIT license, with the copyright and permission notice at the top of the file.

@@ -157,6 +157,37 @@ case("commit keeps cel opacity, z-index, user data and links", function()
   check(layer:cel(2).opacity == 100 and layer:cel(2).zIndex == 2, "unlinked frame keeps its properties")
 end)
 
+case("snapshot reports linked cels and clearing one clears every linked frame", function()
+  local id = call("new_sprite", { width = 4, height = 4 }).spriteId
+  local sprite = app.activeSprite
+  local layer = sprite.layers[1]
+  sprite:newEmptyFrame(2)
+  sprite:newEmptyFrame(3)
+  local img = Image(2, 2)
+  img:clear(Color { r = 0, g = 0, b = 255, a = 255 })
+  sprite:newCel(layer, 2, img, Point(1, 1))
+  sprite:newCel(layer, 1, img, Point(0, 0))
+  app.range.layers = { layer }
+  app.range.frames = { sprite.frames[2], sprite.frames[3] }
+  app.command.LinkCels()
+  check(layer:cel(3).image.id == layer:cel(2).image.id, "setup: frames 2 and 3 are linked")
+
+  local s = snap(id)
+  local links = {}
+  for _, c in ipairs(s.result.cels) do links[c.frame] = c.link or "none" end
+  same(links, { [0] = "none", [1] = 1, [2] = 1 }, "link per frame")
+
+  local r = call("commit", {
+    sprite = id, label = "erase", ops = {}, writes = { { layer = "Layer 1", frame = 1, base = 0, next = nil } },
+  }, { celBytes(s, "Layer 1", 1) })
+  check(r.applied, "applied")
+  check(layer:cel(2) == nil and layer:cel(3) == nil, "both linked cels deleted")
+  check(layer:cel(1) ~= nil, "unlinked cel kept")
+  call("history", { action = "undo", steps = 1 })
+  same(snap(id), s, "undo restores the linked cels")
+  check(layer:cel(3).image.id == layer:cel(2).image.id, "undo keeps the link")
+end)
+
 case("canvas.resize moves art by the offset in one undo step and trims what leaves the canvas", function()
   local id = call("new_sprite", { width = 4, height = 3 }).spriteId
   call("commit", {

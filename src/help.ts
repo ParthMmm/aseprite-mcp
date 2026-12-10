@@ -75,6 +75,8 @@ const TOPICS: Record<HelpTopic, string> = {
 - Put parts that move independently (head, arm, effect) on their own layer: s.layer("arm") creates it.
 - s.tag("run", 0, 7, { direction: "pingpong" }) names a frame range.
 - Check motion with s.view({ frame: "all" }): every frame side by side in one image.
+- Linked cels (made in Aseprite with Link Cels) share one image: drawing on one draws on every frame linked to it,
+  and clearing all its pixels clears every linked frame, as Aseprite's pencil and eraser do. Programs cannot link cels.
 - The whole animation still commits as one undo step when the program returns.`,
 
   conflicts: `Drawing together with the artist

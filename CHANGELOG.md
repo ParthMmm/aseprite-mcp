@@ -3,8 +3,9 @@
 ## Unreleased
 
 - `layer(name, { blend })` sets a layer's blend mode (`"multiply"`, `"screen"` and Aseprite's other 17 modes). Views and exports draw blend modes as Aseprite does; before, they drew every layer as normal. Needs extension `0.4.0`.
-- A commit no longer drops a cel's opacity, z-index and user data. Drawing on a linked cel writes every frame linked to it, as Aseprite's pencil does.
+- A commit no longer drops a cel's opacity, z-index and user data. Drawing on a linked cel draws on every frame linked to it, as Aseprite's pencil does, and the program sees the change in those frames at once; clearing a linked cel clears every linked frame.
 - New `help("layers")` topic.
+- `src/blend.ts` ports Aseprite's blend functions and is under the MIT license; see the notice in that file.
 
 - The extension link accepts Aseprite's own `ws://` loopback `Origin` header, which Aseprite 1.3.18 on Linux sends. It still rejects browser origins and `ws://` origins on other hosts.
 
