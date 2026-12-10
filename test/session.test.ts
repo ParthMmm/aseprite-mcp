@@ -406,3 +406,307 @@ test("changes() reports artist edits once and list() summarises open sprites", a
   assert.deepEqual(pixel(d.flatten(0).data, 4, 0, 0), R);
   assert.deepEqual(pixel(d.flatten(0).data, 4, 3, 3), T);
 });
+
+const paths = (link: FakeLink, id: number) =>
+  link.sprite(id).state.layers.map((l) => l.path);
+
+test("group layers: create, nest, move in and out mid-program, and commit cels to the moved paths", async () => {
+  const { link, store } = setup();
+  const s = store.openSession();
+  const d = await s.open({ new: [2, 1] });
+  d.layer("body", { group: true });
+  d.layer("body/arm");
+  d.layer("leg", { below: "body/arm", parent: "body" });
+  d.writable("arm", 0).set(R, 0);
+  d.layer("Layer 1", { parent: "body" });
+  assert.deepEqual(d.layers(), [
+    "body/leg",
+    "body/arm",
+    "body/Layer 1",
+    "body",
+  ]);
+  d.layer("body/arm", { parent: null });
+  d.writable("arm", 0).set(G, 4);
+  assert.deepEqual(d.layers(), ["body/leg", "body/Layer 1", "body", "arm"]);
+  await d.commit("groups");
+
+  assert.deepEqual(paths(link, d.id), d.layers());
+  assert.equal(link.sprite(d.id).state.layers[2].group, true);
+  assert.deepEqual(pixel(celRgba(link, d.id, "arm"), 2, 0, 0), R);
+  assert.deepEqual(pixel(celRgba(link, d.id, "arm"), 2, 1, 0), G);
+  assert.equal(celRgba(link, d.id, "body/arm"), null);
+});
+
+test("group layers refuse ambiguous names, cels, opacity, cycles and non-recursive removal", async () => {
+  const { link, store } = setup();
+  const s = store.openSession();
+  const d = await s.open({ new: [2, 1] });
+  d.layer("a", { group: true });
+  d.layer("b", { group: true });
+  d.layer("a/x");
+  d.layer("b/x");
+  d.writable("b/x", 0).set(R, 0);
+  assert.throws(
+    () => d.writable("x", 0),
+    /'x' matches 2 layers: a\/x, b\/x\. Pass the full path\./u
+  );
+  assert.throws(
+    () => d.writable("a", 0),
+    /'a' is a group layer and has no cels/u
+  );
+  assert.throws(() => d.readable("a", 0), /group layer/u);
+  assert.throws(() => d.layer("a", { opacity: 10 }), /groups have no opacity/u);
+  assert.throws(() => d.layer("a", { parent: "a" }), /into itself/u);
+  assert.throws(() => d.layer("a/x", { parent: "Layer 1" }), /not a group/u);
+  assert.throws(() => d.layer("Layer 1", { group: true }), /not a group/u);
+  assert.throws(() => d.layer("nope/y"), /Unknown layer 'nope'/u);
+  assert.throws(() => d.layer("b", { remove: true }), /recursive: true/u);
+
+  d.layer("a/x", { parent: "" });
+  assert.throws(() => d.layer("b/x", { parent: "" }), /'x' already exists/u);
+  d.layer("b", { recursive: true, remove: true });
+  d.layer("a", { remove: true });
+  await d.commit("cleanup");
+  assert.deepEqual(paths(link, d.id), ["Layer 1", "x"]);
+});
+
+test("a hidden group hides its children in flatten", async () => {
+  const { store } = setup();
+  const d = await store.openSession().open({ new: [1, 1] });
+  d.layer("g", { group: true });
+  d.layer("g/top");
+  d.writable("Layer 1", 0).set(R, 0);
+  d.writable("g/top", 0).set(G, 0);
+  assert.deepEqual([...d.flatten(0).data], G);
+  d.layer("g", { visible: false });
+  assert.deepEqual([...d.flatten(0).data], R);
+});
+
+test("frame(): insert, remove, moveTo and duration shift cels and tags like Aseprite", async () => {
+  const { link, store } = setup();
+  const s = store.openSession();
+  const d = await s.open({ new: [1, 1] });
+  d.setFrames(4, 100);
+  for (const [f, c] of [R, G, B, K].entries()) {
+    d.writable("Layer 1", f).set(c, 0);
+  }
+  d.tag("idle", 0, 1);
+  d.tag("walk", 2, 3);
+  await d.commit("seed");
+
+  // A draft edit made before the insert must follow its frame.
+  d.writable("Layer 1", 3).set(R, 0);
+  d.frame(2, { duration: 40, insert: 1 });
+  assert.deepEqual(d.durations, [100, 100, 40, 100, 100]);
+  assert.deepEqual(
+    d.tags.map((t) => [t.name, t.from, t.to]),
+    [
+      ["idle", 0, 2],
+      ["walk", 3, 4],
+    ]
+  );
+  d.writable("Layer 1", 2).set(G, 0);
+  await d.commit("insert");
+  const st = link.sprite(d.id).state;
+  assert.deepEqual(st.tags, d.tags);
+  assert.deepEqual(
+    st.frames.map((f) => f.duration),
+    d.durations
+  );
+  assert.deepEqual(
+    [0, 1, 2, 3, 4].map((f) =>
+      pixel(celRgba(link, d.id, "Layer 1", f), 1, 0, 0)
+    ),
+    [R, G, G, B, R]
+  );
+
+  d.frame(0, { moveTo: 4 });
+  d.frame(0, { remove: true });
+  d.frame(1, { duration: 70 });
+  await d.commit("shuffle");
+  const after = link.sprite(d.id).state;
+  assert.deepEqual(
+    after.frames.map((f) => f.duration),
+    [40, 70, 100, 100]
+  );
+  assert.deepEqual(after.tags, d.tags);
+  assert.deepEqual(
+    [0, 1, 2, 3].map((f) => pixel(celRgba(link, d.id, "Layer 1", f), 1, 0, 0)),
+    [G, B, R, R]
+  );
+
+  assert.throws(() => d.frame(9, { insert: 1 }), /index must be 0-4/u);
+  assert.throws(() => d.frame(0, { insert: 1, remove: true }), /one of/u);
+  assert.throws(() => d.frame(0, { moveTo: 9 }), /Frame 9 does not exist/u);
+});
+
+test("group layers and frame inserts need extension 0.4.0", async () => {
+  const { store } = setup({ extension: "0.3.0" });
+  const d = await store.openSession().open({ new: [1, 1] });
+  assert.throws(
+    () => d.layer("g", { group: true }),
+    /update the Aseprite extension to 0\.4\.0/u
+  );
+  assert.throws(() => d.frame(0, { insert: 1 }), /0\.4\.0/u);
+  d.layer("top");
+  d.frame(0, { duration: 50 });
+  assert.deepEqual(d.durations, [50]);
+});
+
+test("s.layer() reads a bare name as a top-level layer; cel reads still find it inside a group", async () => {
+  const { link, store } = setup();
+  const s = store.openSession();
+  const d = await s.open({ new: [1, 1] });
+  d.layer("body", { group: true });
+  d.layer("body/arm");
+  d.layer("arm");
+  assert.deepEqual(d.layers(), ["Layer 1", "body/arm", "body", "arm"]);
+  d.writable("arm", 0).set(G, 0);
+  assert.equal(d.readable("body/arm", 0)[3], 0);
+  assert.throws(() => d.layer("leg", { remove: true }), /Unknown layer 'leg'/u);
+  assert.throws(() => d.layer("x", { below: "arm2" }), /Unknown layer 'arm2'/u);
+
+  // parent + a bare name finds the layer made inside the group, so a second run adds nothing.
+  d.layer("leg", { parent: "body" });
+  d.layer("leg", { parent: "body" });
+  assert.deepEqual(d.layers(), [
+    "Layer 1",
+    "body/arm",
+    "body/leg",
+    "body",
+    "arm",
+  ]);
+  // With top-level "arm" and "body/arm" both present, parent: "body" means body/arm, so nothing moves.
+  d.layer("arm", { parent: "body" });
+  assert.deepEqual(d.layers(), [
+    "Layer 1",
+    "body/arm",
+    "body/leg",
+    "body",
+    "arm",
+  ]);
+  d.layer("arm", { remove: true });
+  d.writable("leg", 0).set(R, 0);
+  await d.commit("tree");
+  assert.deepEqual(paths(link, d.id), d.layers());
+  assert.deepEqual(pixel(celRgba(link, d.id, "body/leg"), 1, 0, 0), R);
+});
+
+test("below or parent that keeps an existing layer in place stages nothing, even on extension 0.3.0", async () => {
+  const { link, store } = setup();
+  const s = store.openSession();
+  const seed = await s.open({ new: [1, 1] });
+  seed.layer("Ink", { below: "Layer 1" });
+  seed.layer("g", { group: true });
+  seed.layer("g/a");
+  seed.layer("g/b");
+  await seed.commit("seed");
+  const steps = link.sprite(seed.id).undo.length;
+
+  link.setExtension("0.3.0");
+  const d = await store.openSession().open({ id: seed.id });
+  d.layer("Ink", { below: "Layer 1" });
+  d.layer("g/a", { below: "g/b" });
+  assert.throws(
+    () => d.layer("g/b", { below: "g/a" }),
+    /moving layers: .*0\.4\.0/u
+  );
+  link.setExtension("0.4.0");
+  d.layer("g/a", { parent: "g" });
+  d.layer("g", { parent: null });
+  const info = await d.commit("again");
+  assert.equal(info.cels, 0);
+  assert.equal(link.sprite(seed.id).undo.length, steps);
+  assert.deepEqual(d.layers(), ["Ink", "Layer 1", "g/a", "g/b", "g"]);
+
+  d.layer("g/b", { below: "g/a" });
+  await d.commit("swap");
+  assert.deepEqual(paths(link, d.id), ["Ink", "Layer 1", "g/b", "g/a", "g"]);
+});
+
+test("flatten blends layers inside groups straight onto the layers below the group", async () => {
+  const { link, store } = setup();
+  const seed = await store.openSession().open({ new: [1, 1] });
+  seed.layer("outer", { group: true });
+  seed.layer("outer/inner", { group: true });
+  seed.layer("outer/inner/top");
+  seed.layer("outer/half");
+  seed.writable("Layer 1", 0).set(R, 0);
+  seed.writable("outer/half", 0).set(B, 0);
+  seed.writable("outer/inner/top", 0).set(G, 0);
+  seed.layer("outer/half", { opacity: 128 });
+  await seed.commit("seed");
+  // Aseprite ignores a group's own opacity; a stray value in the snapshot must not dim its layers.
+  const group = link
+    .sprite(seed.id)
+    .state.layers.find((l) => l.path === "outer");
+  assert.ok(group);
+  group.opacity = 0;
+
+  const d = await store.openSession().open({ id: seed.id });
+  assert.deepEqual([...d.flatten(0).data], [0, 127, 128, 255]);
+  d.layer("outer/half", { visible: false });
+  assert.deepEqual([...d.flatten(0).data], G);
+  d.layer("outer/inner", { visible: false });
+  assert.deepEqual([...d.flatten(0).data], R);
+});
+
+test("artist edits on frames the commit removes or moves count as lost", async () => {
+  const { link, store } = setup();
+  const s = store.openSession();
+  const d = await s.open({ new: [2, 1] });
+  d.setFrames(3, 100);
+  d.writable("Layer 1", 1).set(R, 0);
+  await d.commit("seed");
+
+  const paintDuringCommit = (frame: number) => {
+    let done = false;
+    link.beforeRequest = (cmd) => {
+      if (cmd === "commit" && !done) {
+        done = true;
+        link.artist(d.id, "Layer 1", frame, (bytes) => {
+          bytes.set(G, 0);
+          bytes.set(G, 4);
+        });
+      }
+    };
+  };
+
+  paintDuringCommit(1);
+  d.frame(1, { remove: true });
+  const removed = await d.commit("remove");
+  assert.equal(removed.lost, 2);
+  assert.equal(link.sprite(d.id).state.frames.length, 2);
+
+  // An empty cel the artist paints on is checked too.
+  paintDuringCommit(0);
+  d.frame(0, { moveTo: 1 });
+  const moved = await d.commit("move");
+  assert.equal(moved.lost, 2);
+
+  paintDuringCommit(1);
+  d.setFrames(1);
+  const cut = await d.commit("cut");
+  assert.equal(cut.lost, 2);
+  assert.equal(link.sprite(d.id).state.frames.length, 1);
+  link.beforeRequest = null;
+});
+
+test("discarded() counts staged structure changes", async () => {
+  const { store } = setup();
+  const s = store.openSession();
+  const d = await s.open({ new: [1, 1] });
+  d.frame(0, { insert: 1 });
+  d.layer("top");
+  assert.deepEqual(s.discarded(), [{ cels: 0, changes: 2, sprite: d.id }]);
+});
+
+test("flatten blends a multiply layer inside a group onto the layers below the group", async () => {
+  const { store } = setup();
+  const d = await store.openSession().open({ new: [1, 1] });
+  d.writable("Layer 1", 0).set([200, 100, 50, 255], 0);
+  d.layer("shade", { group: true });
+  d.layer("shade/dark", { blend: "multiply" });
+  d.writable("shade/dark", 0).set([128, 128, 128, 255], 0);
+  assert.deepEqual([...d.flatten(0).data], [100, 50, 25, 255]);
+});

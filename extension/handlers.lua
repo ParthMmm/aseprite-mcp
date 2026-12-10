@@ -276,33 +276,66 @@ end
 
 local ops = {}
 
+-- Moves a layer to the top of `parent` (a group or the sprite), then under `below` when given.
+local function place(layer, parent, below)
+  layer.parent = parent
+  layer.stackIndex = #parent.layers
+  if below then layer.stackIndex = below.stackIndex end
+end
+
+local function parentPath(path)
+  return tostring(path):match("^(.*)/[^/]+$") or ""
+end
+
+local function needGroup(sprite, path)
+  local group = needLayer(sprite, path)
+  if not group.isGroup then structure("layer '" .. path .. "' is not a group") end
+  return group
+end
+
 ops["layer.add"] = function(sprite, op)
   if findLayer(sprite, op.path) then structure("layer '" .. op.path .. "' already exists") end
-  local parentPath, name = tostring(op.path):match("^(.*)/([^/]+)$")
-  local parent
-  if parentPath then
-    parent = needLayer(sprite, parentPath)
-    if not parent.isGroup then structure("layer '" .. parentPath .. "' is not a group") end
-  end
+  local home, name = parentPath(op.path), tostring(op.path):match("[^/]+$")
+  local parent = home == "" and sprite or needGroup(sprite, home)
   local below = op.below ~= nil and needLayer(sprite, op.below) or nil
-  local layer = sprite:newLayer()
-  layer.name = name or op.path
-  if below then
-    layer.parent = below.parent
-    layer.stackIndex = below.stackIndex
-  elseif parent then
-    layer.parent = parent
+  if below and parentPath(op.below) ~= home then
+    structure("layer '" .. op.below .. "' is not inside '" .. home .. "'")
   end
+  local layer = op.group and sprite:newGroup() or sprite:newLayer()
+  layer.name = name
+  if below or home ~= "" then place(layer, parent, below) end
 end
 
 ops["layer.set"] = function(sprite, op)
   local layer = needLayer(sprite, op.path)
   if op.visible ~= nil then layer.isVisible = op.visible end
-  if op.opacity ~= nil then layer.opacity = op.opacity end
+  if op.opacity ~= nil then
+    if layer.isGroup then structure("group '" .. op.path .. "' has no opacity") end
+    layer.opacity = op.opacity
+  end
   if op.blend ~= nil then
     layer.blendMode = BLEND_MODES[op.blend] or structure("unknown blend mode '" .. tostring(op.blend) .. "'")
   end
   if op.rename ~= nil then layer.name = op.rename end
+end
+
+-- parent "" is the top level; below, when given, must be inside parent.
+ops["layer.move"] = function(sprite, op)
+  local path, home = tostring(op.path), op.parent or ""
+  local layer = needLayer(sprite, path)
+  if home == path or home:sub(1, #path + 1) == path .. "/" then
+    structure("cannot move '" .. path .. "' into itself")
+  end
+  local parent = home == "" and sprite or needGroup(sprite, home)
+  local below = op.below ~= nil and needLayer(sprite, op.below) or nil
+  if op.below == path then structure("cannot move '" .. path .. "' below itself") end
+  if below and parentPath(op.below) ~= home then
+    structure("layer '" .. op.below .. "' is not inside '" .. home .. "'")
+  end
+  local name = path:match("[^/]+$")
+  local target = home == "" and name or home .. "/" .. name
+  if target ~= path and findLayer(sprite, target) then structure("layer '" .. target .. "' already exists") end
+  place(layer, parent, below)
 end
 
 ops["layer.remove"] = function(sprite, op)
@@ -317,6 +350,34 @@ ops["frames.set"] = function(sprite, op)
   while #sprite.frames < count do sprite:newEmptyFrame(#sprite.frames + 1) end
   while #sprite.frames > count do sprite:deleteFrame(#sprite.frames) end
   for i, ms in ipairs(durations) do sprite.frames[i].duration = ms / 1000 end
+end
+
+local function frameRange(sprite, op, last)
+  local at, count = op.at, op.count
+  if math.type(at) ~= "integer" or math.type(count) ~= "integer" or count < 1 or at < 0 or at > last then
+    structure(string.format("%s: frame %s count %s is outside the %d frames", op.op, tostring(at), tostring(count), #sprite.frames))
+  end
+  return at, count
+end
+
+-- Empty frames before `at`; Aseprite grows a tag that ends on frame at - 1 and shifts later tags.
+ops["frames.insert"] = function(sprite, op)
+  local at, count = frameRange(sprite, op, #sprite.frames)
+  local durations = op.durations or {}
+  if #durations ~= count then structure("frames.insert needs one duration per new frame") end
+  for i = 1, count do
+    local frame = sprite:newEmptyFrame(at + i)
+    frame.duration = durations[i] / 1000
+  end
+end
+
+-- Aseprite shrinks the tags that held the removed frames and drops a tag left with none.
+ops["frames.remove"] = function(sprite, op)
+  local at, count = frameRange(sprite, op, #sprite.frames - 1)
+  if at + count > #sprite.frames or count >= #sprite.frames then
+    structure("frames.remove would leave no frames or remove past the last frame")
+  end
+  for _ = 1, count do sprite:deleteFrame(at + 1) end
 end
 
 ops["tag.set"] = function(sprite, op)
@@ -451,10 +512,36 @@ function handlers.commit(args, blobs)
   local sprite = resolve(args.sprite)
   local writes = args.writes or {}
   local conflict
+  local conflicts, current = {}, {}
+
+  -- A conflict entry for a cel that no longer holds `base`; it carries the cel's bytes as they are now.
+  local function compare(entry, now, base, blank)
+    if (now or blank) == (base or blank) then return end
+    if now then
+      current[#current + 1] = now
+      entry.blob = #current - 1
+    end
+    conflicts[#conflicts + 1] = entry
+  end
+
+  -- An op's checks name the cels it deletes; each must still hold the pixels the daemon saw.
+  local function checkDrops(op)
+    if op.checks == nil then return end
+    local blank = blankBytes(sprite)
+    for _, c in ipairs(op.checks) do
+      local layer = needLayer(sprite, c.layer)
+      if math.type(c.frame) ~= "integer" or c.frame < 0 or c.frame >= #sprite.frames then
+        structure("check frame " .. tostring(c.frame) .. " does not exist")
+      end
+      local now = layer.isImage and canvasBytes(sprite, layer:cel(c.frame + 1), blank) or nil
+      compare({ check = c.id }, now, blobAt(blobs, c.base, #blank), blank)
+    end
+  end
 
   local ok, err = pcall(app.transaction, "MCP: " .. tostring(args.label), function()
     for _, op in ipairs(args.ops or {}) do
       local apply = ops[op.op] or structure("unknown op '" .. tostring(op.op) .. "'")
+      checkDrops(op)
       apply(sprite, op)
     end
     -- After the ops, so a canvas.resize sets the size the blobs must have.
@@ -474,19 +561,9 @@ function handlers.commit(args, blobs)
       targets[i] = { layer = layer, frame = w.frame + 1 }
     end
 
-    local conflicts, current = {}, {}
     for i, w in ipairs(writes) do
       local t = targets[i]
-      local now = canvasBytes(sprite, t.layer:cel(t.frame), blank)
-      local base = blobAt(blobs, w.base, #blank)
-      if (now or blank) ~= (base or blank) then
-        local c = { write = i - 1 }
-        if now then
-          current[#current + 1] = now
-          c.blob = #current - 1
-        end
-        conflicts[#conflicts + 1] = c
-      end
+      compare({ write = i - 1 }, canvasBytes(sprite, t.layer:cel(t.frame), blank), blobAt(blobs, w.base, #blank), blank)
     end
     if #conflicts > 0 then
       conflict = { conflicts = conflicts, current = current }

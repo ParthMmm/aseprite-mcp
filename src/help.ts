@@ -16,8 +16,9 @@ Sprite { id, name, width, height, colorMode
   layers(): string[]  // paths, bottom to top; "group/child"
   frames(): number; selection(): Rect | null
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
-  layer(name, o?: { below?, visible?, opacity? (0-255), blend? ("multiply" etc., see help("layers")), rename?, remove? }): void  // unknown name = new layer
+  layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), blend? ("multiply" etc.), rename?, remove?, recursive? }): void  // unknown name = new layer; see help("layers")
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
+  frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert n empty frames before i; tags shift
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong" }): void
   view(o?: { frame?: number | "all"; rect?: Rect; scale?: number; critique?: boolean; background?: "#080707" }): Promise<{ path, width, height }>  // background replaces the checkerboard
     // aids: grid?: true | N (scale >= 4), rulers?: true, onion?: n | [before, after] ghosts; see help("view")
@@ -41,7 +42,7 @@ Rect = [x, y, w, h] | "selection". Colours are "#rgb", "#rrggbb" or "#rrggbbaa".
 
 Rules:
 - Edits go to a draft. When the program returns, each touched sprite commits as ONE undo step ("MCP: program").
-- A throw or timeout commits nothing; the result lists the discarded cels. await s.commit("label") is a checkpoint that survives a later throw.
+- A throw or timeout commits nothing; the result lists the discarded cels and layer/frame changes. await s.commit("label") is a checkpoint that survives a later throw.
 - Pixel loops belong in methods: map/rect/fill/shift run natively; a JS loop per pixel is slow.
 - Return only what you need (counts, a few rows), never whole sprites or handles.
 - view() writes a PNG and returns its path; open the file to look. Use critique: true to judge colour, values and silhouette in one image.
@@ -76,6 +77,12 @@ const TOPICS: Record<HelpTopic, string> = {
   and recolor() work the same way per cel.
 - Put parts that move independently (head, arm, effect) on their own layer: s.layer("arm") creates it.
 - s.tag("run", 0, 7, { direction: "pingpong" }) names a frame range.
+- s.frame(2, { insert: 1 }) puts one empty frame before frame 2; later frames, their cels and tags move up by one.
+  s.frame(2, { remove: true }) deletes frame 2; s.frame(0, { moveTo: 3 }) moves frame 0 so it becomes frame 3;
+  s.frame(1, { duration: 200 }) sets one frame's duration. With insert, duration applies to the new frames.
+- Tags follow Aseprite's rules: a frame inserted right after a tag's last frame joins that tag, and a tag whose
+  frames are all removed is deleted. moveTo is a remove then an insert, so a moved cel loses its links to other
+  frames. Check s.tags and fix with s.tag().
 - Check motion with s.view({ frame: "all" }): every frame side by side in one image.
 - Linked cels (made in Aseprite with Link Cels) share one image: drawing on one draws on every frame linked to it,
   and clearing all its pixels clears every linked frame, as Aseprite's pencil and eraser do. Programs cannot link cels.
@@ -86,6 +93,9 @@ const TOPICS: Record<HelpTopic, string> = {
 - If the artist changed a cel you also changed, the two edits are merged: your pixels where only you changed
   them, the artist's elsewhere; where both changed the same pixel, the artist wins. The commit entry reports
   merged (cels) and lost (your pixels the artist overrode). The merge retries at most 3 times.
+- If the artist drew on a frame your program removes (frame(i, { remove }), moveTo, or setFrames with fewer
+  frames), the commit still removes it. With extension 0.4.0 it adds the artist's changed pixels there to lost;
+  older extensions drop them without counting.
 - If the artist removed or renamed a layer you write to, the commit fails with a message; call sprite() again.
 - s.changes() lists what the artist drew since you last looked (layer, frame, rect, palette, rows).
   The first call on a sprite compares against the state your first sprite() call saw.
@@ -137,16 +147,29 @@ const TOPICS: Record<HelpTopic, string> = {
 - Lost or unsaved work: the daemon keeps automatic backup copies after each commit.
 - Keep sprites small: 16x16 to 64x64 is typical pixel art.`,
 
-  layers: `Layers and blend modes
-- s.layer("shade") adds a layer on top; { below: "body" } puts it under another. Paths name groups: "fx/glow".
+  layers: `Layers, groups and blend modes
+- s.layers() lists paths bottom to top; a group follows its children: ["body/leg", "body/arm", "body", "bg"].
+- s.layer(name) takes a path: "arm" is a top-level layer, "body/arm" is inside body. It makes the layer when
+  that path is new, even if "body/arm" exists. s.layer("body", { group: true }) makes a group;
+  s.layer("body/arm") or s.layer("arm", { parent: "body" }) makes a layer on top inside it, and running the
+  same call again finds that layer.
+- Reads and drawing (s.cel, s.cels) also take a bare name for a layer inside a group when no top-level layer has
+  it and exactly one layer does: s.cel("arm") is "body/arm". When several match, the call fails and lists the paths.
+- Move a layer (or a whole group) into a group with { parent: "body" }, to the top level with { parent: null }, and
+  under another layer with { below: "body/leg" }, which also moves it into that layer's group. The cels move with it.
+  A layer already in that place stays put and nothing is staged.
+- Groups have no cels: draw on the layers inside them. visible and rename work on a group; opacity does not,
+  because Aseprite groups have none. In view() and export() each layer inside a group blends straight onto the
+  layers below the group; a hidden group hides everything in it.
 - s.layer("shade", { blend: "multiply", opacity: 160 }) sets how the layer mixes with the layers under it.
   Modes: normal, multiply, screen, overlay, darken, lighten, color_dodge, color_burn, hard_light, soft_light,
   difference, exclusion, hue, saturation, color, luminosity, addition, subtract, divide.
 - Shading layer: paint one flat colour on a multiply layer to darken what is under it; screen or addition lightens.
   The base colours stay unchanged on their own layer, so you can change the shading later.
 - view() and export() draw each mode with Aseprite's own formulas, so they show what Aseprite shows.
-  Group layers draw their children in their own modes; the group's own blend and opacity are not drawn.
-- blend needs extension 0.4.0. visible: false hides a layer; rename: "x" renames it; remove: true deletes it.`,
+- { remove: true } removes a layer or an empty group. A group with layers inside needs
+  { remove: true, recursive: true }, which removes everything in it; or move the layers out first.
+- blend, groups, moves and frame(i, { insert, remove, moveTo }) need Aseprite extension 0.4.0.`,
 
   lib: `Saved helper code (lib / use)
 - await lib("style", code) saves code as a library (a-z, 0-9, _ and -, at most 40 characters). The code is parsed
