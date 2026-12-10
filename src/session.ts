@@ -1,6 +1,7 @@
 // The deep Sprite Session module: owns the host-side mirror of open sprites, compare-and-swap commits,
 // 3-way conflict merging, raw sprite-mode base bytes, extension version gating, and artist-change tracking
 // directly over the Link seam.
+import type { SheetLayer } from "./aseprite-json.ts";
 import { BLEND_MODES, isBlendMode } from "./blend.ts";
 import type { BlendMode } from "./blend.ts";
 import { checkCanvasSize, wholeNumber } from "./check.ts";
@@ -9,13 +10,25 @@ import { compareVersions } from "./link.ts";
 import type { Link } from "./link.ts";
 import * as R from "./raster.ts";
 import { composite } from "./render.ts";
+import {
+  listSlices,
+  moveSlices,
+  rebaseSlices,
+  slicesOp,
+  stageSlice,
+} from "./slices.ts";
+import type { DraftSlice, Slice, SliceOptions, SlicesOp } from "./slices.ts";
 import { fromRgba, luma, toRgba } from "./wire.ts";
 import type { ColorMode } from "./wire.ts";
 
 /** `${layerPath}@${frame}`, frame 0-based. */
 export type CelKey = `${string}@${number}`;
 
-export type TagDirection = "forward" | "reverse" | "pingpong";
+export type TagDirection =
+  | "forward"
+  | "reverse"
+  | "pingpong"
+  | "pingpong_reverse";
 
 /** Snapshot tags may carry any direction Aseprite knows; staged tags use TagDirection. */
 export interface Tag {
@@ -23,6 +36,8 @@ export interface Tag {
   from: number;
   to: number;
   direction: string;
+  /** "#rrggbbaa"; from extension 0.4.0 snapshots only. */
+  color?: string;
 }
 
 export interface LayerOptions {
@@ -69,7 +84,8 @@ export type Op =
   | { op: "frames.set"; count: number; durations: number[] }
   | { op: "frames.insert"; at: number; count: number; durations: number[] }
   | { op: "frames.remove"; at: number; count: number }
-  | ({ op: "tag.set" } & Tag);
+  | ({ op: "tag.set" } & Tag)
+  | SlicesOp;
 
 export interface CommitInfo {
   sprite: number;
@@ -143,7 +159,11 @@ export interface SpriteDraft {
   readonly selection: R.Rect | null;
   readonly durations: readonly number[];
   readonly tags: readonly Tag[];
+  /** The connected Aseprite's version, for export metadata. */
+  readonly asepriteVersion: string | null;
   layers: () => string[];
+  /** Paths with visibility, opacity, blend mode and group flag, bottom to top. */
+  layerInfo: () => SheetLayer[];
   frames: () => number;
   readable: (layer: string, frame: number) => Uint8Array;
   writable: (layer: string, frame: number) => Uint8Array;
@@ -158,6 +178,9 @@ export interface SpriteDraft {
     to: number,
     o?: { direction?: TagDirection }
   ) => void;
+  slice: (name: unknown, o?: SliceOptions) => void;
+  /** `caller` names the API in the extension-version error. */
+  slices: (caller?: string) => Slice[];
   resize: (
     width: number,
     height: number,
@@ -210,6 +233,7 @@ interface Structure {
   layers: Layer[];
   durations: number[];
   tags: Tag[];
+  slices: DraftSlice[];
 }
 
 interface SpriteInfo {
@@ -233,6 +257,8 @@ interface DraftState {
   structure: Structure;
   cels: Map<CelKey, CelBuf>;
   ops: Op[];
+  /** The slices as Aseprite last held them; buildPlan diffs structure.slices against them. */
+  baseSlices: DraftSlice[];
   /** The cels each frame-removing op drops, with what Aseprite held there when the draft saw it. */
   drops: WeakMap<Op, DropCheck[]>;
 }
@@ -265,6 +291,8 @@ interface SnapshotReply {
     blend: string;
   })[];
   tags: Tag[];
+  /** Missing before extension 0.4.0. */
+  slices?: Slice[];
   cels: { layer: string; frame: number; blob: number; link?: number | null }[];
 }
 
@@ -305,8 +333,15 @@ const MAX_PALETTE = 256;
 const OFF_LIST = 32;
 const COLOR_MODES = new Set<string>(["rgb", "indexed", "gray"]);
 const DITHERS = new Set<string>(["none", "ordered", "error"]);
+const SLICES_EXTENSION = "0.4.0";
+const PINGPONG_REVERSE_EXTENSION = "0.4.0";
 const AUTO_LABEL = "program";
-const TAG_DIRECTIONS = new Set<string>(["forward", "reverse", "pingpong"]);
+const TAG_DIRECTIONS = new Set<string>([
+  "forward",
+  "reverse",
+  "pingpong",
+  "pingpong_reverse",
+]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -451,6 +486,10 @@ const buildDraft = (
       path: l.path,
       visible: l.visible,
     })),
+    slices: (reply.slices ?? []).map((x) => ({
+      ...structuredClone(x),
+      from: x.name,
+    })),
     tags: reply.tags.map((t) => ({ ...t })),
   };
   const cels = new Map<CelKey, CelBuf>();
@@ -475,6 +514,7 @@ const buildDraft = (
     cels.set(celKey(c.layer, c.frame), buf);
   }
   return {
+    baseSlices: structuredClone(structure.slices),
     cels,
     drops: new WeakMap(),
     ops: [],
@@ -1161,9 +1201,10 @@ const applyStageTag = (
     throw new Error(`Tag '${name}': from (${from}) is after to (${to}).`);
   }
   if (!TAG_DIRECTIONS.has(direction)) {
-    throw new Error("Tag direction must be forward, reverse or pingpong.");
+    throw new Error(
+      "Tag direction must be forward, reverse, pingpong or pingpong_reverse."
+    );
   }
-  const tag = { direction, from, name, to };
   const i = d.structure.tags.findIndex((t) => t.name === name);
   const old = d.structure.tags[i];
   if (
@@ -1174,6 +1215,8 @@ const applyStageTag = (
   ) {
     return;
   }
+  const color = old?.color;
+  const tag = { direction, from, name, to, ...(color && { color }) };
   if (i === -1) {
     d.structure.tags.push(tag);
   } else {
@@ -1216,6 +1259,9 @@ const applyResize = (
   }
   const sel = d.sprite.selection;
   d.sprite.selection = sel && [sel[0] + r.x, sel[1] + r.y, sel[2], sel[3]];
+  // The commit's canvas.resize moves Aseprite's slices too, so the base moves with them.
+  moveSlices(d.baseSlices, r.x, r.y);
+  moveSlices(d.structure.slices, r.x, r.y);
   d.sprite.width = r.width;
   d.sprite.height = r.height;
   d.ops.push({ op: "canvas.resize", ...r });
@@ -1268,7 +1314,10 @@ const missingColors = (d: DraftState, writes: CelWrite[]): Set<string> => {
 };
 
 const buildPlan = (d: DraftState): Plan => {
-  const ops: Op[] = [...d.ops];
+  // Slices are sprite-level and diffed, not staged as ops: Aseprite gets one slices.set after every other op,
+  // so its coordinates are the ones after any canvas.resize in the list.
+  const sliceOp = slicesOp(d.baseSlices, d.structure.slices);
+  const ops: Op[] = [...d.ops, ...(sliceOp ? [sliceOp] : [])];
   const { writes, pixels } = celWrites(d);
   let { palette } = d.sprite;
   const missing =
@@ -1349,6 +1398,8 @@ const rebaseDraft = (
     }
   }
   d.ops.splice(0, applied.staged);
+  rebaseSlices(d.structure.slices);
+  d.baseSlices = structuredClone(d.structure.slices);
   d.sprite.palette = [...applied.palette];
 };
 
@@ -1497,13 +1548,17 @@ export const createSpriteStore = ({
   /** sprite id -> cel key -> RGBA this daemon last saw in Aseprite (for changes()). */
   const lastSeen = new Map<number, Map<CelKey, Uint8Array>>();
 
-  const needStructure = (feature: string): void => {
+  const needExtension = (what: string, version: string): void => {
     const { extension } = link.status();
-    if (compareVersions(extension, STRUCTURE_EXTENSION) < 0) {
+    if (compareVersions(extension, version) < 0) {
       throw new Error(
-        `${feature}: the connected Aseprite extension is ${extension ?? "unknown"}; update the Aseprite extension to ${STRUCTURE_EXTENSION}.`
+        `${what}: the connected Aseprite extension is ${extension ?? "unknown"}; update the Aseprite extension to ${version}.`
       );
     }
+  };
+
+  const needStructure = (feature: string): void => {
+    needExtension(feature, STRUCTURE_EXTENSION);
   };
 
   const directTarget = (): boolean =>
@@ -1801,6 +1856,9 @@ export const createSpriteStore = ({
     };
 
     const makeDraft = (st: { d: DraftState }): SpriteDraft => ({
+      get asepriteVersion() {
+        return link.status().aseprite ?? null;
+      },
       bounds: (layer, frame) =>
         diffRect(
           null,
@@ -1859,6 +1917,16 @@ export const createSpriteStore = ({
         }
         applyStageLayer(st.d, name, o);
       },
+      layerInfo: () =>
+        st.d.structure.layers.map(
+          ({ path, visible, opacity, blend, group }) => ({
+            blend,
+            group,
+            opacity,
+            path,
+            visible,
+          })
+        ),
       layers: () => st.d.structure.layers.map((l) => l.path),
       get name() {
         return st.d.sprite.name;
@@ -1868,12 +1936,7 @@ export const createSpriteStore = ({
       readable: (layer, frame) => readableOf(st.d, layer, frame),
       redo: (n) => history(st, "redo", n),
       resize: (width, height, o = {}) => {
-        const { extension } = link.status();
-        if (compareVersions(extension, RESIZE_EXTENSION) < 0) {
-          throw new Error(
-            `resize: the connected Aseprite extension is ${extension ?? "unknown"}; update the Aseprite extension to ${RESIZE_EXTENSION}.`
-          );
-        }
+        needExtension("resize", RESIZE_EXTENSION);
         const { d } = st;
         const { width: w, height: h } = d.sprite;
         const x = o.x ?? Math.floor((width - w) / 2);
@@ -1928,7 +1991,21 @@ export const createSpriteStore = ({
         applySetFrames(st.d, count, duration, draftBytes);
       },
       setPalette: (change) => setPalette(st, change),
+      slice: (name, o) => {
+        needExtension("slice", SLICES_EXTENSION);
+        stageSlice(st.d.structure.slices, name, o);
+      },
+      slices: (caller = "slices") => {
+        needExtension(caller, SLICES_EXTENSION);
+        return listSlices(st.d.structure.slices);
+      },
       tag: (name, from, to, o) => {
+        if (o?.direction === "pingpong_reverse") {
+          needExtension(
+            'tag direction "pingpong_reverse"',
+            PINGPONG_REVERSE_EXTENSION
+          );
+        }
         applyStageTag(st.d, name, from, to, o);
       },
       get tags() {

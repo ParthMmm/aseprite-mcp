@@ -1,0 +1,445 @@
+{
+  "scale1": {
+    "frames": [
+      {
+        "filename": "fx 0.aseprite",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "w": 16,
+          "h": 12
+        },
+        "rotated": false,
+        "trimmed": false,
+        "spriteSourceSize": {
+          "x": 0,
+          "y": 0,
+          "w": 16,
+          "h": 12
+        },
+        "sourceSize": {
+          "w": 16,
+          "h": 12
+        },
+        "duration": 100
+      },
+      {
+        "filename": "fx 1.aseprite",
+        "frame": {
+          "x": 16,
+          "y": 0,
+          "w": 16,
+          "h": 12
+        },
+        "rotated": false,
+        "trimmed": false,
+        "spriteSourceSize": {
+          "x": 0,
+          "y": 0,
+          "w": 16,
+          "h": 12
+        },
+        "sourceSize": {
+          "w": 16,
+          "h": 12
+        },
+        "duration": 150
+      },
+      {
+        "filename": "fx 2.aseprite",
+        "frame": {
+          "x": 32,
+          "y": 0,
+          "w": 16,
+          "h": 12
+        },
+        "rotated": false,
+        "trimmed": false,
+        "spriteSourceSize": {
+          "x": 0,
+          "y": 0,
+          "w": 16,
+          "h": 12
+        },
+        "sourceSize": {
+          "w": 16,
+          "h": 12
+        },
+        "duration": 100
+      }
+    ],
+    "meta": {
+      "app": "http://www.aseprite.org/",
+      "version": "1.3.18.6-x64",
+      "image": "sheet.png",
+      "format": "RGBA8888",
+      "size": {
+        "w": 48,
+        "h": 12
+      },
+      "scale": "1",
+      "frameTags": [
+        {
+          "name": "run",
+          "from": 0,
+          "to": 1,
+          "direction": "pingpong",
+          "color": "#ff0000ff"
+        },
+        {
+          "name": "idle",
+          "from": 2,
+          "to": 2,
+          "direction": "forward",
+          "color": "#000000ff"
+        }
+      ],
+      "layers": [
+        {
+          "name": "Layer 1",
+          "opacity": 255,
+          "blendMode": "normal"
+        },
+        {
+          "name": "grp"
+        },
+        {
+          "name": "child",
+          "group": "grp",
+          "opacity": 128,
+          "blendMode": "multiply"
+        }
+      ],
+      "slices": [
+        {
+          "name": "btn|a, b",
+          "color": "#0080ffff",
+          "data": "hello",
+          "keys": [
+            {
+              "frame": 0,
+              "bounds": {
+                "x": 1,
+                "y": 2,
+                "w": 10,
+                "h": 8
+              },
+              "center": {
+                "x": 2,
+                "y": 2,
+                "w": 6,
+                "h": 4
+              },
+              "pivot": {
+                "x": 5,
+                "y": 7
+              }
+            }
+          ]
+        },
+        {
+          "name": "plain",
+          "keys": [
+            {
+              "frame": 0,
+              "bounds": {
+                "x": 0,
+                "y": 0,
+                "w": 4,
+                "h": 4
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scale2": {
+    "frames": [
+      {
+        "filename": "fx 0.aseprite",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "w": 32,
+          "h": 24
+        },
+        "rotated": false,
+        "trimmed": false,
+        "spriteSourceSize": {
+          "x": 0,
+          "y": 0,
+          "w": 32,
+          "h": 24
+        },
+        "sourceSize": {
+          "w": 32,
+          "h": 24
+        },
+        "duration": 100
+      },
+      {
+        "filename": "fx 1.aseprite",
+        "frame": {
+          "x": 32,
+          "y": 0,
+          "w": 32,
+          "h": 24
+        },
+        "rotated": false,
+        "trimmed": false,
+        "spriteSourceSize": {
+          "x": 0,
+          "y": 0,
+          "w": 32,
+          "h": 24
+        },
+        "sourceSize": {
+          "w": 32,
+          "h": 24
+        },
+        "duration": 150
+      },
+      {
+        "filename": "fx 2.aseprite",
+        "frame": {
+          "x": 64,
+          "y": 0,
+          "w": 32,
+          "h": 24
+        },
+        "rotated": false,
+        "trimmed": false,
+        "spriteSourceSize": {
+          "x": 0,
+          "y": 0,
+          "w": 32,
+          "h": 24
+        },
+        "sourceSize": {
+          "w": 32,
+          "h": 24
+        },
+        "duration": 100
+      }
+    ],
+    "meta": {
+      "app": "http://www.aseprite.org/",
+      "version": "1.3.18.6-x64",
+      "image": "sheet.png",
+      "format": "RGBA8888",
+      "size": {
+        "w": 96,
+        "h": 24
+      },
+      "scale": "1",
+      "frameTags": [
+        {
+          "name": "run",
+          "from": 0,
+          "to": 1,
+          "direction": "pingpong",
+          "color": "#ff0000ff"
+        },
+        {
+          "name": "idle",
+          "from": 2,
+          "to": 2,
+          "direction": "forward",
+          "color": "#000000ff"
+        }
+      ],
+      "layers": [
+        {
+          "name": "Layer 1",
+          "opacity": 255,
+          "blendMode": "normal"
+        },
+        {
+          "name": "grp"
+        },
+        {
+          "name": "child",
+          "group": "grp",
+          "opacity": 128,
+          "blendMode": "multiply"
+        }
+      ],
+      "slices": [
+        {
+          "name": "btn|a, b",
+          "color": "#0080ffff",
+          "data": "hello",
+          "keys": [
+            {
+              "frame": 0,
+              "bounds": {
+                "x": 2,
+                "y": 4,
+                "w": 20,
+                "h": 16
+              },
+              "center": {
+                "x": 4,
+                "y": 4,
+                "w": 12,
+                "h": 8
+              },
+              "pivot": {
+                "x": 10,
+                "y": 14
+              }
+            }
+          ]
+        },
+        {
+          "name": "plain",
+          "keys": [
+            {
+              "frame": 0,
+              "bounds": {
+                "x": 0,
+                "y": 0,
+                "w": 8,
+                "h": 8
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "tagRun": {
+    "frames": [
+      {
+        "filename": "fx #run 0.aseprite",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "w": 16,
+          "h": 12
+        },
+        "rotated": false,
+        "trimmed": false,
+        "spriteSourceSize": {
+          "x": 0,
+          "y": 0,
+          "w": 16,
+          "h": 12
+        },
+        "sourceSize": {
+          "w": 16,
+          "h": 12
+        },
+        "duration": 100
+      },
+      {
+        "filename": "fx #run 1.aseprite",
+        "frame": {
+          "x": 16,
+          "y": 0,
+          "w": 16,
+          "h": 12
+        },
+        "rotated": false,
+        "trimmed": false,
+        "spriteSourceSize": {
+          "x": 0,
+          "y": 0,
+          "w": 16,
+          "h": 12
+        },
+        "sourceSize": {
+          "w": 16,
+          "h": 12
+        },
+        "duration": 150
+      }
+    ],
+    "meta": {
+      "app": "http://www.aseprite.org/",
+      "version": "1.3.18.6-x64",
+      "image": "sheet.png",
+      "format": "RGBA8888",
+      "size": {
+        "w": 32,
+        "h": 12
+      },
+      "scale": "1",
+      "frameTags": [
+        {
+          "name": "run",
+          "from": 0,
+          "to": 1,
+          "direction": "pingpong",
+          "color": "#ff0000ff"
+        },
+        {
+          "name": "idle",
+          "from": 2,
+          "to": 2,
+          "direction": "forward",
+          "color": "#000000ff"
+        }
+      ],
+      "layers": [
+        {
+          "name": "Layer 1",
+          "opacity": 255,
+          "blendMode": "normal"
+        },
+        {
+          "name": "grp"
+        },
+        {
+          "name": "child",
+          "group": "grp",
+          "opacity": 128,
+          "blendMode": "multiply"
+        }
+      ],
+      "slices": [
+        {
+          "name": "btn|a, b",
+          "color": "#0080ffff",
+          "data": "hello",
+          "keys": [
+            {
+              "frame": 0,
+              "bounds": {
+                "x": 1,
+                "y": 2,
+                "w": 10,
+                "h": 8
+              },
+              "center": {
+                "x": 2,
+                "y": 2,
+                "w": 6,
+                "h": 4
+              },
+              "pivot": {
+                "x": 5,
+                "y": 7
+              }
+            }
+          ]
+        },
+        {
+          "name": "plain",
+          "keys": [
+            {
+              "frame": 0,
+              "bounds": {
+                "x": 0,
+                "y": 0,
+                "w": 4,
+                "h": 4
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -73,13 +73,12 @@ for _, k in ipairs({
   BLEND_MODES[k:lower()] = BlendMode[k]
 end
 
-local DIRECTIONS = { forward = AniDir.FORWARD, reverse = AniDir.REVERSE, pingpong = AniDir.PING_PONG }
-local DIRECTION_NAMES = {
-  [AniDir.FORWARD] = "forward",
-  [AniDir.REVERSE] = "reverse",
-  [AniDir.PING_PONG] = "pingpong",
-  [AniDir.PING_PONG_REVERSE] = "pingpong",
+local DIRECTIONS = {
+  forward = AniDir.FORWARD, reverse = AniDir.REVERSE, pingpong = AniDir.PING_PONG,
+  pingpong_reverse = AniDir.PING_PONG_REVERSE,
 }
+local DIRECTION_NAMES = {}
+for name, dir in pairs(DIRECTIONS) do DIRECTION_NAMES[dir] = name end
 
 local function modeOf(sprite)
   return MODE_NAMES[sprite.colorMode] or fail("Unsupported colour mode in '" .. nameOf(sprite) .. "'.")
@@ -267,11 +266,28 @@ function handlers.snapshot(args)
   for _, tag in ipairs(sprite.tags) do
     tags[#tags + 1] = {
       name = tag.name, from = tag.fromFrame.frameNumber - 1, to = tag.toFrame.frameNumber - 1,
-      direction = DIRECTION_NAMES[tag.aniDir] or "forward",
+      direction = DIRECTION_NAMES[tag.aniDir] or "forward", color = hexColor(tag.color),
     }
   end
 
-  local result = { sprite = info, palette = palette, layers = layers, frames = frames, tags = tags, cels = cels }
+  -- Lua order is Aseprite's order: its sheet JSON lists slices the same way (newest first in memory, file order once reopened).
+  local slices = {}
+  for _, slice in ipairs(sprite.slices) do
+    local b = slice.bounds
+    local s = { name = slice.name, bounds = { b.x, b.y, b.width, b.height } }
+    local c = slice.center
+    if c then s.center = { c.x, c.y, c.width, c.height } end
+    local p = slice.pivot
+    if p then s.pivot = { p.x, p.y } end
+    local color = hexColor(slice.color)
+    if color ~= "#00000000" then s.color = color end
+    if slice.data ~= "" then s.data = slice.data end
+    slices[#slices + 1] = s
+  end
+
+  local result = {
+    sprite = info, palette = palette, layers = layers, frames = frames, tags = tags, slices = slices, cels = cels,
+  }
   if not sprite.selection.isEmpty then
     local b = sprite.selection.bounds
     result.selection = { b.x, b.y, b.width, b.height }
@@ -480,6 +496,40 @@ ops["tag.set"] = function(sprite, op)
     tag.name = op.name
   end
   tag.aniDir = dir
+end
+
+local function rect(r)
+  return Rectangle(r[1], r[2], r[3], r[4])
+end
+
+-- pivot = nil stores 0,0; Aseprite's own "no pivot" value is INT_MIN, INT_MIN (SliceKey::NoPivot).
+local NO_PIVOT = Point(-2147483648, -2147483648)
+
+local function writeSlice(sprite, slice, s)
+  slice = slice or sprite:newSlice(rect(s.bounds))
+  slice.name = s.name
+  slice.bounds = rect(s.bounds)
+  slice.center = s.center and rect(s.center) or nil
+  slice.pivot = s.pivot and Point(s.pivot[1], s.pivot[2]) or NO_PIVOT
+  slice.color = s.color and parseColor(s.color) or Color { r = 0, g = 0, b = 0, a = 0 }
+  slice.data = s.data or ""
+end
+
+-- Every target resolves before any change, so renames that swap names apply cleanly.
+ops["slices.set"] = function(sprite, op)
+  local function find(name)
+    for _, slice in ipairs(sprite.slices) do
+      if slice.name == name then return slice end
+    end
+    structure("slice '" .. tostring(name) .. "' does not exist")
+  end
+  local removed, targets = {}, {}
+  for i, name in ipairs(op.remove or {}) do removed[i] = find(name) end
+  for i, s in ipairs(op.set or {}) do
+    if s.from ~= nil then targets[i] = find(s.from) end
+  end
+  for _, slice in ipairs(removed) do sprite:deleteSlice(slice) end
+  for i, s in ipairs(op.set or {}) do writeSlice(sprite, targets[i], s) end
 end
 
 ops["palette.append"] = function(sprite, op)

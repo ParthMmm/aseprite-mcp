@@ -229,7 +229,7 @@ help(topic?): string
 - `lib` saves, reads or lists helper code. See [Saved helper code](#saved-helper-code).
 - `help` has the topics `maps`, `animation`, `layers`, `critique`, `view`, `conflicts`, `files`, `export`, `lib` and `palette`.
 
-A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `frame(index, opts)`, `tag(name, from, to, opts)`, `view(opts)`, `resize(width, height, opts)`, `palette()`, `setPalette(colors, opts)`, `setColorMode(mode, opts)`, `quantize(colors, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
+A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `frame(index, opts)`, `tag(name, from, to, opts)`, `slice(name, opts)`, `slices()`, `view(opts)`, `resize(width, height, opts)`, `palette()`, `setPalette(colors, opts)`, `setColorMode(mode, opts)`, `quantize(colors, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
 
 `layer(name, { blend })` sets a layer's blend mode: one of Aseprite's modes in lowercase, such as `"multiply"`, `"screen"`, `"overlay"` or `"color_dodge"` (all 19 are in `help("layers")`). Views and exports draw each mode with Aseprite's own formulas. It needs extension `0.4.0`.
 
@@ -259,6 +259,8 @@ Rules:
 - `s.layer("body", { group: true })` makes a group. `s.layer("body/arm")` or `s.layer("arm", { parent: "body" })` makes a layer inside it. `{ parent: "body" }`, `{ parent: null }` and `{ below: "body/leg" }` move an existing layer, with its cels, into a group, to the top level or under another layer. In `s.layer()` a name without `/` is a top-level layer. `s.cel("arm")` and `s.cels("arm")` find `"body/arm"` when no top-level layer is called `"arm"` and only one layer has that name; when several do, the call fails and lists their paths. Groups have no cels and no opacity. In `view()` and `export()`, each layer inside a group blends straight onto the layers below the group, and a hidden group hides its layers. Removing a group that holds layers needs `{ remove: true, recursive: true }`.
 - `s.frame(2, { insert: 1 })` inserts an empty frame before frame 2, and later frames, cels and tags move up. `{ remove: true }` deletes a frame, `{ moveTo: 3 }` moves it, and `{ duration: 120 }` sets its duration. Tags follow Aseprite: a frame inserted right after a tag's last frame joins the tag, and a tag that loses all its frames is deleted.
 - Groups, layer moves and `frame()` with `insert`, `remove` or `moveTo` need extension 0.4.0 or later.
+- `s.slice("button", { bounds: [0, 0, 16, 8], center: [3, 3, 10, 2], pivot: [8, 8] })` creates or changes an Aseprite slice. `center` (the 9-patch center) and `pivot` are relative to `bounds`, and `center` must fit inside it. Other options are `color`, `data`, `rename` and `remove: true`; `null` clears `center`, `pivot`, `color` or `data`. `s.slices()` lists `{ name, bounds, center?, pivot?, color?, data? }`. Slices are sprite-level: one key at frame 0. `s.slices()` keeps Aseprite's order, where a new slice comes first until the file is saved and reopened. Both need extension 0.4.0 or later.
+- `s.tag(name, from, to, { direction })` takes `"forward"`, `"reverse"`, `"pingpong"` or `"pingpong_reverse"`. `"pingpong_reverse"` needs extension 0.4.0 or later.
 
 ### Palette, color mode and quantize
 
@@ -314,6 +316,7 @@ return await s.export("slime", { scale: 4, gif: true, columns: 4 });
 - `slime.json` gives each frame's `x`, `y`, `w`, `h` and `duration` in milliseconds, the tags with `from`, `to` and `direction`, the sheet `size` and the `scale`.
 - `slime.gif` loops and keeps the frame durations. It has one transparent color and at most 255 other colors.
 - `tag: "idle"` exports only that tag's frames. `sheet: false` writes only the GIF.
+- `json: "aseprite"` writes Aseprite's own JSON-array data instead, the same as `aseprite -b --sheet --data --format json-array --list-tags --list-slices --list-layers`, so game-engine importers can read it: `frames` with `filename`, `frame`, `sourceSize` and `duration`, and `meta` with `frameTags`, the visible `layers` and the `slices`. Slice bounds, centers and pivots scale with `scale`. As in Aseprite, `meta.scale` is `"1"` and `frameTags` keep the sprite's frame numbers when you export one tag. One field differs: `meta.version` lacks the build suffix Aseprite adds (`1.3.18.6`, not `1.3.18.6-x64`). It needs extension 0.4.0 or later.
 
 `image(path)` loads a PNG, such as a reference drawing, as pixels. It returns `{ image, width, height }` with `read(opts)`, `colors(max)` and `downscale(factor)`. `downscale(4)` turns art drawn at 4x back into one pixel per block. To paste it into a cel, pass the handle (or `{ image: ref.image }`): `c.copy(ref, { x: 8, y: 8 })`. The decoder reads 8-bit PNGs and palette PNGs; it refuses interlaced and 16-bit files.
 
@@ -363,8 +366,10 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | `src/daemon.ts` | HTTP MCP server, loopback/tailnet/remote bearer auth, and `/health` + `/shutdown` |
 | `src/program.ts` | `psychoscript` sandbox runtime and the `execute` tool API |
 | `src/session.ts` | Sprite Session over `Link` (drafts, diffs, compare-and-swap commits, conflict merges, artist changes) |
+| `src/slices.ts` | Slice staging, checks and the commit op |
 | `src/link.ts`, `src/wire.ts` | Authenticated WebSocket transport and binary frame protocol |
 | `src/render.ts`, `src/codecs.ts` | Compositing, Views, Critique Sheets, sprite sheet/GIF export, and PNG/GIF codecs |
+| `src/aseprite-json.ts` | Aseprite's own JSON-array sprite sheet data for `export({ json: "aseprite" })` |
 | `src/raster.ts`, `src/color.ts` | Native pixel drawing operations and OKLCH/hex color math |
 | `src/files.ts`, `src/library.ts` | Injectable `Workspace` storage (path sandboxing, tokens, views, backups, palettes) and saved libraries |
 | `src/tailnet.ts` | Tailscale Serve integration and LAN/tailnet address discovery |

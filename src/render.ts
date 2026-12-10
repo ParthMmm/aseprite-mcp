@@ -1,5 +1,7 @@
 // Deep Sprite Rendering & Export module: layer compositing, upscaled views, critique sheets,
 // sprite-sheet layouts, and export artifact assembly. Binary PNG/GIF encoding lives in codecs.ts.
+import { asepriteSheetJson } from "./aseprite-json.ts";
+import type { AsepriteSheetInput } from "./aseprite-json.ts";
 import { blendInto } from "./blend.ts";
 import type { BlendMode } from "./blend.ts";
 import { wholeNumber } from "./check.ts";
@@ -25,7 +27,13 @@ export interface ExportTag {
   from: number;
   to: number;
   direction: string;
+  color?: string;
 }
+/** What Aseprite's own sheet JSON needs beyond the frames; given, the sheet JSON takes Aseprite's shape. */
+export type AsepriteSheetMeta = Pick<
+  AsepriteSheetInput,
+  "title" | "version" | "layers" | "slices"
+>;
 export interface ExportInput {
   frames: readonly Canvas[];
   durations: readonly number[];
@@ -36,6 +44,7 @@ export interface ExportInput {
   sheet?: boolean;
   gif?: boolean;
   columns?: number;
+  aseprite?: AsepriteSheetMeta;
 }
 export interface BuiltExport {
   frames: number;
@@ -898,6 +907,7 @@ export const buildSpriteExport = ({
   sheet = true,
   gif = false,
   columns: rawColumns,
+  aseprite,
 }: ExportInput): BuiltExport => {
   if (!sheet && !gif) {
     throw new Error("export: sheet and gif are both false; nothing to write.");
@@ -918,26 +928,39 @@ export const buildSpriteExport = ({
   if (sheet) {
     const columns = wholeOption("columns", rawColumns, scaled.length);
     const { sheet: cv, cells } = gridSheet(scaled, columns);
-    const data = {
-      frames: cells.map(([x, y], n) => ({
-        duration: durations[indices[n]],
-        h: height,
-        w: width,
-        x,
-        y,
-      })),
-      image: sheetImageName,
-      scale,
-      size: { h: cv.height, w: cv.width },
-      tags: tags
-        .filter((t) => t.from >= from && t.to <= to)
-        .map((t) => ({
-          direction: t.direction,
-          from: t.from - from,
-          name: t.name,
-          to: t.to - from,
-        })),
-    };
+    const data = aseprite
+      ? asepriteSheetJson({
+          ...aseprite,
+          cells,
+          durations: indices.map((f) => durations[f]),
+          height,
+          image: sheetImageName,
+          scale,
+          size: { h: cv.height, w: cv.width },
+          tags,
+          width,
+          ...(typeof tag === "string" && { tag }),
+        })
+      : {
+          frames: cells.map(([x, y], n) => ({
+            duration: durations[indices[n]],
+            h: height,
+            w: width,
+            x,
+            y,
+          })),
+          image: sheetImageName,
+          scale,
+          size: { h: cv.height, w: cv.width },
+          tags: tags
+            .filter((t) => t.from >= from && t.to <= to)
+            .map((t) => ({
+              direction: t.direction,
+              from: t.from - from,
+              name: t.name,
+              to: t.to - from,
+            })),
+        };
     out.sheetPng = encodePng(cv.width, cv.height, cv.data);
     out.sheetJson = `${JSON.stringify(data, null, 2)}\n`;
   }

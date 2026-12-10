@@ -1,0 +1,146 @@
+// Aseprite's own JSON-array sprite sheet data, as `aseprite -b --sheet --data --format json-array --list-tags
+// --list-slices --list-layers` writes it, so game-engine importers can read export({ json: "aseprite" }).
+import type { Rect } from "./raster.ts";
+import type { Slice } from "./slices.ts";
+
+export interface SheetLayer {
+  path: string;
+  visible: boolean;
+  opacity: number;
+  blend: string;
+  group: boolean;
+}
+
+export interface SheetTag {
+  name: string;
+  from: number;
+  to: number;
+  direction: string;
+  color?: string;
+}
+
+export interface AsepriteSheetInput {
+  /** The sprite's file name, such as "slime.aseprite"; frame file names derive from it. */
+  title: string;
+  /** Set when one tag was exported: file names then carry "#tag". */
+  tag?: string;
+  image: string;
+  version: string | null;
+  scale: number;
+  /** One frame's size in the sheet, already scaled. */
+  width: number;
+  height: number;
+  size: { w: number; h: number };
+  cells: readonly (readonly [x: number, y: number])[];
+  durations: readonly number[];
+  /** Every tag in the sprite, with sprite frame numbers: Aseprite lists them all even for a one-tag sheet. */
+  tags: readonly SheetTag[];
+  /** Bottom to top; a group follows its children. */
+  layers: readonly SheetLayer[];
+  slices: readonly Slice[];
+}
+
+const APP = "http://www.aseprite.org/";
+// Aseprite writes this for tags it gave no colour (new tags from scripts).
+const DEFAULT_TAG_COLOR = "#000000ff";
+
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const box = ([x, y, w, h]: Rect, k: number): Box => ({
+  h: h * k,
+  w: w * k,
+  x: x * k,
+  y: y * k,
+});
+
+const frameName = (
+  title: string,
+  tag: string | undefined,
+  n: number,
+  count: number
+): string => {
+  const dot = title.lastIndexOf(".");
+  const stem = dot > 0 ? title.slice(0, dot) : title;
+  // Aseprite's "{title} {frame}.{extension}" leaves the dot for an unsaved sprite: "Sprite 0.".
+  const ext = dot > 0 ? title.slice(dot) : ".";
+  const tagPart = tag === undefined ? "" : ` #${tag}`;
+  const framePart = count > 1 ? ` ${n}` : "";
+  return `${stem}${tagPart}${framePart}${ext}`;
+};
+
+/** Visible layers bottom to top as Aseprite lists them: a group before its children, hidden branches left out. */
+const sheetLayers = (layers: readonly SheetLayer[]): object[] => {
+  const out: object[] = [];
+  const walk = (parent: string): void => {
+    for (const l of layers) {
+      const at = l.path.lastIndexOf("/");
+      if ((at === -1 ? "" : l.path.slice(0, at)) !== parent || !l.visible) {
+        continue;
+      }
+      const name = l.path.slice(at + 1);
+      out.push({
+        name,
+        ...(parent && { group: parent.slice(parent.lastIndexOf("/") + 1) }),
+        ...(!l.group && { blendMode: l.blend, opacity: l.opacity }),
+      });
+      if (l.group) {
+        walk(l.path);
+      }
+    }
+  };
+  walk("");
+  return out;
+};
+
+const sheetSlice = (s: Slice, k: number): object => ({
+  name: s.name,
+  ...(s.color !== undefined && { color: s.color }),
+  ...(s.data !== undefined && { data: s.data }),
+  keys: [
+    {
+      bounds: box(s.bounds, k),
+      frame: 0,
+      ...(s.center && { center: box(s.center, k) }),
+      ...(s.pivot && { pivot: { x: s.pivot[0] * k, y: s.pivot[1] * k } }),
+    },
+  ],
+});
+
+/** Aseprite's json-array data. meta.scale is "1" as in Aseprite's CLI: the frames are already scaled. */
+export const asepriteSheetJson = (o: AsepriteSheetInput): object => {
+  const k = o.scale;
+  const whole = { h: o.height, w: o.width };
+  return {
+    frames: o.cells.map(([x, y], n) => ({
+      duration: o.durations[n],
+      filename: frameName(o.title, o.tag, n, o.cells.length),
+      frame: { ...whole, x, y },
+      rotated: false,
+      sourceSize: whole,
+      spriteSourceSize: { ...whole, x: 0, y: 0 },
+      trimmed: false,
+    })),
+    meta: {
+      app: APP,
+      format: "RGBA8888",
+      frameTags: o.tags.map((t) => ({
+        color: t.color ?? DEFAULT_TAG_COLOR,
+        direction: t.direction,
+        from: t.from,
+        name: t.name,
+        to: t.to,
+      })),
+      image: o.image,
+      layers: sheetLayers(o.layers),
+      scale: "1",
+      size: o.size,
+      slices: o.slices.map((s) => sheetSlice(s, k)),
+      version: o.version ?? "unknown",
+    },
+  };
+};

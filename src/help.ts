@@ -19,7 +19,9 @@ Sprite { id, name, width, height, colorMode
   layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), blend? ("multiply" etc.), rename?, remove?, recursive? }): void  // unknown name = new layer; see help("layers")
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
   frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert n empty frames before i; tags shift
-  tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong" }): void
+  tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
+  slice(name, o?: { bounds?: Rect, center?: Rect, pivot?: [x, y], color?, data?, rename?, remove? }): void  // unknown name = new slice; see help("export")
+  slices(): { name, bounds, center?, pivot?, color?, data? }[]
   view(o?: { frame?: number | "all"; rect?: Rect; scale?: number; critique?: boolean; background?: "#080707" }): Promise<{ path, width, height }>  // background replaces the checkerboard
     // aids: grid?: true | N (scale >= 4), rulers?: true, onion?: n | [before, after] ghosts; see help("view")
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
@@ -30,7 +32,7 @@ Sprite { id, name, width, height, colorMode
   undo(n = 1): Promise<void>; redo(n = 1): Promise<void>
   changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // the artist's edits since you last looked
   save(nameOrPath?): Promise<string>  // save("slime") -> ~/Pictures/aseprite-mcp/slime.aseprite
-  export(name, o?: { scale?, tag?, sheet? = true, gif?, columns? }): Promise<{ sheet?, json?, gif?, frames, width, height }> }  // sprite sheet PNG + JSON, GIF
+  export(name, o?: { scale?, tag?, sheet? = true, gif?, columns?, json?: "aseprite" }): Promise<{ sheet?, json?, gif?, frames, width, height }> }  // sprite sheet PNG + JSON, GIF
 Cel { layer, frame
   map(palette, rows, o?: { x?, y?, flip?: "h"|"v"|"hv" }): number  // one char per pixel; "." and " " skip; "#00000000" erases
   px(points: [x, y, color][]): number; line(x0, y0, x1, y1, color): number
@@ -80,7 +82,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - for (const c of s.cels("body")) c.shift(0, c.frame % 2) moves one layer per frame; copy(), map() with x/y,
   and recolor() work the same way per cel.
 - Put parts that move independently (head, arm, effect) on their own layer: s.layer("arm") creates it.
-- s.tag("run", 0, 7, { direction: "pingpong" }) names a frame range.
+- s.tag("run", 0, 7, { direction: "pingpong" }) names a frame range. "pingpong_reverse" needs extension 0.4.0.
 - s.frame(2, { insert: 1 }) puts one empty frame before frame 2; later frames, their cels and tags move up by one.
   s.frame(2, { remove: true }) deletes frame 2; s.frame(0, { moveTo: 3 }) moves frame 0 so it becomes frame 3;
   s.frame(1, { duration: 200 }) sets one frame's duration. With insert, duration applies to the new frames.
@@ -132,6 +134,17 @@ const TOPICS: Record<HelpTopic, string> = {
   neighbour). The sheet puts frames left to right in one row; columns: 4 wraps it into a grid.
 - tag: "idle" exports only that tag's frames. sheet: false skips the PNG and JSON.
 - The JSON lists frames ({ x, y, w, h, duration } in ms), tags ({ name, from, to, direction }), size and scale.
+- json: "aseprite" writes Aseprite's own json-array data instead, for game engines: frames ({ filename, frame,
+  sourceSize, duration, ... }) and meta { frameTags, layers, slices, size, scale: "1" }. Slice bounds, center and
+  pivot are multiplied by scale. Like Aseprite, frameTags keep sprite frame numbers even with tag. Needs extension 0.4.0.
+  meta.version lacks the build suffix Aseprite adds ("1.3.18.6", not "1.3.18.6-x64").
+- Slices: s.slice("button", { bounds: [0, 0, 16, 8], center: [3, 3, 10, 2], pivot: [8, 8], color: "#0080ff", data: "ui" })
+  creates the slice or changes the given fields. center (the 9-patch middle) and pivot are relative to bounds; center
+  must fit inside bounds. null clears center, pivot, color or data. rename: "new name"; remove: true deletes it.
+  s.slices() lists them; center, pivot, color and data appear only when set. A slice has one key (frame 0):
+  per-frame slice keys are not supported. Names are free text ("a|b, c" works); with duplicate names the first wins.
+  Order is Aseprite's: a new slice comes first until the file is saved and reopened.
+  resize() moves slices with the art. Needs extension 0.4.0.
 - The GIF loops, keeps each frame's duration (rounded to 10 ms, at least 20 ms) and has one transparent colour:
   alpha below 128 becomes transparent. More than 255 colours is an error; use fewer colours or the sheet only.
 - const ref = await image("ref.png") loads a PNG from the sprites folder or an absolute path (8-bit, not

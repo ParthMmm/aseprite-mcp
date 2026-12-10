@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { decodePng } from "../src/codecs.ts";
@@ -389,4 +390,69 @@ test("buildSpriteExport builds scaled grid sheet JSON/PNG, GIF, and slices by ta
       }),
     /no tag 'missing'/u
   );
+});
+
+test("json: aseprite matches the Aseprite CLI's json-array data field for field", () => {
+  // test/fixtures/aseprite-sheet.json is `aseprite -b fx.aseprite [--scale 2 | --tag run] --sheet sheet.png
+  // --data x.json --format json-array --list-tags --list-slices --list-layers` from Aseprite 1.3.18.
+  const cli = JSON.parse(
+    readFileSync(
+      new URL("fixtures/aseprite-sheet.json", import.meta.url),
+      "utf-8"
+    )
+  );
+  const frames = [0, 1, 2].map(() => ({
+    data: new Uint8Array(16 * 12 * 4),
+    height: 12,
+    width: 16,
+  }));
+  const tags = [
+    {
+      color: "#ff0000ff",
+      direction: "pingpong",
+      from: 0,
+      name: "run",
+      to: 1,
+    },
+    { color: "#000000ff", direction: "forward", from: 2, name: "idle", to: 2 },
+  ];
+  const layer = { blend: "normal", group: false, opacity: 255, visible: true };
+  const aseprite = {
+    layers: [
+      { ...layer, path: "Layer 1" },
+      { ...layer, blend: "multiply", opacity: 128, path: "grp/child" },
+      { ...layer, group: true, path: "grp" },
+      { ...layer, path: "hidden", visible: false },
+    ],
+    slices: [
+      {
+        bounds: [1, 2, 10, 8] as [number, number, number, number],
+        center: [2, 2, 6, 4] as [number, number, number, number],
+        color: "#0080ffff",
+        data: "hello",
+        name: "btn|a, b",
+        pivot: [5, 7] as [number, number],
+      },
+      {
+        bounds: [0, 0, 4, 4] as [number, number, number, number],
+        name: "plain",
+      },
+    ],
+    title: "fx.aseprite",
+    version: "1.3.18.6-x64",
+  };
+  const build = (o: { scale?: number; tag?: string }) =>
+    JSON.parse(
+      buildSpriteExport({
+        aseprite,
+        durations: [100, 150, 100],
+        frames,
+        sheetImageName: "sheet.png",
+        tags,
+        ...o,
+      }).sheetJson ?? ""
+    );
+  assert.deepEqual(build({}), cli.scale1);
+  assert.deepEqual(build({ scale: 2 }), cli.scale2);
+  assert.deepEqual(build({ tag: "run" }), cli.tagRun);
 });

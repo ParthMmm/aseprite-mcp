@@ -5,6 +5,7 @@ import type { Link, LinkReply, LinkStatus } from "../src/link.ts";
 import type { Rect } from "../src/raster.ts";
 import { moveCanvas } from "../src/session.ts";
 import type { Op, Tag, WireCheck } from "../src/session.ts";
+import type { Slice } from "../src/slices.ts";
 import { fromRgba, toRgba } from "../src/wire.ts";
 import type { ColorMode } from "../src/wire.ts";
 
@@ -29,6 +30,7 @@ interface State {
   layers: FakeLayer[];
   frames: { duration: number }[];
   tags: Tag[];
+  slices: Slice[];
   /** Stored as raw sprite-mode bytes (4 bpp rgb, 2 bpp gray, 1 bpp indexed). */
   cels: Map<string, Uint8Array>;
   /** Optional link groups: cel key -> canonical frame number in that layer. */
@@ -125,6 +127,7 @@ const clone = (s: State): State => ({
   layers: s.layers.map((l) => ({ ...l })),
   links: new Map(s.links),
   palette: [...s.palette],
+  slices: structuredClone(s.slices),
   tags: s.tags.map((t) => ({ ...t })),
 });
 const key = (layer: string, frame: number): string => `${layer}@${frame}`;
@@ -239,6 +242,14 @@ const resizeState = (
       s.cels.delete(k);
     }
   }
+  for (const x of s.slices) {
+    x.bounds = [
+      x.bounds[0] + op.x,
+      x.bounds[1] + op.y,
+      x.bounds[2],
+      x.bounds[3],
+    ];
+  }
   s.width = op.width;
   s.height = op.height;
 };
@@ -299,6 +310,30 @@ const moveLayer = (
   }
 };
 
+const setSlices = (s: State, op: Extract<Op, { op: "slices.set" }>): void => {
+  const named = (name: string): Slice => {
+    const found = s.slices.find((x) => x.name === name);
+    if (!found) {
+      throw new StructureError(`slice '${name}' does not exist`);
+    }
+    return found;
+  };
+  const removed = new Set(op.remove.map(named));
+  const targets = op.set.map((x) =>
+    x.from === undefined ? null : named(x.from)
+  );
+  s.slices = s.slices.filter((x) => !removed.has(x));
+  for (const [i, { from: _from, ...next }] of op.set.entries()) {
+    const target = targets[i];
+    if (target) {
+      s.slices[s.slices.indexOf(target)] = next;
+    } else {
+      // Like Aseprite in memory: the newest slice comes first.
+      s.slices.unshift(next);
+    }
+  }
+};
+
 const frameOp = (
   s: State,
   op: Extract<Op, { op: "frames.insert" | "frames.remove" }>
@@ -314,6 +349,25 @@ const frameOp = (
   }
   for (let i = 0; i < op.count; i += 1) {
     removeFrame(s, op.at);
+  }
+};
+
+const setLayer = (
+  s: State,
+  op: Extract<Op, { op: "layer.set" }>,
+  l: FakeLayer
+): void => {
+  if (op.visible !== undefined) {
+    l.visible = op.visible;
+  }
+  if (op.opacity !== undefined) {
+    l.opacity = op.opacity;
+  }
+  if (op.blend !== undefined) {
+    l.blend = op.blend;
+  }
+  if (op.rename !== undefined) {
+    renameLayer(s, l, op.rename);
   }
 };
 
@@ -335,19 +389,7 @@ const applyOp = (s: State, op: Op) => {
       return;
     }
     case "layer.set": {
-      const l = find(op.path);
-      if (op.visible !== undefined) {
-        l.visible = op.visible;
-      }
-      if (op.opacity !== undefined) {
-        l.opacity = op.opacity;
-      }
-      if (op.blend !== undefined) {
-        l.blend = op.blend;
-      }
-      if (op.rename !== undefined) {
-        renameLayer(s, l, op.rename);
-      }
+      setLayer(s, op, find(op.path));
       return;
     }
     case "layer.remove": {
@@ -388,6 +430,10 @@ const applyOp = (s: State, op: Op) => {
       } else {
         s.tags[i] = tag;
       }
+      return;
+    }
+    case "slices.set": {
+      setSlices(s, op);
       return;
     }
     case "palette.append": {
@@ -621,6 +667,7 @@ export const createFakeLink = ({
         palette: colorMode === "indexed" ? ["#00000000"] : [],
         path: null,
         selection: null,
+        slices: [],
         tags: [],
         transparentIndex: 0,
         width,
@@ -702,6 +749,7 @@ export const createFakeLink = ({
         frames: s.frames.map((f) => ({ ...f })),
         layers: s.layers.map((l) => ({ ...l })),
         palette: [...s.palette],
+        slices: structuredClone(s.slices),
         sprite: {
           colorMode,
           height,
@@ -790,6 +838,7 @@ export const createFakeLink = ({
     },
     sprite: byId,
     status: (): LinkStatus => ({
+      aseprite: "1.3.18-x64",
       connected: true,
       error: null,
       extension,

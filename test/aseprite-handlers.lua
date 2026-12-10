@@ -107,7 +107,7 @@ case("commit is one undo step and redo restores it", function()
   check(r.applied, "applied")
   local after = snap(id)
   same(after.result.frames, { { duration = 80 }, { duration = 120 } }, "durations")
-  same(after.result.tags, { { name = "walk", from = 0, to = 1, direction = "pingpong" } }, "tags")
+  same(after.result.tags, { { name = "walk", from = 0, to = 1, direction = "pingpong", color = "#000000ff" } }, "tags")
   check(celBytes(after, "Top", 1) == px, "second frame written")
   same(call("history", { action = "undo", steps = 1 }), { done = "undo", steps = 1 }, "history reply")
   same(snap(id), before, "one undo restores everything")
@@ -382,8 +382,8 @@ case("frames.insert and frames.remove shift cels and tags the way Aseprite does"
   for i, f in ipairs(s.result.frames) do d[i] = f.duration end
   same(d, { 100, 100, 50, 60, 100, 100 }, "durations")
   same(s.result.tags, {
-    { name = "a", from = 0, to = 3, direction = "forward" },
-    { name = "b", from = 4, to = 5, direction = "forward" },
+    { name = "a", from = 0, to = 3, direction = "forward", color = "#000000ff" },
+    { name = "b", from = 4, to = 5, direction = "forward", color = "#000000ff" },
   }, "a grows over the new frames, b shifts")
   check(celBytes(s, "Layer 1", 4) == px(RED), "the old frame 2 cel is now on frame 4")
   check(celBytes(s, "Layer 1", 2) == px(BLUE), "the write landed on the new frame")
@@ -392,7 +392,7 @@ case("frames.insert and frames.remove shift cels and tags the way Aseprite does"
   check(r.applied, "remove: " .. tostring(r.message))
   s = snap(id)
   check(#s.result.frames == 4 and celBytes(s, "Layer 1", 4) == nil, "frames 4-5 removed")
-  same(s.result.tags, { { name = "a", from = 0, to = 3, direction = "forward" } }, "b had no frames left")
+  same(s.result.tags, { { name = "a", from = 0, to = 3, direction = "forward", color = "#000000ff" } }, "b had no frames left")
 
   r = call("commit", { sprite = id, label = "all", ops = { { op = "frames.remove", at = 0, count = 4 } }, writes = {} })
   check(r.reason == "structure", "cannot remove every frame")
@@ -672,6 +672,126 @@ local function blendFixture()
 end
 
 local results = {}
+local function slicesOp(remove, set)
+  return { op = "slices.set", remove = remove, set = set }
+end
+
+case("slices.set creates, snapshots, renames, clears and removes slices in one undo step each", function()
+  local id = call("new_sprite", { width = 16, height = 16 }).spriteId
+  local r = call("commit", { sprite = id, label = "slices", ops = { slicesOp({}, {
+    { name = "btn|a, b", bounds = { 1, 2, 10, 8 }, center = { 2, 2, 6, 4 }, pivot = { 5, 7 }, color = "#0080ffff", data = "hi" },
+    { name = "plain", bounds = { 0, 0, 4, 4 } },
+  }) } })
+  check(r.applied, "applied")
+  local slices = snap(id).result.slices
+  same(slices, {
+    { name = "plain", bounds = { 0, 0, 4, 4 } },
+    { name = "btn|a, b", bounds = { 1, 2, 10, 8 }, center = { 2, 2, 6, 4 }, pivot = { 5, 7 }, color = "#0080ffff", data = "hi" },
+  }, "snapshot slices, newest first as Aseprite lists them in memory")
+  r = call("commit", { sprite = id, label = "edit", ops = { slicesOp({ "plain" }, {
+    { from = "btn|a, b", name = "b", bounds = { 1, 2, 10, 8 } },
+  }) } })
+  check(r.applied, "edit applied")
+  same(snap(id).result.slices, { { name = "b", bounds = { 1, 2, 10, 8 } } }, "pivot, centre, colour and data cleared")
+  call("history", { action = "undo", steps = 1 })
+  same(snap(id).result.slices, slices, "one undo restores the slices")
+end)
+
+case("slices.set resolves every target first, so swapped names land on the right slices", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  call("commit", { sprite = id, label = "two", ops = { slicesOp({}, {
+    { name = "a", bounds = { 0, 0, 1, 1 } }, { name = "b", bounds = { 0, 0, 2, 2 } },
+  }) } })
+  call("commit", { sprite = id, label = "swap", ops = { slicesOp({}, {
+    { from = "a", name = "b", bounds = { 0, 0, 1, 1 } }, { from = "b", name = "a", bounds = { 0, 0, 2, 2 } },
+  }) } })
+  same(snap(id).result.slices, {
+    { name = "a", bounds = { 0, 0, 2, 2 } }, { name = "b", bounds = { 0, 0, 1, 1 } },
+  }, "swapped")
+end)
+
+case("slices.set on a missing slice is a structure failure and changes nothing", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  local r = call("commit", { sprite = id, label = "bad", ops = { slicesOp({}, {
+    { name = "new", bounds = { 0, 0, 1, 1 } }, { from = "gone", name = "x", bounds = { 0, 0, 1, 1 } },
+  }) } })
+  same(r, { applied = false, reason = "structure", message = "slice 'gone' does not exist" }, "reply")
+  same(snap(id).result.slices, {}, "no slices")
+end)
+
+-- Slice names in the order Aseprite's own sheet export lists them.
+local function exportedSliceNames(sprite, name)
+  app.activeSprite = sprite
+  local data = app.fs.joinPath(dir, name .. ".json")
+  app.command.ExportSpriteSheet {
+    ui = false, type = SpriteSheetType.HORIZONTAL, textureFilename = app.fs.joinPath(dir, name .. ".png"),
+    dataFilename = data, dataFormat = SpriteSheetDataFormat.JSON_ARRAY, listSlices = true,
+  }
+  local f = io.open(data, "r")
+  local meta = json.decode(f:read("a")).meta
+  f:close()
+  local names = {}
+  for i, slice in ipairs(meta.slices) do names[i] = slice.name end
+  return names
+end
+
+local function snapSliceNames(ref)
+  local names = {}
+  for i, slice in ipairs(snap(ref).result.slices) do names[i] = slice.name end
+  return names
+end
+
+case("snapshot lists slices in Aseprite's export order, in memory and reopened from disk", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  call("commit", { sprite = id, label = "one", ops = { slicesOp({}, { { name = "first", bounds = { 0, 0, 1, 1 } } }) } })
+  call("commit", { sprite = id, label = "two", ops = { slicesOp({}, { { name = "second", bounds = { 0, 0, 2, 2 } } }) } })
+  local memory = snapSliceNames(id)
+  same(memory, { "second", "first" }, "in memory")
+  same(memory, exportedSliceNames(app.activeSprite, "order-memory"), "in memory matches Aseprite's export")
+  local path = app.fs.joinPath(dir, "order.aseprite")
+  call("backup", { sprite = id, path = path })
+  local reopened = call("open", { path = path }).id
+  local disk = snapSliceNames(reopened)
+  same(disk, { "first", "second" }, "reopened")
+  same(disk, exportedSliceNames(app.activeSprite, "order-disk"), "reopened matches Aseprite's export")
+end)
+
+case("clearing a pivot keeps the slice and its user properties", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  call("commit", { sprite = id, label = "s", ops = { slicesOp({}, { { name = "s", bounds = { 0, 0, 4, 4 }, pivot = { 1, 2 } } }) } })
+  local sprite = app.activeSprite
+  local slice = sprite.slices[1]
+  slice.properties.hp = 3
+  slice.properties("game").team = "red"
+  local r = call("commit", { sprite = id, label = "clear", ops = { slicesOp({}, { { from = "s", name = "s", bounds = { 0, 0, 4, 4 } } }) } })
+  check(r.applied, "applied")
+  same(snap(id).result.slices, { { name = "s", bounds = { 0, 0, 4, 4 } } }, "pivot cleared")
+  check(sprite.slices[1] == slice, "same slice")
+  check(slice.properties.hp == 3 and slice.properties("game").team == "red", "properties kept")
+  local path = app.fs.joinPath(dir, "pivot.aseprite")
+  call("backup", { sprite = id, path = path })
+  local reopened = app.open(path)
+  check(reopened.slices[1].pivot == nil, "no pivot on disk")
+end)
+
+case("tags keep pingpong_reverse", function()
+  local id = call("new_sprite", { width = 4, height = 4 }).spriteId
+  local r = call("commit", { sprite = id, label = "t", ops = {
+    { op = "frames.set", count = 2, durations = { 100, 100 } },
+    { op = "tag.set", name = "back", from = 0, to = 1, direction = "pingpong_reverse" },
+  } })
+  check(r.applied, "applied")
+  check(app.activeSprite.tags[1].aniDir == AniDir.PING_PONG_REVERSE, "aniDir")
+  same(snap(id).result.tags, { { name = "back", from = 0, to = 1, direction = "pingpong_reverse", color = "#000000ff" } }, "snapshot")
+end)
+
+case("canvas.resize moves slices with the art", function()
+  local id = call("new_sprite", { width = 8, height = 8 }).spriteId
+  call("commit", { sprite = id, label = "s", ops = { slicesOp({}, { { name = "s", bounds = { 1, 1, 2, 2 } } }) } })
+  call("commit", { sprite = id, label = "grow", ops = { { op = "canvas.resize", width = 12, height = 12, x = 2, y = 3 } } })
+  same(snap(id).result.slices, { { name = "s", bounds = { 3, 4, 2, 2 } } }, "moved")
+end)
+
 for _, c in ipairs(cases) do
   local ok, err = pcall(c.fn)
   results[#results + 1] = { name = c.name, ok = ok, error = ok and "" or tostring(err) }

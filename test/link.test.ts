@@ -121,6 +121,7 @@ test("pairs with the HMAC handshake and answers TEXT requests", () =>
     });
     assert.equal(outcome, "welcome");
     assert.deepEqual(link.status(), {
+      aseprite: "1.3.18",
       connected: true,
       error: null,
       extension: "0.1.0",
