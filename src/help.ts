@@ -115,6 +115,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - json: "aseprite" writes Aseprite's own json-array data instead, for game engines: frames ({ filename, frame,
   sourceSize, duration, ... }) and meta { frameTags, layers, slices, size, scale: "1" }. Slice bounds, center and
   pivot are multiplied by scale. Like Aseprite, frameTags keep sprite frame numbers even with tag. Needs extension 0.4.0.
+  meta.version lacks the build suffix Aseprite adds ("1.3.18.6", not "1.3.18.6-x64").
 - Slices: s.slice("button", { bounds: [0, 0, 16, 8], center: [3, 3, 10, 2], pivot: [8, 8], color: "#0080ff", data: "ui" })
   creates the slice or changes the given fields. center (the 9-patch middle) and pivot are relative to bounds; center
   must fit inside bounds. null clears center, pivot, color or data. rename: "new name"; remove: true deletes it.

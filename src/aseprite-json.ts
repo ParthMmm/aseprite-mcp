@@ -66,7 +66,8 @@ const frameName = (
 ): string => {
   const dot = title.lastIndexOf(".");
   const stem = dot > 0 ? title.slice(0, dot) : title;
-  const ext = dot > 0 ? title.slice(dot) : "";
+  // Aseprite's "{title} {frame}.{extension}" leaves the dot for an unsaved sprite: "Sprite 0.".
+  const ext = dot > 0 ? title.slice(dot) : ".";
   const tagPart = tag === undefined ? "" : ` #${tag}`;
   const framePart = count > 1 ? ` ${n}` : "";
   return `${stem}${tagPart}${framePart}${ext}`;

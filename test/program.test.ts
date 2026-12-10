@@ -432,7 +432,7 @@ return { list, json: e.json }`)
     },
   ]);
   const data = JSON.parse(await readFile(value.json, "utf-8"));
-  assert.equal(data.frames[0].filename, "Sprite-1");
+  assert.equal(data.frames[0].filename, "Sprite-1.");
   assert.deepEqual(data.frames[0].frame, { h: 16, w: 16, x: 0, y: 0 });
   assert.equal(data.meta.version, "1.3.18-x64");
   assert.deepEqual(data.meta.frameTags, [
