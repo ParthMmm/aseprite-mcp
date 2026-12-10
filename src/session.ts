@@ -4,11 +4,12 @@
 import { BLEND_MODES, isBlendMode } from "./blend.ts";
 import type { BlendMode } from "./blend.ts";
 import { checkCanvasSize, wholeNumber } from "./check.ts";
+import { formatHex, normHex, parseHex, remapIndices } from "./color.ts";
 import { compareVersions } from "./link.ts";
 import type { Link } from "./link.ts";
 import * as R from "./raster.ts";
 import { composite } from "./render.ts";
-import { fromRgba, toRgba } from "./wire.ts";
+import { fromRgba, luma, toRgba } from "./wire.ts";
 import type { ColorMode } from "./wire.ts";
 
 /** `${layerPath}@${frame}`, frame 0-based. */
@@ -104,6 +105,28 @@ export interface OpenSpriteOptions {
   name?: string;
 }
 
+export type Dither = "none" | "ordered" | "error";
+
+/** A new palette: colours (remap keeps indexed pixels' look), or one built from an RGB sprite's art. */
+export type PaletteChange =
+  | { colors: readonly string[]; remap?: boolean }
+  | { from: "art"; max?: number };
+
+export interface QuantizeOptions {
+  layer?: string;
+  dry?: boolean;
+}
+
+export interface QuantizeResult {
+  /** Pixels that changed (or would change, with dry). */
+  pixels: number;
+  cels: number;
+  /** Distinct colours that were not in the palette. */
+  offColors: number;
+  /** Up to 32 of them, most pixels first, with the colour each became. */
+  off: { color: string; to: string; pixels: number }[];
+}
+
 export interface DiscardedSprite {
   cels: number;
   /** Staged layer, frame, tag and canvas changes; left out when there are none. */
@@ -140,6 +163,10 @@ export interface SpriteDraft {
     height: number,
     o?: { x?: number; y?: number }
   ) => [layer: string, frame: number, pixels: number][];
+  palette: () => string[];
+  setPalette: (change: PaletteChange) => Promise<string[]>;
+  setColorMode: (mode: ColorMode, o?: { dither?: Dither }) => Promise<void>;
+  quantize: (colors: readonly string[], o?: QuantizeOptions) => QuantizeResult;
   commit: (label?: string) => Promise<CommitInfo>;
   undo: (n?: number) => Promise<void>;
   redo: (n?: number) => Promise<void>;
@@ -273,6 +300,11 @@ const RESIZE_EXTENSION = "0.2.0";
 const BLEND_EXTENSION = "0.4.0";
 const DIRECT_TARGET_EXTENSION = "0.3.0";
 const STRUCTURE_EXTENSION = "0.4.0";
+const PALETTE_EXTENSION = "0.4.0";
+const MAX_PALETTE = 256;
+const OFF_LIST = 32;
+const COLOR_MODES = new Set<string>(["rgb", "indexed", "gray"]);
+const DITHERS = new Set<string>(["none", "ordered", "error"]);
 const AUTO_LABEL = "program";
 const TAG_DIRECTIONS = new Set<string>(["forward", "reverse", "pingpong"]);
 
@@ -1320,6 +1352,112 @@ const rebaseDraft = (
   d.sprite.palette = [...applied.palette];
 };
 
+/** Snaps the draft's cels (one layer or group, or all) to the nearest colour in `colors`; linked cels count once. */
+const applyQuantize = (
+  d: DraftState,
+  colors: readonly string[],
+  { layer, dry = false }: QuantizeOptions = {}
+): QuantizeResult => {
+  if (!Array.isArray(colors) || colors.length === 0) {
+    throw new Error(
+      "quantize: pass a list of colours, or a palette from palette(name)."
+    );
+  }
+  // A gray sprite can only hold grays, so snap to (and report) each colour as Aseprite would store it.
+  const target =
+    d.sprite.colorMode === "gray"
+      ? colors.map((c) => {
+          const [r, g, b, a] = parseHex(c);
+          const v = luma(r, g, b);
+          return formatHex([v, v, v, a]);
+        })
+      : colors;
+  const snap = R.snapTo(target);
+  if (layer !== undefined) {
+    layerOf(d, layer);
+  }
+  const paths = d.structure.layers
+    .filter((l) => !l.group && (layer === undefined || within(l.path, layer)))
+    .map((l) => l.path);
+  const { width, height } = d.sprite;
+  const off: R.OffPalette = new Map();
+  const seen = new Set<CelBuf>();
+  let pixels = 0;
+  let cels = 0;
+  for (const path of paths) {
+    for (let f = 0; f < d.structure.durations.length; f += 1) {
+      const buf = d.cels.get(celKey(path, f));
+      const src = buf?.cur ?? buf?.base;
+      if (!buf || !src || seen.has(buf)) {
+        continue;
+      }
+      seen.add(buf);
+      const n = R.quantize({ data: src, height, width }, snap, off, false);
+      if (n === 0) {
+        continue;
+      }
+      pixels += n;
+      cels += 1;
+      if (!dry) {
+        const data = writableOf(d, path, f);
+        R.quantize({ data, height, width }, snap, new Map());
+      }
+    }
+  }
+  return {
+    cels,
+    off: [...off]
+      .toSorted((a, b) => b[1].pixels - a[1].pixels)
+      .slice(0, OFF_LIST)
+      .map(([key, v]) => ({
+        color: R.hexOfKey(key),
+        pixels: v.pixels,
+        to: R.hexOfKey(v.to),
+      })),
+    offColors: off.size,
+    pixels,
+  };
+};
+
+/** Highest palette index any cel of an indexed draft uses, the transparent index aside; -1 when none. */
+const highestIndex = (d: DraftState): number => {
+  const ti = d.sprite.transparentIndex;
+  let top = -1;
+  for (const buf of new Set(d.cels.values())) {
+    for (const idx of buf.raw ?? []) {
+      if (idx > top && idx !== ti) {
+        top = idx;
+      }
+    }
+  }
+  return top;
+};
+
+const checkPaletteChange = (change: PaletteChange): void => {
+  if ("from" in change) {
+    if (change.from !== "art") {
+      throw new Error('setPalette: from must be "art".');
+    }
+    const { max = MAX_PALETTE } = change;
+    if (!Number.isInteger(max) || max < 1 || max > MAX_PALETTE) {
+      throw new Error(
+        `setPalette: max must be a whole number 1-${MAX_PALETTE}, got ${max}.`
+      );
+    }
+    return;
+  }
+  const { colors } = change;
+  if (
+    !Array.isArray(colors) ||
+    colors.length === 0 ||
+    colors.length > MAX_PALETTE
+  ) {
+    throw new Error(
+      `setPalette: pass 1-${MAX_PALETTE} colours, e.g. s.palette() with entries changed, or { from: "art", max: 16 }.`
+    );
+  }
+};
+
 /**
  * The pixel layers that show, bottom to top. Aseprite blends each layer in a group straight onto everything
  * below it, as if the group were not there: a group has no opacity or blend mode of its own. A hidden group
@@ -1571,6 +1709,64 @@ export const createSpriteStore = ({
       lastSeen.set(id, baseMap(st.d));
     };
 
+    /** Palette and colour mode changes apply in Aseprite now, as their own undo step, then the draft re-reads. */
+    const immediate = async (
+      st: { d: DraftState },
+      what: string,
+      cmd: string,
+      /** Built after pending edits commit, from the draft as it is then. */
+      args: (d: DraftState) => object
+    ): Promise<void> => {
+      const { extension } = link.status();
+      if (compareVersions(extension, PALETTE_EXTENSION) < 0) {
+        throw new Error(
+          `${what}: the connected Aseprite extension is ${extension ?? "unknown"}; update the Aseprite extension to ${PALETTE_EXTENSION}.`
+        );
+      }
+      await commitState(st, AUTO_LABEL);
+      const { id } = st.d.sprite;
+      await link.request(cmd, { ...args(st.d), sprite: id });
+      st.d = await snapshot(id);
+      lastSeen.set(id, baseMap(st.d));
+    };
+
+    const setPalette = async (
+      st: { d: DraftState },
+      change: PaletteChange
+    ): Promise<string[]> => {
+      checkPaletteChange(change);
+      if ("from" in change) {
+        const max = change.max ?? MAX_PALETTE;
+        await immediate(st, "setPalette", "palette", () => ({
+          from: "art",
+          max,
+        }));
+        return [...st.d.sprite.palette];
+      }
+      const colors = change.colors.map((c) => `#${normHex(c)}`);
+      // The commit before the change may add colours, so the remap reads the palette after it.
+      await immediate(st, "setPalette", "palette", (d) => {
+        const { colorMode, palette, transparentIndex } = d.sprite;
+        if (colorMode !== "indexed") {
+          return { colors };
+        }
+        if (change.remap) {
+          return {
+            colors,
+            remap: remapIndices(palette, colors, transparentIndex),
+          };
+        }
+        const top = highestIndex(d);
+        if (top >= colors.length) {
+          throw new Error(
+            `setPalette: pixels use index ${top}, but the new palette has ${colors.length} colours, so they would turn transparent. Pass at least ${top + 1} colours, or { remap: true } to move every pixel to its nearest new colour.`
+          );
+        }
+        return { colors };
+      });
+      return [...st.d.sprite.palette];
+    };
+
     const changesOf = async (st: {
       d: DraftState;
     }): Promise<ArtistChange[]> => {
@@ -1667,6 +1863,8 @@ export const createSpriteStore = ({
       get name() {
         return st.d.sprite.name;
       },
+      palette: () => [...st.d.sprite.palette],
+      quantize: (colors, o) => applyQuantize(st.d, colors, o),
       readable: (layer, frame) => readableOf(st.d, layer, frame),
       redo: (n) => history(st, "redo", n),
       resize: (width, height, o = {}) => {
@@ -1710,9 +1908,26 @@ export const createSpriteStore = ({
       get selection() {
         return st.d.sprite.selection;
       },
+      setColorMode: async (mode, { dither = "none" } = {}) => {
+        if (!COLOR_MODES.has(mode)) {
+          throw new Error(
+            `setColorMode: mode must be "rgb", "indexed" or "gray", got ${JSON.stringify(mode)}.`
+          );
+        }
+        if (!DITHERS.has(dither)) {
+          throw new Error(
+            `setColorMode: dither must be "none", "ordered" or "error", got ${JSON.stringify(dither)}.`
+          );
+        }
+        await immediate(st, "setColorMode", "color_mode", () => ({
+          dither,
+          mode,
+        }));
+      },
       setFrames: (count, duration) => {
         applySetFrames(st.d, count, duration, draftBytes);
       },
+      setPalette: (change) => setPalette(st, change),
       tag: (name, from, to, o) => {
         applyStageTag(st.d, name, from, to, o);
       },

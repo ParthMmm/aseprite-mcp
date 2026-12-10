@@ -460,6 +460,72 @@ case("gray sprite round-trips value and alpha bytes", function()
   check(celBytes(snap(id), "Layer 1", 0) == bytes, "gray bytes back")
 end)
 
+local function indexedSprite(bytes)
+  local id = call("new_sprite", { width = 3, height = 1, colorMode = "indexed" }).spriteId
+  call("palette", { sprite = id, colors = { "#00000000", "#ff0000", "#00ff00", "#0000ff" } })
+  call("commit", { sprite = id, label = "idx", ops = {}, writes = { { layer = "Layer 1", frame = 0, next = 0 } } },
+    { bytes })
+  return id
+end
+
+case("palette with remap reorders entries and keeps every pixel's colour in one undo step", function()
+  local id = indexedSprite(string.char(1, 2, 3))
+  local sprite = app.activeSprite
+  sprite.layers[1].isContinuous = true
+  sprite:newFrame()
+  local r = call("palette", {
+    sprite = id, colors = { "#00000000", "#0000ff", "#ff0000", "#00ff00" }, remap = { 0, 2, 3, 1 },
+  })
+  same(r.palette, { "#00000000", "#0000ffff", "#ff0000ff", "#00ff00ff" }, "palette reply")
+  local s = snap(id)
+  check(celBytes(s, "Layer 1", 0) == string.char(2, 3, 1), "frame 0 indices remapped")
+  check(celBytes(s, "Layer 1", 1) == string.char(2, 3, 1), "linked frame 1 remapped once")
+  app.undo()
+  check(celBytes(snap(id), "Layer 1", 0) == string.char(1, 2, 3), "undo restores the indices")
+  check(snap(id).result.palette[2] == "#ff0000ff", "undo restores the palette")
+end)
+
+case("palette without remap keeps indices, so pixels take the new colours", function()
+  local id = indexedSprite(string.char(1, 2, 3))
+  call("palette", { sprite = id, colors = { "#00000000", "#ffffff", "#00ff00", "#0000ff" } })
+  local s = snap(id)
+  check(celBytes(s, "Layer 1", 0) == string.char(1, 2, 3), "indices kept")
+  check(s.result.palette[2] == "#ffffffff", "entry 1 changed")
+  failsWith(function() call("palette", { sprite = id, colors = {} }) end, "1 to 256 colours")
+  failsWith(function() call("palette", { sprite = id, colors = { "nope" } }) end, "Bad colour 'nope'")
+end)
+
+case("palette from the art quantizes an RGB sprite and refuses indexed ones", function()
+  local id = call("new_sprite", { width = 3, height = 1 }).spriteId
+  call("commit", { sprite = id, label = "rgb", ops = {}, writes = { { layer = "Layer 1", frame = 0, next = 0 } } },
+    { rgbaCanvas(3, 1, { { 0, 0, RED }, { 1, 0, BLUE }, { 2, 0, RED } }) })
+  local r = call("palette", { sprite = id, from = "art", max = 4 })
+  check(#r.palette <= 4, "at most 4 entries, got " .. #r.palette)
+  local has = {}
+  for _, c in ipairs(r.palette) do has[c] = true end
+  check(has["#ff0000ff"] and has["#0000ffff"], "art colours in the palette")
+  local idx = indexedSprite(string.char(1, 2, 3))
+  failsWith(function() call("palette", { sprite = idx, from = "art" }) end, "needs an RGB sprite")
+end)
+
+case("color_mode converts RGB to indexed and back, keeping the artist's active sprite", function()
+  local id = call("new_sprite", { width = 2, height = 1 }).spriteId
+  call("commit", { sprite = id, label = "rgb", ops = {}, writes = { { layer = "Layer 1", frame = 0, next = 0 } } },
+    { rgbaCanvas(2, 1, { { 0, 0, RED }, { 1, 0, BLUE } }) })
+  call("palette", { sprite = id, colors = { "#00000000", "#ff0000", "#0000ff" } })
+  local other = call("new_sprite", { width = 2, height = 2 }).spriteId
+  same(call("color_mode", { sprite = id, mode = "indexed", dither = "none" }), { colorMode = "indexed" }, "reply")
+  check(call("sprites", {}).active == other, "active sprite kept")
+  local s = snap(id)
+  check(s.result.sprite.colorMode == "indexed", "indexed now")
+  check(celBytes(s, "Layer 1", 0) == string.char(1, 2), "pixels mapped to their palette entries")
+  call("color_mode", { sprite = id, mode = "rgb" })
+  check(celBytes(snap(id), "Layer 1", 0) == rgbaCanvas(2, 1, { { 0, 0, RED }, { 1, 0, BLUE } }), "back to the same RGB")
+  same(call("color_mode", { sprite = id, mode = "gray" }), { colorMode = "gray" }, "gray")
+  failsWith(function() call("color_mode", { sprite = id, mode = "cmyk" }) end, "Unknown colour mode 'cmyk'")
+  failsWith(function() call("color_mode", { sprite = id, mode = "rgb", dither = "x" }) end, "Unknown dither 'x'")
+end)
+
 case("sprites lists stable ids and select activates by id or name", function()
   local a = call("new_sprite", { width = 5, height = 5 }).spriteId
   local b = call("new_sprite", { width = 6, height = 6 }).spriteId

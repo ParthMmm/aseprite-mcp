@@ -710,3 +710,27 @@ test("flatten blends a multiply layer inside a group onto the layers below the g
   d.writable("shade/dark", 0).set([128, 128, 128, 255], 0);
   assert.deepEqual([...d.flatten(0).data], [100, 50, 25, 255]);
 });
+
+test("setPalette after a staged group commits the group first, then later drawing commits on top", async () => {
+  const { link, store } = setup();
+  const d = await store.openSession().open({ new: [1, 1] });
+  d.layer("g", { group: true });
+  d.layer("g/a");
+  await d.setPalette({ colors: ["#000000", "#ff0000"] });
+  assert.deepEqual(d.layers(), ["Layer 1", "g/a", "g"]);
+  d.writable("g/a", 0).set(R, 0);
+  d.layer("g/b", { blend: "screen" });
+  await d.commit("after");
+  const st = link.sprite(d.id).state;
+  assert.deepEqual(
+    st.layers.map((l) => [l.path, l.blend]),
+    [
+      ["Layer 1", "normal"],
+      ["g/a", "normal"],
+      ["g/b", "screen"],
+      ["g", "normal"],
+    ]
+  );
+  assert.deepEqual(st.palette, ["#000000ff", "#ff0000ff"]);
+  assert.deepEqual(pixel(celRgba(link, d.id, "g/a"), 1, 0, 0), R);
+});

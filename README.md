@@ -227,9 +227,9 @@ help(topic?): string
 - `palette` loads a named palette, or saves it when you pass colors.
 - `image` loads a PNG as pixels. See [Sprite sheets, GIFs and reference images](#sprite-sheets-gifs-and-reference-images).
 - `lib` saves, reads or lists helper code. See [Saved helper code](#saved-helper-code).
-- `help` has the topics `maps`, `animation`, `layers`, `critique`, `conflicts`, `files`, `export` and `lib`.
+- `help` has the topics `maps`, `animation`, `layers`, `critique`, `view`, `conflicts`, `files`, `export`, `lib` and `palette`.
 
-A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `frame(index, opts)`, `tag(name, from, to, opts)`, `view(opts)`, `resize(width, height, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
+A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `frame(index, opts)`, `tag(name, from, to, opts)`, `view(opts)`, `resize(width, height, opts)`, `palette()`, `setPalette(colors, opts)`, `setColorMode(mode, opts)`, `quantize(colors, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
 
 `layer(name, { blend })` sets a layer's blend mode: one of Aseprite's modes in lowercase, such as `"multiply"`, `"screen"`, `"overlay"` or `"color_dodge"` (all 19 are in `help("layers")`). Views and exports draw each mode with Aseprite's own formulas. It needs extension `0.4.0`.
 
@@ -259,6 +259,26 @@ Rules:
 - `s.layer("body", { group: true })` makes a group. `s.layer("body/arm")` or `s.layer("arm", { parent: "body" })` makes a layer inside it. `{ parent: "body" }`, `{ parent: null }` and `{ below: "body/leg" }` move an existing layer, with its cels, into a group, to the top level or under another layer. In `s.layer()` a name without `/` is a top-level layer. `s.cel("arm")` and `s.cels("arm")` find `"body/arm"` when no top-level layer is called `"arm"` and only one layer has that name; when several do, the call fails and lists their paths. Groups have no cels and no opacity. In `view()` and `export()`, each layer inside a group blends straight onto the layers below the group, and a hidden group hides its layers. Removing a group that holds layers needs `{ remove: true, recursive: true }`.
 - `s.frame(2, { insert: 1 })` inserts an empty frame before frame 2, and later frames, cels and tags move up. `{ remove: true }` deletes a frame, `{ moveTo: 3 }` moves it, and `{ duration: 120 }` sets its duration. Tags follow Aseprite: a frame inserted right after a tag's last frame joins the tag, and a tag that loses all its frames is deleted.
 - Groups, layer moves and `frame()` with `insert`, `remove` or `moveTo` need extension 0.4.0 or later.
+
+### Palette, color mode and quantize
+
+`s.palette()` returns the sprite's own palette as hex strings. (The global `palette(name)` loads and saves named palettes in your workspace.)
+
+```js
+const s = await sprite();
+const report = s.quantize(await palette("hero")); // snap every pixel to the nearest color (OKLab)
+await s.setPalette(Object.values(await palette("hero")));
+const ix = await s.setColorMode("indexed", { dither: "none" });
+const p = ix.palette();
+await ix.setPalette([p[0], ...p.slice(1).reverse()], { remap: true }); // reorder, art unchanged
+return report.off; // colors that were off the palette, most pixels first
+```
+
+- `quantize(colors, { layer, dry })` edits the draft like a drawing call. It returns `{ pixels, cels, offColors, off }`, where `off` lists up to 32 off-palette colors with their pixel count and the color each became. `dry: true` only reports.
+- `setPalette(colors)` replaces the palette. To change one entry, edit the list from `palette()` and pass it back. On an indexed sprite, pixels keep their index by default, so they take the new colors. `{ remap: true }` moves each pixel to the entry with its old color instead, which keeps the art unchanged.
+- `setPalette({ from: "art", max: 16 })` builds a palette from an RGB sprite's art with Aseprite's color quantization.
+- `setColorMode("indexed" | "rgb" | "gray", { dither })` uses Aseprite's own conversion. `dither` is `"none"`, `"ordered"` or `"error"`. It returns a handle with the new `colorMode`.
+- `setPalette` and `setColorMode` act at once: pending edits commit first, and each change is its own undo step. They need extension 0.4.0.
 
 ### Saved helper code
 
@@ -309,7 +329,7 @@ See [DISCLAIMER.md](DISCLAIMER.md).
 
 ## Undo and conflicts
 
-Each program is one undo step in Aseprite. Press Ctrl+Z (Cmd+Z on macOS) to undo the whole program.
+Each program is one undo step in Aseprite. Press Ctrl+Z (Cmd+Z on macOS) to undo the whole program. `setPalette` and `setColorMode` add their own undo steps.
 
 The program edits a private draft of the sprite. At commit, the daemon compares each cel it wrote with what Aseprite holds now. If you changed the same cel meanwhile, the daemon merges both edits. Where you both changed the same pixel, your edit wins. The commit result reports `merged` cels and `lost` pixels. After three failed retries, the commit fails and the agent runs the program again.
 

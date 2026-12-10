@@ -1,5 +1,6 @@
 // In-memory Aseprite behind the Link seam: RGB, indexed, and gray sprites, full-canvas raw sprite-mode bytes,
 // one undo step per applied commit, compare-and-swap per written cel, and configurable extension version.
+import { formatHex } from "../src/color.ts";
 import type { Link, LinkReply, LinkStatus } from "../src/link.ts";
 import type { Rect } from "../src/raster.ts";
 import { moveCanvas } from "../src/session.ts";
@@ -437,6 +438,29 @@ export const createFakeLink = ({
   };
 
   const handlers = {
+    color_mode({
+      sprite,
+      mode,
+    }: {
+      sprite?: number | string;
+      mode: ColorMode;
+      dither?: string;
+    }): Reply {
+      const entry = need(sprite);
+      const s = clone(entry.state);
+      for (const [k, raw] of s.cels) {
+        const rgba = toRgba(raw, s.colorMode, s.palette, s.transparentIndex);
+        s.cels.set(
+          k,
+          fromRgba(rgba, mode, s.palette, s.transparentIndex).bytes
+        );
+      }
+      s.colorMode = mode;
+      entry.undo.push({ label: "Color Mode", state: entry.state });
+      entry.redo = [];
+      entry.state = s;
+      return { result: { colorMode: mode } };
+    },
     commit(
       {
         sprite,
@@ -609,6 +633,44 @@ export const createFakeLink = ({
     },
     open({ path }: { path: string }): Reply {
       throw new Error(`File not found: ${path}`);
+    },
+    palette({
+      sprite,
+      colors,
+      remap,
+      from,
+      max = 256,
+    }: {
+      sprite?: number | string;
+      colors?: string[];
+      remap?: number[];
+      from?: "art";
+      max?: number;
+    }): Reply {
+      const entry = need(sprite);
+      const s = clone(entry.state);
+      if (from === "art") {
+        const seen = new Set<string>(["#00000000"]);
+        for (const raw of s.cels.values()) {
+          for (let i = 0; i < raw.length; i += 4) {
+            if (raw[i + 3]) {
+              seen.add(formatHex([raw[i], raw[i + 1], raw[i + 2], raw[i + 3]]));
+            }
+          }
+        }
+        s.palette = [...seen].slice(0, max);
+      } else {
+        s.palette = [...(colors ?? [])];
+        if (remap && s.colorMode === "indexed") {
+          for (const raw of s.cels.values()) {
+            raw.set(raw.map((i) => remap[i] ?? i));
+          }
+        }
+      }
+      entry.undo.push({ label: "MCP: palette", state: entry.state });
+      entry.redo = [];
+      entry.state = s;
+      return { result: { palette: s.palette } };
     },
     save({ path, sprite }: { path?: string; sprite?: number | string }): Reply {
       const { state } = need(sprite);

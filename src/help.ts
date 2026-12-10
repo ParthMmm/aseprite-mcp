@@ -10,7 +10,7 @@ ramp(base: string, keys: string, o?: { hueShift?: number }): Record<string, stri
 palette(name, colors?): Promise<Record<string, string>>  // load, or save with colors, a named palette
 lib(name?, code?): Promise<string[] | string>  // save helper code: lib(name, code); read: lib(name); list: lib()
 use(name): void  // top-level use("style") puts a saved library's functions in scope; see help("lib")
-help(topic?): string  // topics: maps, animation, layers, critique, view, conflicts, files, export, lib
+help(topic?): string  // topics: maps, animation, layers, critique, view, conflicts, files, export, lib, palette
 
 Sprite { id, name, width, height, colorMode
   layers(): string[]  // paths, bottom to top; "group/child"
@@ -23,6 +23,9 @@ Sprite { id, name, width, height, colorMode
   view(o?: { frame?: number | "all"; rect?: Rect; scale?: number; critique?: boolean; background?: "#080707" }): Promise<{ path, width, height }>  // background replaces the checkerboard
     // aids: grid?: true | N (scale >= 4), rulers?: true, onion?: n | [before, after] ghosts; see help("view")
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
+  palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // see help("palette")
+  setColorMode(mode, o?: { dither?: "none"|"ordered"|"error" }): Promise<Sprite>  // use the returned handle
+  quantize(colors | Palette, o?: { layer?, dry? }): { pixels, cels, offColors, off }  // snap art to the nearest colour
   commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint now
   undo(n = 1): Promise<void>; redo(n = 1): Promise<void>
   changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // the artist's edits since you last looked
@@ -67,6 +70,7 @@ type HelpTopic =
   | "layers"
   | "lib"
   | "maps"
+  | "palette"
   | "view";
 
 const TOPICS: Record<HelpTopic, string> = {
@@ -99,6 +103,8 @@ const TOPICS: Record<HelpTopic, string> = {
 - If the artist removed or renamed a layer you write to, the commit fails with a message; call sprite() again.
 - s.changes() lists what the artist drew since you last looked (layer, frame, rect, palette, rows).
   The first call on a sprite compares against the state your first sprite() call saw.
+  undo, redo, setPalette and setColorMode re-read the sprite, so changes() then misses artist edits made
+  before them. Call s.changes() first if you need those edits.
 - "this part" or "here": the artist's selection is s.selection(); pass rect: "selection" to any method.
 - undo/redo refuse to run while you have uncommitted edits; commit first. They act on whole undo steps,
   and each of your programs is one step.`,
@@ -205,6 +211,33 @@ const TOPICS: Record<HelpTopic, string> = {
   single undo step as your other edits, and needs extension 0.2.0.
 - c.bounds() is [x, y, w, h] of the non-transparent pixels, or null for an empty cel: use it to align or centre art.`,
 
+  palette: `Sprite palette, colour mode and quantize
+- s.palette() returns the sprite's palette as "#rrggbbaa", index 0 first. It is not the same as palette(name),
+  which loads and saves named palettes in your workspace.
+- await s.setPalette(colors) replaces the palette (1-256 colours). To change one entry, edit the list:
+  const p = s.palette(); p[3] = "#b13e53"; await s.setPalette(p). A saved palette: Object.values(await palette("hero")).
+- Indexed sprites store a palette index per pixel, so a palette change changes how every cel looks. By default
+  pixels keep their index and take the new colour. { remap: true } keeps their look instead: each pixel moves to
+  the entry with its old colour (the nearest one if it is gone). Use remap to reorder or sort a palette.
+  Without remap, setPalette refuses a palette shorter than the highest index the pixels use, because those
+  pixels would turn transparent; the error names that index. Pass more colours, or { remap: true }.
+- await s.setPalette({ from: "art", max: 16 }) builds a palette from the art with Aseprite's colour quantization.
+  It needs an RGB sprite; the pixels do not change.
+- const ix = await s.setColorMode("indexed", { dither: "none" }) converts with Aseprite's own colour mode change:
+  each pixel becomes the nearest palette entry, so set the palette first. dither: "ordered" or "error" dithers.
+  "gray" and "rgb" work the same way. Use the returned handle: it has the new colorMode.
+- setPalette and setColorMode act at once: pending edits commit first, the change is its own undo step, and
+  later edits go into the usual program commit. They need extension 0.4.0.
+- s.quantize(colors) snaps every visible pixel to the nearest colour by OKLab distance, on all layers and
+  frames; { layer: "body" } limits it to one layer or group. colors is a list or a palette from palette(name).
+  It returns { pixels, cels, offColors, off }: off lists up to 32 colours that were not in the palette, most
+  pixels first, each with the colour it became. { dry: true } only reports. quantize edits the draft like any
+  drawing call. To lock art to a palette: quantize, then setPalette, then setColorMode("indexed").
+- quantize changes colour only: each pixel keeps its alpha, and transparent pixels stay as they are. If any
+  palette entry is semi-transparent, alpha counts in the match and pixels take the entry's alpha.
+- On a gray sprite, quantize first turns each palette colour into the gray Aseprite would store, and off
+  reports those grays.`,
+
   view: `View aids (grid, rulers, onion skin)
 - grid: true draws a 1-px line on every pixel boundary and a stronger line every 8 sprite pixels; grid: 16 sets
   that step. Lines darken light pixels and lighten dark ones, so they read on the checkerboard and on a dark
@@ -230,6 +263,7 @@ const TOPIC_ORDER: readonly HelpTopic[] = [
   "files",
   "export",
   "lib",
+  "palette",
 ];
 
 const isTopic = (key: string): key is HelpTopic => Object.hasOwn(TOPICS, key);
