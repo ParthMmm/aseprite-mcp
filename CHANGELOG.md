@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `view()` preview aids: `grid` (pixel grid with a major line every 8 or N pixels, scale 4 and up), `rulers` (margins labelled in sprite coordinates, following `rect`) and `onion` (earlier and later frames as red and blue ghosts). See `help("view")`.
 - The extension link accepts Aseprite's own `ws://` loopback `Origin` header, which Aseprite 1.3.18 on Linux sends. It still rejects browser origins and `ws://` origins on other hosts.
 
 ## 0.2.0
