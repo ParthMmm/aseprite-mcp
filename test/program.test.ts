@@ -413,6 +413,10 @@ test("programs support ES classes and map errors in saved libraries", async () =
   const badFail = fail(bad);
   assert.equal(badFail.error.library, "brush");
   assert.equal(badFail.error.line, 6);
+  assert.match(
+    badFail.error.message,
+    /at broken \(<library 'brush'>:6:\d+\)\n {4}at <program>:2:1$/u
+  );
 });
 
 test("aborting a program stops execution and discards uncommitted edits", async () => {

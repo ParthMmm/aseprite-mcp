@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- psychoscript `0.3.0` to `0.16.0`. A failed program's `error.message` now reads as Node prints an uncaught error: the error name, the message, and a stack such as `at paint (<library 'style'>:8:10)`. Stack lines name the saved library or the program line, not the line in the code the daemon joins.
 - `view()` preview aids: `grid` (pixel grid with a major line every 8 or N pixels, scale 4 and up), `rulers` (margins labelled in sprite coordinates, following `rect`) and `onion` (earlier and later frames as red and blue ghosts). See `help("view")`.
 - `layer(name, { blend })` sets a layer's blend mode (`"multiply"`, `"screen"` and Aseprite's other 17 modes). Views and exports draw blend modes as Aseprite does; before, they drew every layer as normal. Needs extension `0.4.0`.
 - A commit no longer drops a cel's opacity, z-index and user data. Drawing on a linked cel draws on every frame linked to it, as Aseprite's pencil does, and the program sees the change in those frames at once; clearing a linked cel clears every linked frame.

@@ -215,7 +215,7 @@ const describe = (at: { line: number; library?: string }, col: string) =>
     ? `(library '${at.library}', line ${at.line}, col ${col})`
     : `(line ${at.line}, col ${col})`;
 
-/** Rewrites "(line L, col C)" and acorn's "(L:C)" in a runtime error to program or library lines. */
+/** Rewrites "<program>:L:C" stack frames, "(line L, col C)" and acorn's "(L:C)" in a runtime error to program or library lines. */
 export const mapError = (
   p: Prepared,
   error: {
@@ -234,6 +234,13 @@ export const mapError = (
   }
   let line = location?.line;
   const message = error.message
+    .replaceAll(
+      /<program>:(?<line>\d+):(?<col>\d+)/gu,
+      (_, l: string, c: string) => {
+        const at = place(p, Number(l));
+        return `${at.library ? `<library '${at.library}'>` : "<program>"}:${at.line}:${c}`;
+      }
+    )
     .replaceAll(
       /\(line (?<line>\d+), col (?<col>\d+)\)/gu,
       (_, l: string, c: string) => {
