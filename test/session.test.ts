@@ -884,3 +884,18 @@ test("setPalette after a staged group commits the group first, then later drawin
   assert.deepEqual(st.palette, ["#000000ff", "#ff0000ff"]);
   assert.deepEqual(pixel(celRgba(link, d.id, "g/a"), 1, 0, 0), R);
 });
+
+test("frame insert and remove leave slices alone", async () => {
+  const { link, store } = setup();
+  const d = await store.openSession().open({ new: [4, 4] });
+  d.slice("hit", { bounds: [1, 1, 2, 2] });
+  d.frame(0, { insert: 2 });
+  d.frame(1, { remove: true });
+  await d.commit("frames");
+  assert.equal(link.sprite(d.id).state.frames.length, 2);
+  assert.deepEqual(link.sprite(d.id).state.slices, [
+    { bounds: [1, 1, 2, 2], name: "hit" },
+  ]);
+  const again = await d.commit("again");
+  assert.equal(again.cels, 0);
+});

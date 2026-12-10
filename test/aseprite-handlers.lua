@@ -382,8 +382,8 @@ case("frames.insert and frames.remove shift cels and tags the way Aseprite does"
   for i, f in ipairs(s.result.frames) do d[i] = f.duration end
   same(d, { 100, 100, 50, 60, 100, 100 }, "durations")
   same(s.result.tags, {
-    { name = "a", from = 0, to = 3, direction = "forward" },
-    { name = "b", from = 4, to = 5, direction = "forward" },
+    { name = "a", from = 0, to = 3, direction = "forward", color = "#000000ff" },
+    { name = "b", from = 4, to = 5, direction = "forward", color = "#000000ff" },
   }, "a grows over the new frames, b shifts")
   check(celBytes(s, "Layer 1", 4) == px(RED), "the old frame 2 cel is now on frame 4")
   check(celBytes(s, "Layer 1", 2) == px(BLUE), "the write landed on the new frame")
@@ -392,7 +392,7 @@ case("frames.insert and frames.remove shift cels and tags the way Aseprite does"
   check(r.applied, "remove: " .. tostring(r.message))
   s = snap(id)
   check(#s.result.frames == 4 and celBytes(s, "Layer 1", 4) == nil, "frames 4-5 removed")
-  same(s.result.tags, { { name = "a", from = 0, to = 3, direction = "forward" } }, "b had no frames left")
+  same(s.result.tags, { { name = "a", from = 0, to = 3, direction = "forward", color = "#000000ff" } }, "b had no frames left")
 
   r = call("commit", { sprite = id, label = "all", ops = { { op = "frames.remove", at = 0, count = 4 } }, writes = {} })
   check(r.reason == "structure", "cannot remove every frame")
