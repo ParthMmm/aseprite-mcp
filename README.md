@@ -251,7 +251,7 @@ Rules:
 - A throw or a timeout commits nothing. Call `await s.commit("label")` for a checkpoint that survives a later throw.
 - Do not loop over single pixels in JavaScript. Use `map`, `rect`, `fill` and `shift`.
 - Return only what you need, such as counts or a few rows.
-- `view()` writes a PNG and returns its path. With `critique: true`, the image shows color, grayscale values, silhouette and true size. `background: "#080707"` draws that color instead of the checkerboard.
+- `view()` writes a PNG and returns its path. With `critique: true`, the image shows color, grayscale values, silhouette and true size. `background: "#080707"` draws that color instead of the checkerboard. `grid: true` (or `grid: 16`) draws a pixel grid at scale 4 and up, `rulers: true` adds labelled margins in sprite coordinates (they follow `rect`), and `onion: 2` (or `[before, after]`) shows neighbouring frames as faded red and blue ghosts. The filmstrip (`frame: "all"`) keeps only the grid; `critique: true` ignores all three. See `help("view")`.
 - Pixels that a drawing call puts outside the canvas are dropped. The result's `warnings` list each such call once, for example `map on "body"@0 dropped 12 pixels outside the 48x48 canvas`.
 - `s.resize(64, 64, { x, y })` changes the canvas size, not the scale of the art. The art moves by `(x, y)`. By default it stays at the bottom center, so a figure on a baseline stays on it. `resize` returns a handle with the new `width` and `height`, and it commits in the same undo step as the other edits. It needs extension 0.2.0 or later.
 
