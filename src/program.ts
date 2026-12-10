@@ -7,7 +7,7 @@ import nodePath from "node:path";
 import { Runtime } from "psychoscript";
 import type { Diagnostic } from "psychoscript";
 
-import { messageOf } from "./check.ts";
+import { messageOf, wholeNumber } from "./check.ts";
 import { decodePng } from "./codecs.ts";
 import { ramp } from "./color.ts";
 import type { Workspace } from "./files.ts";
@@ -16,6 +16,7 @@ import { listLibs, mapError, prepare, readLib, saveLib } from "./library.ts";
 import type { MappedError, Prepared } from "./library.ts";
 import type { Link } from "./link.ts";
 import * as R from "./raster.ts";
+import type { OnionGhosts } from "./render.ts";
 import { buildSpriteExport, renderSpriteView } from "./render.ts";
 import { createSpriteStore } from "./session.ts";
 import type {
@@ -129,6 +130,9 @@ export interface ViewOptions {
   scale?: number;
   critique?: boolean;
   background?: string;
+  grid?: boolean | number;
+  rulers?: boolean;
+  onion?: number | [before: number, after: number];
 }
 
 export interface ViewResult {
@@ -246,6 +250,44 @@ const rectIn = (
   o?: { rect?: RectArg }
 ): R.Rect | undefined =>
   o?.rect === undefined ? undefined : rectOf(draft, o.rect);
+
+const DEFAULT_GRID_MAJOR = 8;
+
+/** view grid: true = major line every 8 pixels, a number = every N, false or absent = no grid. */
+const gridOption = (grid: unknown): number => {
+  if (grid === undefined || grid === false) {
+    return 0;
+  }
+  return grid === true ? DEFAULT_GRID_MAJOR : wholeNumber("view: grid", grid);
+};
+
+/** Neighbour frames for view onion skinning, nearest first, clamped to the sprite's frames. */
+const onionGhosts = (
+  frame: number,
+  frameCount: number,
+  onion: unknown,
+  picture: (f: number) => R.Canvas
+): OnionGhosts => {
+  const [before, after] = Array.isArray(onion)
+    ? [onion[0], onion[1]]
+    : [onion, onion];
+  const reach = (label: string, v: unknown, sign: number): number[] => {
+    const count = wholeNumber(`view: onion ${label}`, v, 0);
+    const out: number[] = [];
+    for (let d = 1; d <= count; d += 1) {
+      const f = frame + sign * d;
+      if (f < 0 || f >= frameCount) {
+        break;
+      }
+      out.push(f);
+    }
+    return out;
+  };
+  return {
+    after: reach("after", after, 1).map(picture),
+    before: reach("before", before, -1).map(picture),
+  };
+};
 
 const checkMap: (
   palette: R.Palette | undefined,
@@ -399,12 +441,19 @@ export const createRuntime = ({
       }
     }
     const r = o.rect === undefined ? null : rectOf(draft, o.rect);
-    const pics = frames.map((f) =>
-      r ? R.crop(draft.flatten(f), r) : draft.flatten(f)
-    );
-    const out = renderSpriteView(pics, {
+    const picture = (f: number) =>
+      r ? R.crop(draft.flatten(f), r) : draft.flatten(f);
+    const ghosts =
+      o.onion === undefined || o.frame === "all"
+        ? undefined
+        : onionGhosts(frames[0], n, o.onion, picture);
+    const out = renderSpriteView(frames.map(picture), {
       background: o.background,
       critique: o.critique,
+      ghosts,
+      grid: gridOption(o.grid),
+      origin: r ? [r[0], r[1]] : [0, 0],
+      rulers: o.rulers === true,
       scale: o.scale,
     });
     const path = await workspace.saveView(draft.name, out.png);

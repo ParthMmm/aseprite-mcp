@@ -10,7 +10,7 @@ ramp(base: string, keys: string, o?: { hueShift?: number }): Record<string, stri
 palette(name, colors?): Promise<Record<string, string>>  // load, or save with colors, a named palette
 lib(name?, code?): Promise<string[] | string>  // save helper code: lib(name, code); read: lib(name); list: lib()
 use(name): void  // top-level use("style") puts a saved library's functions in scope; see help("lib")
-help(topic?): string  // topics: maps, animation, layers, critique, conflicts, files, export, lib
+help(topic?): string  // topics: maps, animation, layers, critique, view, conflicts, files, export, lib
 
 Sprite { id, name, width, height, colorMode
   layers(): string[]  // paths, bottom to top; "group/child"
@@ -20,6 +20,7 @@ Sprite { id, name, width, height, colorMode
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong" }): void
   view(o?: { frame?: number | "all"; rect?: Rect; scale?: number; critique?: boolean; background?: "#080707" }): Promise<{ path, width, height }>  // background replaces the checkerboard
+    // aids: grid?: true | N (scale >= 4), rulers?: true, onion?: n | [before, after] ghosts; see help("view")
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
   commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint now
   undo(n = 1): Promise<void>; redo(n = 1): Promise<void>
@@ -64,7 +65,8 @@ type HelpTopic =
   | "files"
   | "layers"
   | "lib"
-  | "maps";
+  | "maps"
+  | "view";
 
 const TOPICS: Record<HelpTopic, string> = {
   animation: `Animation
@@ -98,6 +100,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - Zoom into a detail with rect: s.view({ rect: [8, 8, 16, 16] }).
 - background: "#080707" draws the app's ground colour instead of the checkerboard, in the view and in the colour and
   gray critique panels. Use it to check that dark art still reads where it will be shown.
+- Grid, rulers and onion skin: see help("view").
 - Look once after the main shapes, then fix only the rows that are wrong (map with x/y). Do not view after
   every small change; each view is an image you must read.
 - Style: light from the top-left. Avoid pure black outlines on coloured areas; outline() with the default
@@ -178,6 +181,19 @@ const TOPICS: Record<HelpTopic, string> = {
   height; the old handle keeps the old numbers. Pixels outside a smaller canvas are dropped. It commits in the same
   single undo step as your other edits, and needs extension 0.2.0.
 - c.bounds() is [x, y, w, h] of the non-transparent pixels, or null for an empty cel: use it to align or centre art.`,
+
+  view: `View aids (grid, rulers, onion skin)
+- grid: true draws a 1-px line on every pixel boundary and a stronger line every 8 sprite pixels; grid: 16 sets
+  that step. Lines darken light pixels and lighten dark ones, so they read on the checkerboard and on a dark
+  background. The grid needs scale 4 or more; at smaller scales it is skipped without an error.
+- rulers: true adds a top and a left margin with a tick on each pixel boundary (scale 4 and up) and labelled
+  ticks in sprite coordinates. With rect the labels start at the rect's x and y, so s.view({ rect: [8, 8, 16, 16],
+  rulers: true, grid: true }) reads like the sprite. Labels thin out at small scales so they do not overlap.
+  The returned width and height include the margins.
+- onion: 2 (or [before, after], e.g. [1, 0]) draws neighbouring frames as faded ghosts under the frame: earlier
+  frames tinted red, later frames blue. The nearest ghost is at half opacity and each further one at half the
+  one before. Ghosts stop at frame 0 and the last frame; they do not wrap and do not follow tags.
+- frame: "all" (the filmstrip) keeps the grid but ignores rulers and onion. critique: true ignores all three.`,
 };
 
 // Most useful first; the agent reads this list in order.
@@ -186,6 +202,7 @@ const TOPIC_ORDER: readonly HelpTopic[] = [
   "animation",
   "layers",
   "critique",
+  "view",
   "conflicts",
   "files",
   "export",

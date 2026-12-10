@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import nodePath from "node:path";
 import { test } from "node:test";
 
-import { encodePng } from "../src/codecs.ts";
+import { decodePng, encodePng } from "../src/codecs.ts";
 import { createWorkspace } from "../src/files.ts";
 import { help } from "../src/help.ts";
 import { createRuntime, DESCRIPTION } from "../src/program.ts";
@@ -321,7 +321,14 @@ test("DESCRIPTION stays under 5,500 characters and help topics resolve", () => {
     DESCRIPTION.length < 5500,
     `DESCRIPTION is ${DESCRIPTION.length} characters`
   );
-  for (const t of ["maps", "animation", "critique", "conflicts", "files"]) {
+  for (const t of [
+    "maps",
+    "animation",
+    "critique",
+    "view",
+    "conflicts",
+    "files",
+  ]) {
     assert.ok(help(t).length > 200, t);
   }
   assert.throws(() => help("nope"), /Topics: maps/u);
@@ -408,4 +415,39 @@ test("aborting a program stops execution and discards uncommitted edits", async 
   assert.deepEqual(r.commit, []);
   assert.deepEqual(rBad.discarded, [{ cels: 1, sprite: 1 }]);
   assert.equal(cel(link, 1), undefined);
+});
+
+test("view grid, rulers and onion: ghosts clamp to the sprite's frames", async () => {
+  const { run } = await setup();
+  const r = await run(`
+    const s = await sprite({ new: [8, 4] })
+    s.setFrames(3)
+    s.cel("Layer 1", 0).px([[0, 0, "#ff0000"]])
+    s.cel("Layer 1", 2).px([[2, 0, "#0000ff"]])
+    const onion = await s.view({ background: "#000000", frame: 1, onion: [3, 3], scale: 1 })
+    const ruled = await s.view({ grid: true, rect: [2, 1, 4, 2], rulers: true, scale: 4 })
+    const strip = await s.view({ frame: "all", onion: 1, rulers: true, scale: 1 })
+    let error = ""
+    try { await s.view({ grid: 0 }) } catch (e) { error = e.message }
+    return { error, onion, ruled, strip }
+  `);
+  const { error, onion, ruled, strip } = pass(r).value as Record<
+    string,
+    { path: string; width: number; height: number }
+  > & { error: string };
+  assert.match(error, /view: grid must be a whole number >= 1/u);
+  assert.deepEqual([onion.width, onion.height], [8, 4]);
+  const img = decodePng(await readFile(onion.path));
+  assert.deepEqual(
+    pixel(img.data, 8, 0, 0),
+    [128, 12, 12, 255],
+    "frame 0: red ghost at half opacity"
+  );
+  assert.deepEqual(
+    pixel(img.data, 8, 2, 0),
+    [12, 24, 128, 255],
+    "frame 2: blue ghost at half opacity"
+  );
+  assert.ok(ruled.width > 16 && ruled.height > 8, "rulers add margins");
+  assert.deepEqual([strip.width, strip.height], [8 * 3 + 2, 4]);
 });
