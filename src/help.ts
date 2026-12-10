@@ -10,24 +10,23 @@ ramp(base: string, keys: string, o?: { hueShift?: number }): Record<string, stri
 palette(name, colors?): Promise<Record<string, string>>  // load, or save with colors, a named palette
 lib(name?, code?): Promise<string[] | string>  // save helper code: lib(name, code); read: lib(name); list: lib()
 use(name): void  // top-level use("style") puts a saved library's functions in scope; see help("lib")
-help(topic?): string  // topics: maps, animation, layers, critique, view, conflicts, files, export, lib, palette
+help(topic?): string  // topics: maps, animation, layers, critique, lint, view, conflicts, files, export, lib, palette
 
 Sprite { id, name, width, height, colorMode
   layers(): string[]  // paths, bottom to top; "group/child"
   frames(): number; selection(): Rect | null
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
-  layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), blend? ("multiply" etc.), rename?, remove?, recursive? }): void  // unknown name = new layer; see help("layers")
+  layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), blend?, rename?, remove?, recursive? }): void  // unknown name = new layer; see help("layers")
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
-  frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert n empty frames before i; tags shift
+  frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert n empty frames before i
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
-  slice(name, o?: { bounds?: Rect, center?: Rect, pivot?: [x, y], color?, data?, rename?, remove? }): void  // unknown name = new slice; see help("export")
-  slices(): { name, bounds, center?, pivot?, color?, data? }[]
-  view(o?: { frame?: number | "all"; rect?: Rect; scale?: number; critique?: boolean; background?: "#080707" }): Promise<{ path, width, height }>  // background replaces the checkerboard
-    // aids: grid?: true | N (scale >= 4), rulers?: true, onion?: n | [before, after] ghosts; see help("view")
+  slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // see help("export")
+  lint(o?: { frame?, layer?, checks?, palette? }): { total, counts, issues }  // see help("lint")
+  view(o?: { frame?: number | "all"; rect?; scale?; critique?; background?: "#080707"; grid?; rulers?; onion? }): Promise<{ path, width, height }>  // see help("view")
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
   palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // see help("palette")
-  setColorMode(mode, o?: { dither?: "none"|"ordered"|"error" }): Promise<Sprite>  // use the returned handle
-  quantize(colors | Palette, o?: { layer?, dry? }): { pixels, cels, offColors, off }  // snap art to the nearest colour
+  setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned handle
+  quantize(colors | Palette, o?: { layer?, dry? }): { pixels, cels, offColors, off }  // snap art to colors
   commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint now
   undo(n = 1): Promise<void>; redo(n = 1): Promise<void>
   changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // the artist's edits since you last looked
@@ -39,7 +38,8 @@ Cel { layer, frame
   rect(r, color, o?: { fill? }): number; ellipse(r, color, o?: { fill? }): number; fill(x, y, color): number
   outline(color?, o?: { mode?: "selective"|"outside"|"inside"; rect? }): number  // selective needs no colour
   shift(dx, dy, o?: { rect? }): number
-  copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip? }): number
+  copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: 90|180|270, scale? }): number  // flip, then rotate clockwise, then scale
+  dither(r, colorA, colorB, o?: { ratio?, gradient?: "h"|"v", pattern? }): number  // see help("maps")
   recolor(map: { "#from": "#to" }, o?: { rect? }): number; clear(r?): number
   bounds(): Rect | null  // [x, y, w, h] of the non-transparent pixels; null when empty
   read(o?: { rect?; palette? }): { palette, rows } }  // same format as map; pass your palette to keep its keys
@@ -47,7 +47,7 @@ Rect = [x, y, w, h] | "selection". Colours are "#rgb", "#rrggbb" or "#rrggbbaa".
 
 Rules:
 - Edits go to a draft. When the program returns, each touched sprite commits as ONE undo step ("MCP: program").
-- A throw or timeout commits nothing; the result lists the discarded cels and layer/frame changes. await s.commit("label") is a checkpoint that survives a later throw.
+- A throw or timeout commits nothing; the result lists what it discarded. await s.commit("label") is a checkpoint that survives a later throw.
 - Pixel loops belong in methods: map/rect/fill/shift run natively; a JS loop per pixel is slow.
 - Return only what you need (counts, a few rows), never whole sprites or handles.
 - view() writes a PNG and returns its path; open the file to look. Use critique: true to judge colour, values and silhouette in one image.
@@ -71,6 +71,7 @@ type HelpTopic =
   | "files"
   | "layers"
   | "lib"
+  | "lint"
   | "maps"
   | "palette"
   | "view";
@@ -203,6 +204,24 @@ const TOPICS: Record<HelpTopic, string> = {
 - Error lines point at the program, or name the library and its line: (library 'style', line 8, col 10).
 - Libraries are files in ~/.config/aseprite-mcp/lib (ASEPRITE_MCP_LIB_DIR). Saving again replaces the file.`,
 
+  lint: `Lint
+- s.lint() checks every drawable layer and frame for common accidents and returns
+  { total, counts, issues }: at most 50 issues, warnings first; total and counts (per check) are before the cap.
+  Each issue is { check, severity, layer, frame, at: [x, y], count, message }; sprite-wide checks have layer,
+  frame and at null.
+- Narrow it: s.lint({ layer: "body", frame: 0, checks: ["stray", "semi-alpha"] }). layer is a path, or a bare
+  name that one layer has ("arm" for "body/arm"); groups are skipped.
+- Checks (default on unless noted):
+  stray: a pixel with no other pixel among its 8 neighbours (a lone dot; diagonal lines are fine).
+  semi-alpha: alpha between 0 and 255, one issue per colour; pixel art uses fully opaque or clear pixels.
+  off-palette: colours not in palette (an object like map's or an array of colours), one issue per colour,
+    most pixels first. Runs only when you pass palette.
+  orphan (off by default): a colour used by exactly one pixel in the cel; often a misclick, sometimes a highlight.
+  colors (info): more than maxColors (default 32) distinct colours on one cel.
+  durations (info): every frame of an animation has the same duration.
+  untagged (info): frames of an animation that are in no tag.
+- Fix, then run lint again; return only the issues you need, not the whole result, when it is long.`,
+
   maps: `Pixel maps (map / read)
 - A palette maps one-character keys to colours; each row string is one line of pixels, left to right.
   c.map({ k: "#1a1c2c", r: "#b13e53", w: "#f4f4f4" }, ["..kk..", ".krrk.", "krwrrk"], { x: 4, y: 2 })
@@ -222,7 +241,17 @@ const TOPICS: Record<HelpTopic, string> = {
   bottom centre, so a figure standing on a baseline stays on it. resize returns the handle with the new width and
   height; the old handle keeps the old numbers. Pixels outside a smaller canvas are dropped. It commits in the same
   single undo step as your other edits, and needs extension 0.2.0.
-- c.bounds() is [x, y, w, h] of the non-transparent pixels, or null for an empty cel: use it to align or centre art.`,
+- c.bounds() is [x, y, w, h] of the non-transparent pixels, or null for an empty cel: use it to align or centre art.
+- copy(from, { rect, x, y, flip, rotate, scale }): the rect is cut from the source first, then flipped, then rotated
+  clockwise (90, 180 or 270), then scaled up by a whole number (nearest neighbour, no new colours). (x, y) is the
+  top-left of the result; it defaults to the rect's top-left. Rotating by 90 or 270 swaps width and height, so a
+  [0, 0, 4, 2] rect rotated 90 and scaled 2 covers 4x8 pixels. A falsy flip, rotate or scale is "not set", so
+  { flip: mirrored && "h" } works.
+- c.dither(rect, colorA, colorB, { ratio: 0.25 }) fills the rect with an ordered mix: ratio is the share of colorB
+  (0 = all A, 1 = all B, default 0.5). gradient: "h" ramps A to B left to right, "v" top to bottom; the first column (or row)
+  is all A and the last all B (pass ratio or gradient, not both). pattern: "bayer4" (default), "bayer2", "bayer8" (more steps) or "checker" (50/50 only).
+  The pattern follows canvas x and y, so two dithered rects side by side tile without a seam. "#00000000" as a
+  colour dithers to transparency. Returns pixels changed.`,
 
   palette: `Sprite palette, colour mode and quantize
 - s.palette() returns the sprite's palette as "#rrggbbaa", index 0 first. It is not the same as palette(name),
@@ -271,6 +300,7 @@ const TOPIC_ORDER: readonly HelpTopic[] = [
   "animation",
   "layers",
   "critique",
+  "lint",
   "view",
   "conflicts",
   "files",

@@ -44,10 +44,24 @@ export interface OutlineOptions extends RectOptions {
   mode?: OutlineMode;
   strength?: number;
 }
-export interface CopyOptions extends RectOptions {
+export type Rotation = 90 | 180 | 270;
+/** Lossless transforms, applied in this order: flip, then rotate (clockwise), then scale (nearest neighbour). */
+export interface TransformOptions {
+  flip?: Flip;
+  rotate?: Rotation;
+  scale?: number;
+}
+export interface CopyOptions extends RectOptions, TransformOptions {
   x?: number;
   y?: number;
-  flip?: Flip;
+}
+export type DitherPattern = "bayer2" | "bayer4" | "bayer8" | "checker";
+export interface DitherOptions {
+  /** Share of pixels that get colorB, 0..1; default 0.5. */
+  ratio?: number;
+  /** Ramp from colorA to colorB across the rect: "h" left to right, "v" top to bottom. */
+  gradient?: "h" | "v";
+  pattern?: DitherPattern;
 }
 export interface ReadOptions extends RectOptions {
   palette?: Palette;
@@ -113,8 +127,8 @@ const putRgba = (
 const put = (cv: Canvas, x: number, y: number, [r, g, b, a]: Rgba): 0 | 1 =>
   putRgba(cv, x, y, r, g, b, a);
 
-/** 32-bit key of the pixel at byte offset i; every transparent pixel is 0. */
-const keyAt = (d: Uint8Array, i: number): number =>
+/** 32-bit key of the pixel at byte offset i (0xRRGGBBAA); every transparent pixel is 0. */
+export const keyAt = (d: Uint8Array, i: number): number =>
   d[i + 3] === 0
     ? 0
     : ((d[i] << 24) | (d[i + 1] << 16) | (d[i + 2] << 8) | d[i + 3]) >>> 0;
@@ -128,6 +142,9 @@ const unpackKey = (key: number): [number, number, number, number] => [
   (key >>> 8) & 0xff,
   key & 0xff,
 ];
+/** The key keyAt gives a pixel of this colour. */
+export const colorKey = (c: unknown): number => keyOf(rgba(c));
+export const keyHex = (key: number): string => formatHex(unpackKey(key));
 
 const checkRect = (r: unknown): Rect => {
   if (
@@ -595,37 +612,185 @@ export const crop = (cv: Canvas, r: Rect): Canvas => {
   return out;
 };
 
-/** Copy pixels of `rect` in `src` (any cel, this one included) to (x, y) in `dst`, optionally flipped. Overwrites. */
-export const copy = (
-  dst: Canvas,
-  src: Canvas,
-  { rect: r, x, y, flip }: CopyOptions = {}
-): number => {
-  const [sx0, sy0, sx1, sy1] = clip(src, r);
-  const w = sx1 - sx0;
-  const h = sy1 - sy0;
-  const ox = x ?? sx0;
-  const oy = y ?? sy0;
-  const tmp = crop(src, [sx0, sy0, w, h]).data;
+const ROTATIONS = new Set<unknown>([90, 180, 270]);
+const FLIPS = new Set<unknown>(["h", "v", "hv"]);
+
+/**
+ * A new canvas: `cv` flipped, then rotated clockwise, then scaled up by a whole factor (nearest neighbour).
+ * Rotating by 90 or 270 swaps width and height. A falsy option means "not set", so `flip: cond && "h"` works.
+ */
+const transformOptions = (o: TransformOptions): Required<TransformOptions> => {
+  const flip = o.flip || undefined;
+  const rotate = o.rotate || undefined;
+  const scale = o.scale || 1;
+  if (flip !== undefined && !FLIPS.has(flip)) {
+    throw new Error(
+      `flip must be "h", "v" or "hv", got ${JSON.stringify(flip)}.`
+    );
+  }
+  if (rotate !== undefined && !ROTATIONS.has(rotate)) {
+    throw new Error(
+      `rotate must be 90, 180 or 270 (clockwise), got ${JSON.stringify(rotate)}.`
+    );
+  }
+  wholeNumber("scale", scale);
+  return { flip, rotate, scale } as Required<TransformOptions>;
+};
+
+export const transform = (
+  cv: Canvas,
+  options: TransformOptions = {}
+): Canvas => {
+  const { flip, rotate, scale } = transformOptions(options);
+  const { width: w, height: h, data: d } = cv;
   const fh = flip === "h" || flip === "hv";
   const fv = flip === "v" || flip === "hv";
-  let n = 0;
-  for (let j = 0; j < h; j += 1) {
-    const srcRow = (fv ? h - 1 - j : j) * w;
-    for (let i = 0; i < w; i += 1) {
-      const k = (srcRow + (fh ? w - 1 - i : i)) * 4;
-      n += putRgba(
-        dst,
-        ox + i,
-        oy + j,
-        tmp[k],
-        tmp[k + 1],
-        tmp[k + 2],
-        tmp[k + 3]
+  const turned = rotate === 90 || rotate === 270;
+  const ow = (turned ? h : w) * scale;
+  const oh = (turned ? w : h) * scale;
+  const out = blank(ow, oh);
+  for (let y = 0; y < oh; y += 1) {
+    const ry = Math.floor(y / scale);
+    for (let x = 0; x < ow; x += 1) {
+      const rx = Math.floor(x / scale);
+      // (rx, ry) in the rotated image -> (fx, fy) in the flipped image.
+      let fx = rx;
+      let fy = ry;
+      if (rotate === 90) {
+        fx = ry;
+        fy = h - 1 - rx;
+      } else if (rotate === 180) {
+        fx = w - 1 - rx;
+        fy = h - 1 - ry;
+      } else if (rotate === 270) {
+        fx = w - 1 - ry;
+        fy = rx;
+      }
+      const sx = fh ? w - 1 - fx : fx;
+      const sy = fv ? h - 1 - fy : fy;
+      out.data.set(
+        d.subarray((sy * w + sx) * 4, (sy * w + sx) * 4 + 4),
+        (y * ow + x) * 4
       );
     }
   }
+  return out;
+};
+
+/**
+ * Copy pixels of `rect` in `src` (any cel, this one included) to (x, y) in `dst`. Overwrites. The rect is cut
+ * first, then flipped, rotated and scaled; (x, y) is the top-left of the result and defaults to the rect's corner.
+ */
+export const copy = (
+  dst: Canvas,
+  src: Canvas,
+  { rect: r, x, y, ...how }: CopyOptions = {}
+): number => {
+  const [sx0, sy0, sx1, sy1] = clip(src, r);
+  const ox = x ?? sx0;
+  const oy = y ?? sy0;
+  const part = transform(crop(src, [sx0, sy0, sx1 - sx0, sy1 - sy0]), how);
+  const t = part.data;
+  let n = 0;
+  for (let j = 0; j < part.height; j += 1) {
+    for (let i = 0; i < part.width; i += 1) {
+      const k = (j * part.width + i) * 4;
+      n += putRgba(dst, ox + i, oy + j, t[k], t[k + 1], t[k + 2], t[k + 3]);
+    }
+  }
   return n;
+};
+
+// Ordered-dither threshold maps: each value is the rank of that cell, 0..n*n-1.
+const BAYER2 = [
+  [0, 2],
+  [3, 1],
+];
+const BAYER4 = [
+  [0, 8, 2, 10],
+  [12, 4, 14, 6],
+  [3, 11, 1, 9],
+  [15, 7, 13, 5],
+];
+const BAYER8 = [
+  [0, 32, 8, 40, 2, 34, 10, 42],
+  [48, 16, 56, 24, 50, 18, 58, 26],
+  [12, 44, 4, 36, 14, 46, 6, 38],
+  [60, 28, 52, 20, 62, 30, 54, 22],
+  [3, 35, 11, 43, 1, 33, 9, 41],
+  [51, 19, 59, 27, 49, 17, 57, 25],
+  [15, 47, 7, 39, 13, 45, 5, 37],
+  [63, 31, 55, 23, 61, 29, 53, 21],
+];
+// Two levels only: below 1/4 all A, above 3/4 all B, a checkerboard between.
+const CHECKER = [
+  [0, 1],
+  [1, 0],
+];
+export const DITHER_PATTERNS: Record<DitherPattern, readonly number[][]> = {
+  bayer2: BAYER2,
+  bayer4: BAYER4,
+  bayer8: BAYER8,
+  checker: CHECKER,
+};
+
+/** Share of colorB at step i of n: 0 at the first step, 1 at the last; a single step is the 50% mix. */
+const ramp = (i: number, n: number): number => (n > 1 ? i / (n - 1) : 0.5);
+
+/**
+ * Fill rect with an ordered-dither mix of colorA and colorB. A pixel takes colorB when its threshold
+ * (rank + 0.5) / levels is below the ratio. The map is indexed by canvas x and y, so neighbouring dithers tile.
+ */
+export const dither = (
+  cv: Canvas,
+  r: Rect,
+  colorA: string,
+  colorB: string,
+  { ratio, gradient, pattern = "bayer4" }: DitherOptions = {}
+): number => {
+  const box = checkRect(r);
+  const matrix = Object.hasOwn(DITHER_PATTERNS, pattern)
+    ? DITHER_PATTERNS[pattern]
+    : undefined;
+  if (!matrix) {
+    throw new Error(
+      `dither pattern must be bayer2, bayer4, bayer8 or checker, got ${JSON.stringify(pattern)}.`
+    );
+  }
+  if (gradient !== undefined && gradient !== "h" && gradient !== "v") {
+    throw new Error(
+      `dither gradient must be "h" or "v", got ${JSON.stringify(gradient)}.`
+    );
+  }
+  if (gradient !== undefined && ratio !== undefined) {
+    throw new Error("dither: pass ratio or gradient, not both.");
+  }
+  const flat = ratio ?? 0.5;
+  if (typeof flat !== "number" || !(flat >= 0 && flat <= 1)) {
+    throw new Error(
+      `dither ratio must be a number from 0 to 1, got ${JSON.stringify(ratio)}.`
+    );
+  }
+  const a = rgba(colorA);
+  const b = rgba(colorB);
+  const n = matrix.length;
+  const levels = Math.max(...matrix.flat()) + 1;
+  const [bx, by, bw, bh] = box;
+  const [x0, y0, x1, y1] = clip(cv, box);
+  let changed = 0;
+  for (let y = y0; y < y1; y += 1) {
+    const row = matrix[y % n];
+    for (let x = x0; x < x1; x += 1) {
+      let share = flat;
+      if (gradient === "h") {
+        share = ramp(x - bx, bw);
+      } else if (gradient === "v") {
+        share = ramp(y - by, bh);
+      }
+      changed += put(cv, x, y, (row[x % n] + 0.5) / levels < share ? b : a);
+    }
+  }
+  return changed;
 };
 
 const clearRaw = (cv: Canvas, [x0, y0, x1, y1]: Bounds): void => {

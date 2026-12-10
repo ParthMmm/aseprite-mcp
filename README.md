@@ -227,13 +227,17 @@ help(topic?): string
 - `palette` loads a named palette, or saves it when you pass colors.
 - `image` loads a PNG as pixels. See [Sprite sheets, GIFs and reference images](#sprite-sheets-gifs-and-reference-images).
 - `lib` saves, reads or lists helper code. See [Saved helper code](#saved-helper-code).
-- `help` has the topics `maps`, `animation`, `layers`, `critique`, `view`, `conflicts`, `files`, `export`, `lib` and `palette`.
+- `help` has the topics `maps`, `animation`, `layers`, `critique`, `lint`, `view`, `conflicts`, `files`, `export`, `lib` and `palette`.
 
-A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `frame(index, opts)`, `tag(name, from, to, opts)`, `slice(name, opts)`, `slices()`, `view(opts)`, `resize(width, height, opts)`, `palette()`, `setPalette(colors, opts)`, `setColorMode(mode, opts)`, `quantize(colors, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
+A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `frame(index, opts)`, `tag(name, from, to, opts)`, `slice(name, opts)`, `slices()`, `view(opts)`, `resize(width, height, opts)`, `lint(opts)`, `palette()`, `setPalette(colors, opts)`, `setColorMode(mode, opts)`, `quantize(colors, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
 
 `layer(name, { blend })` sets a layer's blend mode: one of Aseprite's modes in lowercase, such as `"multiply"`, `"screen"`, `"overlay"` or `"color_dodge"` (all 19 are in `help("layers")`). Views and exports draw each mode with Aseprite's own formulas. It needs extension `0.4.0`.
 
-A `Cel` has `map`, `px`, `line`, `rect`, `ellipse`, `fill`, `outline`, `shift`, `copy`, `recolor`, `clear`, `read` and `bounds`. Drawing methods return the number of pixels changed. `bounds()` returns `[x, y, w, h]` of the non-transparent pixels, or `null` for an empty cel.
+A `Cel` has `map`, `px`, `line`, `rect`, `ellipse`, `fill`, `outline`, `shift`, `copy`, `dither`, `recolor`, `clear`, `read` and `bounds`. Drawing methods return the number of pixels changed. `bounds()` returns `[x, y, w, h]` of the non-transparent pixels, or `null` for an empty cel.
+
+- `copy(from, { rect, x, y, flip, rotate, scale })` cuts `rect` from the source, then flips it, rotates it clockwise by 90, 180 or 270 degrees, and scales it up by a whole number with nearest neighbour. `(x, y)` is the top-left corner of the result and defaults to the corner of `rect`. A 90 or 270 rotation swaps width and height.
+- `dither(rect, colorA, colorB, { ratio, gradient, pattern })` fills `rect` with an ordered-dither mix. `ratio` is the share of `colorB` (default 0.5). `gradient: "h"` or `"v"` ramps from `colorA` to `colorB` instead. `pattern` is `bayer4` (default), `bayer2`, `bayer8` or `checker`. The pattern follows canvas coordinates, so neighbouring dithered rects tile without a seam.
+- `s.lint({ layer, frame, checks, palette })` looks for stray pixels, semi-transparent pixels, colours outside `palette`, one-pixel colours, cels with too many colours, equal frame durations and untagged frames. It returns `{ total, counts, issues }` with at most 50 issues, warnings first. Each issue has `check`, `severity`, `layer`, `frame`, `at`, `count` and `message`.
 
 Colors are `"#rgb"`, `"#rrggbb"` or `"#rrggbbaa"`. A pixel map uses a palette of one-character keys and one string per row:
 

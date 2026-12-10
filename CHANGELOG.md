@@ -13,6 +13,9 @@
 - Sprite palette and color mode: `s.palette()`, `s.setPalette(colors, { remap })` (replace or reorder, keeping indexed art unchanged with `remap`), `s.setPalette({ from: "art", max })` and `s.setColorMode(mode, { dither })`, plus `s.quantize(colors)`, which snaps art to a palette by OKLab distance and reports off-palette colors. Without `remap`, `setPalette` refuses an indexed palette shorter than the highest index in use; `quantize` keeps each pixel's alpha and snaps gray sprites to gray. New `help("palette")`. Requires Aseprite extension `0.4.0`.
 - `s.slice(name, opts)` and `s.slices()` create, change, rename, remove and list Aseprite slices, with 9-patch `center`, `pivot`, `color` and `data`. `s.export(name, { json: "aseprite" })` writes Aseprite's own JSON-array sheet data (`frameTags`, `layers`, `slices`) for game-engine importers. Both need Aseprite extension `0.4.0`, which reports slices and tag colors in snapshots.
 - Tags report and accept the `pingpong_reverse` direction (setting it needs extension `0.4.0`); extension `0.3.0` reported it as `pingpong`.
+- `s.lint()` checks cels for lone (stray) pixels, semi-transparent pixels, colours outside a given palette, one-pixel colours and too many colours, and animations for equal frame durations and untagged frames. It returns at most 50 issues, warnings first, with a total and per-check counts. See `help("lint")`.
+- `c.dither(rect, colorA, colorB, opts)` fills a rect with an ordered-dither mix of two colours, at a flat ratio or as a horizontal or vertical gradient, with Bayer 2x2, 4x4, 8x8 or checker patterns aligned to the canvas.
+- `copy()` takes `rotate` (90, 180 or 270, clockwise) and `scale` (whole number, nearest neighbour) next to `flip`, applied in the order flip, rotate, scale.
 - The extension link accepts Aseprite's own `ws://` loopback `Origin` header, which Aseprite 1.3.18 on Linux sends. It still rejects browser origins and `ws://` origins on other hosts.
 
 ## 0.2.0

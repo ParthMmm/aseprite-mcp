@@ -11,6 +11,7 @@ export default defineConfig({
         "scripts/build-extension.ts",
         "src/blend.ts",
         "src/codecs.ts",
+        "src/lint.ts",
         "src/program.ts",
         "src/raster.ts",
         "src/render.ts",
