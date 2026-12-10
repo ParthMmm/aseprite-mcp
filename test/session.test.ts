@@ -700,3 +700,13 @@ test("discarded() counts staged structure changes", async () => {
   d.layer("top");
   assert.deepEqual(s.discarded(), [{ cels: 0, changes: 2, sprite: d.id }]);
 });
+
+test("flatten blends a multiply layer inside a group onto the layers below the group", async () => {
+  const { store } = setup();
+  const d = await store.openSession().open({ new: [1, 1] });
+  d.writable("Layer 1", 0).set([200, 100, 50, 255], 0);
+  d.layer("shade", { group: true });
+  d.layer("shade/dark", { blend: "multiply" });
+  d.writable("shade/dark", 0).set([128, 128, 128, 255], 0);
+  assert.deepEqual([...d.flatten(0).data], [100, 50, 25, 255]);
+});

@@ -15,7 +15,9 @@ import { after, describe, test } from "node:test";
 
 import { BLEND_MODES } from "../src/blend.ts";
 import { composite } from "../src/render.ts";
+import { createSpriteStore } from "../src/session.ts";
 import { decodeFrame, encodeFrame } from "../src/wire.ts";
+import { createFakeLink } from "./fake-link.ts";
 
 const here = import.meta.dirname;
 const ASEPRITE =
@@ -29,6 +31,8 @@ interface BlendFixture {
   bottom: number[];
   top: number[];
   modes: Record<string, number[]>;
+  mid: number[];
+  grouped: number[];
 }
 
 interface LuaResult {
@@ -131,6 +135,29 @@ describe("extension handlers in Aseprite", { skip }, () => {
       }
       assert.equal(worst, 0, `${blend}: max channel difference ${worst}`);
     }
+  });
+
+  test("a multiply layer inside a group blends onto the layers below the group, as Aseprite flattens it", async () => {
+    const f = result.blend as BlendFixture;
+    const store = createSpriteStore({
+      draftBytes: 64 * 1024 * 1024,
+      link: createFakeLink(),
+    });
+    const d = await store.openSession().open({ new: [f.width, f.height] });
+    d.writable("Layer 1", 0).set(f.bottom);
+    d.layer("g", { group: true });
+    d.layer("g/mid");
+    d.writable("g/mid", 0).set(f.mid);
+    d.layer("g/top", { blend: "multiply", opacity: f.opacity });
+    d.writable("g/top", 0).set(f.top);
+    const out = d.flatten(0).data;
+    let worst = 0;
+    for (const [i, v] of out.entries()) {
+      if (f.grouped[i - (i % 4) + 3] !== 0 || i % 4 === 3) {
+        worst = Math.max(worst, Math.abs(v - f.grouped[i]));
+      }
+    }
+    assert.equal(worst, 0, `max channel difference ${worst}`);
   });
 
   test("Node decodes the binary frame Lua encoded", () => {

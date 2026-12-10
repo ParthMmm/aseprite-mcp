@@ -576,7 +576,33 @@ local function blendFixture()
     modes[name] = list
   end
   sprite:close()
-  return { width = w, height = h, opacity = 200, bottom = bottom, top = top, modes = modes }
+  -- A group holding a normal layer and a multiply layer over the bottom layer: Aseprite blends each child
+  -- straight onto what is below the group.
+  local gs = Sprite(w, h)
+  local gBase = Image(gs.spec)
+  gBase.bytes = bottomBytes
+  gs:newCel(gs.layers[1], 1, gBase, Point(0, 0))
+  local group = gs:newGroup()
+  local midBytes, mid = channelBytes()
+  local midLayer = gs:newLayer()
+  midLayer.parent = group
+  local midImg = Image(gs.spec)
+  midImg.bytes = midBytes
+  gs:newCel(midLayer, 1, midImg, Point(0, 0))
+  local topLayer = gs:newLayer()
+  topLayer.parent = group
+  topLayer.blendMode = BlendMode.MULTIPLY
+  topLayer.opacity = 200
+  local topImg = Image(gs.spec)
+  topImg.bytes = topBytes
+  gs:newCel(topLayer, 1, topImg, Point(0, 0))
+  assert(gs.layers[2].layers[1] == midLayer and gs.layers[2].layers[2] == topLayer, "group order")
+  local gflat = Image(gs.spec)
+  gflat:drawSprite(gs, 1)
+  local grouped = {}
+  for i = 1, #gflat.bytes do grouped[i] = gflat.bytes:byte(i) end
+  gs:close()
+  return { width = w, height = h, opacity = 200, bottom = bottom, top = top, modes = modes, mid = mid, grouped = grouped }
 end
 
 local results = {}
