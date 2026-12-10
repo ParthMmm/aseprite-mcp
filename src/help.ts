@@ -90,7 +90,8 @@ const TOPICS: Record<HelpTopic, string> = {
   them, the artist's elsewhere; where both changed the same pixel, the artist wins. The commit entry reports
   merged (cels) and lost (your pixels the artist overrode). The merge retries at most 3 times.
 - If the artist drew on a frame your program removes (frame(i, { remove }), moveTo, or setFrames with fewer
-  frames), the commit still removes it and adds the artist's changed pixels there to lost.
+  frames), the commit still removes it. With extension 0.4.0 it adds the artist's changed pixels there to lost;
+  older extensions drop them without counting.
 - If the artist removed or renamed a layer you write to, the commit fails with a message; call sprite() again.
 - s.changes() lists what the artist drew since you last looked (layer, frame, rect, palette, rows).
   The first call on a sprite compares against the state your first sprite() call saw.

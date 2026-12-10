@@ -1022,11 +1022,12 @@ const addressed = (
   const at = (path: string): Layer | undefined =>
     d.structure.layers.find((x) => x.path === path);
   const l = at(name);
-  if (l || name.includes("/") || !placed(o)) {
+  if (name.includes("/") || !placed(o)) {
     return l;
   }
+  // The layer inside the target group wins over a top-level layer with the same name.
   const { parent } = targetParent(d, o, "");
-  return parent ? at(joinPath(parent, name)) : undefined;
+  return (parent ? at(joinPath(parent, name)) : undefined) ?? l;
 };
 
 /** Which options need extension 0.4.0 (group layers, real moves) for this call. */

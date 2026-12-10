@@ -487,6 +487,15 @@ test("s.layer() reads a bare name as a top-level layer; cel reads still find it 
     "body",
     "arm",
   ]);
+  // With top-level "arm" and "body/arm" both present, parent: "body" means body/arm, so nothing moves.
+  d.layer("arm", { parent: "body" });
+  assert.deepEqual(d.layers(), [
+    "Layer 1",
+    "body/arm",
+    "body/leg",
+    "body",
+    "arm",
+  ]);
   d.layer("arm", { remove: true });
   d.writable("leg", 0).set(R, 0);
   await d.commit("tree");
