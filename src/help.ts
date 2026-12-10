@@ -10,17 +10,18 @@ ramp(base: string, keys: string, o?: { hueShift?: number }): Record<string, stri
 palette(name, colors?): Promise<Record<string, string>>  // load, or save with colors, a named palette
 lib(name?, code?): Promise<string[] | string>  // save helper code: lib(name, code); read: lib(name); list: lib()
 use(name): void  // top-level use("style") puts a saved library's functions in scope; see help("lib")
-help(topic?): string  // topics: maps, animation, layers, critique, conflicts, files, export, lib
+help(topic?): string  // topics: maps, animation, layers, critique, view, conflicts, files, export, lib
 
 Sprite { id, name, width, height, colorMode
   layers(): string[]  // paths, bottom to top; "group/child"
   frames(): number; selection(): Rect | null
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
-  layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), rename?, remove?, recursive? }): void  // unknown name = new layer; see help("layers")
+  layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), blend? ("multiply" etc.), rename?, remove?, recursive? }): void  // unknown name = new layer; see help("layers")
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
   frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert n empty frames before i; tags shift
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong" }): void
   view(o?: { frame?: number | "all"; rect?: Rect; scale?: number; critique?: boolean; background?: "#080707" }): Promise<{ path, width, height }>  // background replaces the checkerboard
+    // aids: grid?: true | N (scale >= 4), rulers?: true, onion?: n | [before, after] ghosts; see help("view")
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
   commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint now
   undo(n = 1): Promise<void>; redo(n = 1): Promise<void>
@@ -59,13 +60,14 @@ return await s.view({ critique: true })`;
 
 type HelpTopic =
   | "animation"
-  | "layers"
   | "conflicts"
   | "critique"
   | "export"
   | "files"
+  | "layers"
   | "lib"
-  | "maps";
+  | "maps"
+  | "view";
 
 const TOPICS: Record<HelpTopic, string> = {
   animation: `Animation
@@ -82,6 +84,8 @@ const TOPICS: Record<HelpTopic, string> = {
   frames are all removed is deleted. moveTo is a remove then an insert, so a moved cel loses its links to other
   frames. Check s.tags and fix with s.tag().
 - Check motion with s.view({ frame: "all" }): every frame side by side in one image.
+- Linked cels (made in Aseprite with Link Cels) share one image: drawing on one draws on every frame linked to it,
+  and clearing all its pixels clears every linked frame, as Aseprite's pencil and eraser do. Programs cannot link cels.
 - The whole animation still commits as one undo step when the program returns.`,
 
   conflicts: `Drawing together with the artist
@@ -106,6 +110,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - Zoom into a detail with rect: s.view({ rect: [8, 8, 16, 16] }).
 - background: "#080707" draws the app's ground colour instead of the checkerboard, in the view and in the colour and
   gray critique panels. Use it to check that dark art still reads where it will be shown.
+- Grid, rulers and onion skin: see help("view").
 - Look once after the main shapes, then fix only the rows that are wrong (map with x/y). Do not view after
   every small change; each view is an image you must read.
 - Style: light from the top-left. Avoid pure black outlines on coloured areas; outline() with the default
@@ -117,7 +122,7 @@ const TOPICS: Record<HelpTopic, string> = {
   next to each other; a name such as "slime" or "slime.png" means the sprites folder. Pending edits are committed
   first. It returns { sheet, json, gif, frames, width, height }: absolute paths, the frame count and one frame's
   size in the output.
-- Each frame is the visible layers composited at their opacity, scaled up by scale (whole number, nearest
+- Each frame is the visible layers composited in their blend mode at their opacity, scaled up by scale (whole number, nearest
   neighbour). The sheet puts frames left to right in one row; columns: 4 wraps it into a grid.
 - tag: "idle" exports only that tag's frames. sheet: false skips the PNG and JSON.
 - The JSON lists frames ({ x, y, w, h, duration } in ms), tags ({ name, from, to, direction }), size and scale.
@@ -142,7 +147,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - Lost or unsaved work: the daemon keeps automatic backup copies after each commit.
 - Keep sprites small: 16x16 to 64x64 is typical pixel art.`,
 
-  layers: `Layers and groups
+  layers: `Layers, groups and blend modes
 - s.layers() lists paths bottom to top; a group follows its children: ["body/leg", "body/arm", "body", "bg"].
 - s.layer(name) takes a path: "arm" is a top-level layer, "body/arm" is inside body. It makes the layer when
   that path is new, even if "body/arm" exists. s.layer("body", { group: true }) makes a group;
@@ -156,9 +161,15 @@ const TOPICS: Record<HelpTopic, string> = {
 - Groups have no cels: draw on the layers inside them. visible and rename work on a group; opacity does not,
   because Aseprite groups have none. In view() and export() each layer inside a group blends straight onto the
   layers below the group; a hidden group hides everything in it.
+- s.layer("shade", { blend: "multiply", opacity: 160 }) sets how the layer mixes with the layers under it.
+  Modes: normal, multiply, screen, overlay, darken, lighten, color_dodge, color_burn, hard_light, soft_light,
+  difference, exclusion, hue, saturation, color, luminosity, addition, subtract, divide.
+- Shading layer: paint one flat colour on a multiply layer to darken what is under it; screen or addition lightens.
+  The base colours stay unchanged on their own layer, so you can change the shading later.
+- view() and export() draw each mode with Aseprite's own formulas, so they show what Aseprite shows.
 - { remove: true } removes a layer or an empty group. A group with layers inside needs
   { remove: true, recursive: true }, which removes everything in it; or move the layers out first.
-- Groups, moves and frame(i, { insert, remove, moveTo }) need Aseprite extension 0.4.0.`,
+- blend, groups, moves and frame(i, { insert, remove, moveTo }) need Aseprite extension 0.4.0.`,
 
   lib: `Saved helper code (lib / use)
 - await lib("style", code) saves code as a library (a-z, 0-9, _ and -, at most 40 characters). The code is parsed
@@ -193,6 +204,19 @@ const TOPICS: Record<HelpTopic, string> = {
   height; the old handle keeps the old numbers. Pixels outside a smaller canvas are dropped. It commits in the same
   single undo step as your other edits, and needs extension 0.2.0.
 - c.bounds() is [x, y, w, h] of the non-transparent pixels, or null for an empty cel: use it to align or centre art.`,
+
+  view: `View aids (grid, rulers, onion skin)
+- grid: true draws a 1-px line on every pixel boundary and a stronger line every 8 sprite pixels; grid: 16 sets
+  that step. Lines darken light pixels and lighten dark ones, so they read on the checkerboard and on a dark
+  background. The grid needs scale 4 or more; at smaller scales it is skipped without an error.
+- rulers: true adds a top and a left margin with a tick on each pixel boundary (scale 4 and up) and labelled
+  ticks in sprite coordinates. With rect the labels start at the rect's x and y, so s.view({ rect: [8, 8, 16, 16],
+  rulers: true, grid: true }) reads like the sprite. Labels thin out at small scales so they do not overlap.
+  The returned width and height include the margins.
+- onion: 2 (or [before, after], e.g. [1, 0]) draws neighbouring frames as faded ghosts under the frame: earlier
+  frames tinted red, later frames blue. The nearest ghost is at half opacity and each further one at half the
+  one before. Ghosts stop at frame 0 and the last frame; they do not wrap and do not follow tags.
+- frame: "all" (the filmstrip) keeps the grid but ignores rulers and onion. critique: true ignores all three.`,
 };
 
 // Most useful first; the agent reads this list in order.
@@ -201,6 +225,7 @@ const TOPIC_ORDER: readonly HelpTopic[] = [
   "animation",
   "layers",
   "critique",
+  "view",
   "conflicts",
   "files",
   "export",

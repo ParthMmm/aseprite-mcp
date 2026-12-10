@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import nodePath from "node:path";
 import { after, describe, test } from "node:test";
 
+import { BLEND_MODES } from "../src/blend.ts";
+import { composite } from "../src/render.ts";
 import { decodeFrame, encodeFrame } from "../src/wire.ts";
 
 const here = import.meta.dirname;
@@ -20,8 +22,18 @@ const ASEPRITE =
   process.env.ASEPRITE ?? "/Applications/Aseprite.app/Contents/MacOS/aseprite";
 const skip = existsSync(ASEPRITE) ? false : `Aseprite not found at ${ASEPRITE}`;
 
+interface BlendFixture {
+  width: number;
+  height: number;
+  opacity: number;
+  bottom: number[];
+  top: number[];
+  modes: Record<string, number[]>;
+}
+
 interface LuaResult {
   cases: { name: string; ok: boolean; error?: string }[];
+  blend?: BlendFixture;
   [key: string]: unknown;
 }
 
@@ -92,6 +104,33 @@ describe("extension handlers in Aseprite", { skip }, () => {
       result.hmacLongKey,
       createHmac("sha256", "k".repeat(100)).update("server|b|a").digest("hex")
     );
+  });
+
+  test("composite matches Aseprite's flattening in every blend mode", () => {
+    const f = result.blend as BlendFixture;
+    assert.deepEqual(
+      Object.keys(f.modes).toSorted(),
+      [...BLEND_MODES].toSorted()
+    );
+    for (const blend of BLEND_MODES) {
+      const out = composite(
+        [
+          { data: Uint8Array.from(f.bottom) },
+          { blend, data: Uint8Array.from(f.top), opacity: f.opacity },
+        ],
+        f.width,
+        f.height
+      );
+      const want = f.modes[blend];
+      let worst = 0;
+      for (const [i, v] of out.data.entries()) {
+        // Aseprite keeps colour under alpha 0; compare only what shows.
+        if (want[i - (i % 4) + 3] !== 0 || i % 4 === 3) {
+          worst = Math.max(worst, Math.abs(v - want[i]));
+        }
+      }
+      assert.equal(worst, 0, `${blend}: max channel difference ${worst}`);
+    }
   });
 
   test("Node decodes the binary frame Lua encoded", () => {

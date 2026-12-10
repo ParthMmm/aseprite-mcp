@@ -1,6 +1,8 @@
 // The deep Sprite Session module: owns the host-side mirror of open sprites, compare-and-swap commits,
 // 3-way conflict merging, raw sprite-mode base bytes, extension version gating, and artist-change tracking
 // directly over the Link seam.
+import { BLEND_MODES, isBlendMode } from "./blend.ts";
+import type { BlendMode } from "./blend.ts";
 import { checkCanvasSize, wholeNumber } from "./check.ts";
 import { compareVersions } from "./link.ts";
 import type { Link } from "./link.ts";
@@ -28,6 +30,7 @@ export interface LayerOptions {
   group?: boolean;
   visible?: boolean;
   opacity?: number;
+  blend?: BlendMode;
   rename?: string;
   remove?: boolean;
   recursive?: boolean;
@@ -48,7 +51,11 @@ export interface Resize {
   y: number;
 }
 
-type LayerProps = Partial<{ visible: boolean; opacity: number }>;
+type LayerProps = Partial<{
+  visible: boolean;
+  opacity: number;
+  blend: BlendMode;
+}>;
 
 /** One structural change for extension/handlers.lua, applied in list order. */
 export type Op =
@@ -168,7 +175,7 @@ interface Layer {
   path: string;
   visible: boolean;
   opacity: number;
-  blend: string;
+  blend: BlendMode;
   group: boolean;
 }
 
@@ -227,7 +234,9 @@ interface SnapshotReply {
   palette: string[];
   selection?: R.Rect | null;
   frames: { duration: number }[];
-  layers: Pick<Layer, "path" | "visible" | "opacity" | "blend" | "group">[];
+  layers: (Pick<Layer, "path" | "visible" | "opacity" | "group"> & {
+    blend: string;
+  })[];
   tags: Tag[];
   cels: { layer: string; frame: number; blob: number; link?: number | null }[];
 }
@@ -261,6 +270,7 @@ interface Plan {
 
 const MAX_RETRIES = 3;
 const RESIZE_EXTENSION = "0.2.0";
+const BLEND_EXTENSION = "0.4.0";
 const DIRECT_TARGET_EXTENSION = "0.3.0";
 const STRUCTURE_EXTENSION = "0.4.0";
 const AUTO_LABEL = "program";
@@ -403,7 +413,7 @@ const buildDraft = (
   const structure: Structure = {
     durations: reply.frames.map((f) => f.duration),
     layers: reply.layers.map((l) => ({
-      blend: l.blend,
+      blend: isBlendMode(l.blend) ? l.blend : "normal",
       group: l.group,
       opacity: l.opacity,
       path: l.path,
@@ -1052,6 +1062,7 @@ const setLayerProps = (d: DraftState, l: Layer, o: LayerOptions): void => {
       o.visible !== l.visible && { visible: o.visible }),
     ...(o.opacity !== undefined &&
       o.opacity !== l.opacity && { opacity: o.opacity }),
+    ...(o.blend !== undefined && o.blend !== l.blend && { blend: o.blend }),
   };
   if (Object.keys(props).length) {
     Object.assign(l, props);
@@ -1062,17 +1073,26 @@ const setLayerProps = (d: DraftState, l: Layer, o: LayerOptions): void => {
   }
 };
 
-const applyStageLayer = (
-  d: DraftState,
-  name: string,
-  o: LayerOptions = {}
-): void => {
+const checkLayerValues = (o: LayerOptions): void => {
   if (
     o.opacity !== undefined &&
     !(Number.isInteger(o.opacity) && o.opacity >= 0 && o.opacity <= 255)
   ) {
     throw new Error(`opacity must be a whole number 0-255, got ${o.opacity}.`);
   }
+  if (o.blend !== undefined && !isBlendMode(o.blend)) {
+    throw new Error(
+      `Unknown blend mode ${JSON.stringify(o.blend)}; use one of ${BLEND_MODES.join(", ")}.`
+    );
+  }
+};
+
+const applyStageLayer = (
+  d: DraftState,
+  name: string,
+  o: LayerOptions = {}
+): void => {
+  checkLayerValues(o);
   if (o.remove) {
     removeLayer(d, name, Boolean(o.recursive));
     return;
@@ -1321,6 +1341,7 @@ const visibleLayers = (d: DraftState): Layer[] => {
 const flattenDraft = (d: DraftState, frame: number): R.Canvas =>
   composite(
     visibleLayers(d).map((l) => ({
+      blend: l.blend,
       data: readableOf(d, l.path, frame),
       opacity: l.opacity,
     })),
@@ -1627,6 +1648,15 @@ export const createSpriteStore = ({
         return st.d.sprite.id;
       },
       layer: (name, o = {}) => {
+        const { extension } = link.status();
+        if (
+          o.blend !== undefined &&
+          compareVersions(extension, BLEND_EXTENSION) < 0
+        ) {
+          throw new Error(
+            `layer: blend needs the Aseprite extension ${BLEND_EXTENSION}; the connected one is ${extension ?? "unknown"}.`
+          );
+        }
         const feature = structureFeature(st.d, name, o);
         if (feature) {
           needStructure(feature);
