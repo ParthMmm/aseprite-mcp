@@ -11,6 +11,11 @@ import type { WebSocket } from "ws";
 import { PROTOCOL, encodeFrame, decodeFrame } from "./wire.ts";
 
 export const MIN_EXTENSION = "0.1.0";
+
+const NATIVE_ORIGIN =
+  /^wss?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/?$/u;
+const isNativeOrigin = (origin: string | undefined): boolean =>
+  origin === undefined || NATIVE_ORIGIN.test(origin);
 export const NOT_CONNECTED =
   "Aseprite is not connected: open File > Aseprite MCP... and press Connect";
 
@@ -241,8 +246,9 @@ export const createLink = ({
   };
 
   const onConnection = (ws: WebSocket, req: IncomingMessage): void => {
-    // Native Aseprite never sends an Origin header; rejecting browser origins blocks cross-site WebSocket hijacking.
-    if (req.headers.origin) {
+    // Browsers send the page's http(s) origin; rejecting those blocks cross-site WebSocket hijacking.
+    // Aseprite's own client sends none, or its own ws:// URL on Linux (1.3.18).
+    if (!isNativeOrigin(req.headers.origin)) {
       log?.(`Rejected extension socket with Origin ${req.headers.origin}.`);
       deny(ws);
       return;
