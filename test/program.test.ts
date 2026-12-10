@@ -409,3 +409,34 @@ test("aborting a program stops execution and discards uncommitted edits", async 
   assert.deepEqual(rBad.discarded, [{ cels: 1, sprite: 1 }]);
   assert.equal(cel(link, 1), undefined);
 });
+
+test("lint, dither and rotated copy run in a program", async () => {
+  const { link, run } = await setup();
+  const r = await run(`
+    const s = await sprite({ new: [8, 8] })
+    const c = s.cel("Layer 1")
+    c.rect([0, 0, 2, 2], "#ff0000", { fill: true })
+    c.px([[5, 5, "#00ff00"], [1, 2, "#ff000080"]])
+    const found = s.lint({ checks: ["stray", "semi-alpha"] })
+    s.layer("fx")
+    const fx = s.cel("fx")
+    const dithered = fx.dither([0, 4, 4, 4], "#000000", "#ffffff", { gradient: "v", pattern: "bayer2" })
+    const copied = fx.copy(c, { rect: [0, 0, 2, 3], rotate: 90, scale: 2, x: 2, y: 0 })
+    return { counts: found.counts, at: found.issues.map((i) => [i.check, i.at]), dithered, copied }
+  `);
+  assert.deepEqual(pass(r).value, {
+    at: [
+      ["semi-alpha", [1, 2]],
+      ["stray", [5, 5]],
+    ],
+    copied: 20,
+    counts: { "semi-alpha": 1, stray: 1 },
+    dithered: 16,
+  });
+  const id = r.commit[0].sprite;
+  const fx = cel(link, id, "fx");
+  // Rotated 90 clockwise the 2x3 rect is 3x2: [". r r", "h r r"], then scaled 2x at (2, 0).
+  assert.equal(pixel(fx, 8, 2, 0)?.[3], 0);
+  assert.deepEqual(pixel(fx, 8, 4, 0), [255, 0, 0, 255]);
+  assert.deepEqual(pixel(fx, 8, 3, 3), [255, 0, 0, 128]);
+});

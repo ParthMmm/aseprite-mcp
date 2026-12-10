@@ -15,6 +15,8 @@ import { help } from "./help.ts";
 import { listLibs, mapError, prepare, readLib, saveLib } from "./library.ts";
 import type { MappedError, Prepared } from "./library.ts";
 import type { Link } from "./link.ts";
+import { lint } from "./lint.ts";
+import type { LintOptions, LintResult } from "./lint.ts";
 import * as R from "./raster.ts";
 import { buildSpriteExport, renderSpriteView } from "./render.ts";
 import { createSpriteStore } from "./session.ts";
@@ -94,6 +96,12 @@ export interface CelHandle {
   sprite: number;
   clear: (r?: RectArg) => number;
   copy: (from: CelRef | undefined, o?: WithRect<R.CopyOptions>) => number;
+  dither: (
+    r: RectArg,
+    colorA: string,
+    colorB: string,
+    o?: R.DitherOptions
+  ) => number;
   ellipse: (r: RectArg, color: string, o?: R.FillOptions) => number;
   fill: (x: number, y: number, color: string) => number;
   line: (
@@ -151,6 +159,7 @@ export interface SpriteHandle {
   frames: () => number;
   layer: (name: string, o?: LayerOptions) => void;
   layers: () => string[];
+  lint: (o?: LintOptions) => LintResult;
   redo: (n?: number) => Promise<void>;
   resize: (
     width: number,
@@ -324,6 +333,8 @@ const celHandle = (
         )
       );
     },
+    dither: (r, colorA, colorB, o) =>
+      draw("dither", (c) => R.dither(c, rectOf(draft, r), colorA, colorB, o)),
     ellipse: (r, color, o) =>
       draw("ellipse", (c) => R.ellipse(c, rectOf(draft, r), color, o)),
     fill: (x, y, color) => R.fill(cv(), x, y, color),
@@ -489,6 +500,18 @@ export const createRuntime = ({
         draft.layer(layerName, o ?? {});
       },
       layers: () => draft.layers(),
+      lint: (o) =>
+        lint(
+          {
+            cel: (layer, frame) => draft.readable(layer, frame),
+            durations: draft.durations,
+            height: draft.height,
+            layers: draft.layers({ groups: false }),
+            tags: draft.tags,
+            width: draft.width,
+          },
+          o
+        ),
       name,
       redo: (n) => draft.redo(n),
       resize: (w, h, o) => {

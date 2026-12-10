@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `s.lint()` checks cels for lone (stray) pixels, semi-transparent pixels, colours outside a given palette, one-pixel colours and too many colours, and animations for equal frame durations and untagged frames. It returns at most 50 issues, warnings first, with a total and per-check counts. See `help("lint")`.
+- `c.dither(rect, colorA, colorB, opts)` fills a rect with an ordered-dither mix of two colours, at a flat ratio or as a horizontal or vertical gradient, with Bayer 2x2, 4x4, 8x8 or checker patterns aligned to the canvas.
+- `copy()` takes `rotate` (90, 180 or 270, clockwise) and `scale` (whole number, nearest neighbour) next to `flip`, applied in the order flip, rotate, scale.
 - The extension link accepts Aseprite's own `ws://` loopback `Origin` header, which Aseprite 1.3.18 on Linux sends. It still rejects browser origins and `ws://` origins on other hosts.
 
 ## 0.2.0

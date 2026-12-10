@@ -213,3 +213,131 @@ test("read -> map round trip is the identity, semi-transparent pixels included",
   R.map(back, palette, rows);
   assert.deepEqual(back.data, cv.data);
 });
+
+test("transform rotates a non-square image clockwise, after flipping", () => {
+  const src = canvas(["rgb", "k"]);
+  const at = (o: R.TransformOptions) => {
+    const out = R.transform(src, o);
+    return show(out);
+  };
+  assert.deepEqual(at({ rotate: 90 }), ["kr", ".g", ".b"]);
+  assert.deepEqual(at({ rotate: 180 }), ["..k", "bgr"]);
+  assert.deepEqual(at({ rotate: 270 }), ["b.", "g.", "rk"]);
+  assert.deepEqual(at({ flip: "h", rotate: 90 }), [".b", ".g", "kr"]);
+  assert.deepEqual(at({}), ["rgb", "k.."]);
+});
+
+test("transform scales by a whole factor with nearest neighbour, after rotating", () => {
+  assert.deepEqual(show(R.transform(canvas(["rg"]), { scale: 3 })), [
+    "rrrggg",
+    "rrrggg",
+    "rrrggg",
+  ]);
+  const turned = R.transform(canvas(["rg"]), { rotate: 90, scale: 2 });
+  assert.deepEqual(show(turned), ["rr", "rr", "gg", "gg"]);
+});
+
+test("transform rejects bad rotate, scale and flip", () => {
+  const src = canvas(["r"]);
+  assert.throws(
+    () => R.transform(src, { rotate: 45 as R.Rotation }),
+    /rotate must be 90, 180 or 270/u
+  );
+  assert.throws(
+    () => R.transform(src, { scale: 1.5 }),
+    /scale must be a whole number/u
+  );
+  assert.throws(
+    () => R.transform(src, { scale: 0 }),
+    /scale must be a whole number/u
+  );
+  assert.throws(
+    () => R.transform(src, { flip: "x" as R.Flip }),
+    /flip must be/u
+  );
+});
+
+test("copy rotates and scales the rect, placing the result's top-left at (x, y)", () => {
+  const src = canvas(["rgb", "k"]);
+  const dst = R.blank(6, 8);
+  const n = R.copy(dst, src, {
+    rect: [0, 0, 3, 2],
+    rotate: 90,
+    scale: 2,
+    x: 1,
+    y: 1,
+  });
+  assert.equal(n, 16);
+  assert.deepEqual(show(dst), [
+    "......",
+    ".kkrr.",
+    ".kkrr.",
+    "...gg.",
+    "...gg.",
+    "...bb.",
+    "...bb.",
+    "......",
+  ]);
+});
+
+const dither4x4 = (ratio: number) => {
+  const cv = R.blank(4, 4);
+  R.dither(cv, [0, 0, 4, 4], P.r, P.b, { ratio });
+  return show(cv);
+};
+
+test("dither bayer4 at ratio 0.5 and 0.25 has the exact threshold pattern", () => {
+  const at = dither4x4;
+  assert.deepEqual(at(0.5), ["brbr", "rbrb", "brbr", "rbrb"]);
+  assert.deepEqual(at(0.25), ["brbr", "rrrr", "brbr", "rrrr"]);
+  assert.deepEqual(at(0), ["rrrr", "rrrr", "rrrr", "rrrr"]);
+  assert.deepEqual(at(1), ["bbbb", "bbbb", "bbbb", "bbbb"]);
+});
+
+test("dither thresholds follow sprite coordinates, not the rect", () => {
+  const cv = R.blank(4, 4);
+  const n = R.dither(cv, [1, 1, 2, 2], P.r, P.b, {
+    pattern: "bayer2",
+    ratio: 0.3,
+  });
+  assert.equal(n, 4);
+  // Only rank 0 of bayer2 is below 0.3; that cell sits at even x and even y of the canvas.
+  assert.deepEqual(show(cv), ["....", ".rr.", ".rb.", "...."]);
+});
+
+test("dither gradients ramp from colorA to colorB", () => {
+  const h = R.blank(4, 1);
+  R.dither(h, [0, 0, 4, 1], P.r, P.b, { gradient: "h", pattern: "bayer2" });
+  assert.deepEqual(show(h), ["rrbb"]);
+  const v = R.blank(1, 4);
+  R.dither(v, [0, 0, 1, 4], P.r, P.b, { gradient: "v" });
+  assert.deepEqual(show(v), ["b", "r", "b", "r"]);
+});
+
+test("dither checker and Bayer maps are complete rank tables", () => {
+  for (const [name, m] of Object.entries(R.DITHER_PATTERNS)) {
+    const ranks = m.flat().toSorted((a, b) => a - b);
+    const levels = name === "checker" ? [0, 0, 1, 1] : ranks.map((_, i) => i);
+    assert.deepEqual(ranks, levels, name);
+  }
+  const cv = R.blank(4, 2);
+  R.dither(cv, [0, 0, 4, 2], P.r, P.b, { pattern: "checker" });
+  assert.deepEqual(show(cv), ["brbr", "rbrb"]);
+});
+
+test("dither rejects a bad ratio, pattern, or ratio with gradient", () => {
+  const cv = R.blank(2, 2);
+  const r: R.Rect = [0, 0, 2, 2];
+  assert.throws(
+    () => R.dither(cv, r, P.r, P.b, { ratio: 2 }),
+    /ratio must be/u
+  );
+  assert.throws(
+    () => R.dither(cv, r, P.r, P.b, { pattern: "noise" as R.DitherPattern }),
+    /pattern must be/u
+  );
+  assert.throws(
+    () => R.dither(cv, r, P.r, P.b, { gradient: "h", ratio: 0.5 }),
+    /not both/u
+  );
+});

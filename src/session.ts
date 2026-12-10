@@ -98,7 +98,8 @@ export interface SpriteDraft {
   readonly selection: R.Rect | null;
   readonly durations: readonly number[];
   readonly tags: readonly Tag[];
-  layers: () => string[];
+  /** Layer paths, bottom to top; groups: false leaves out group layers. */
+  layers: (o?: { groups?: boolean }) => string[];
   frames: () => number;
   readable: (layer: string, frame: number) => Uint8Array;
   writable: (layer: string, frame: number) => Uint8Array;
@@ -1189,7 +1190,10 @@ export const createSpriteStore = ({
       layer: (name, o) => {
         applyStageLayer(st.d, name, o);
       },
-      layers: () => st.d.structure.layers.map((l) => l.path),
+      layers: ({ groups = true } = {}) =>
+        st.d.structure.layers
+          .filter((l) => groups || !l.group)
+          .map((l) => l.path),
       get name() {
         return st.d.sprite.name;
       },

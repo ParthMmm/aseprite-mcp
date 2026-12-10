@@ -11,7 +11,8 @@ MCP server that lets an AI agent draw pixel art live in Aseprite. The agent send
 - `src/session.ts` - Sprite Session: drafts, diffs, compare-and-swap commits, conflict merges
 - `src/link.ts`, `src/wire.ts` - WebSocket link to the extension and the binary frame protocol
 - `src/render.ts`, `src/codecs.ts` - views, critique sheets, sprite sheet and GIF export, PNG/GIF codecs
-- `src/raster.ts`, `src/color.ts` - per-pixel ops and OKLCH/hex color math
+- `src/raster.ts`, `src/color.ts` - per-pixel ops (dither, lossless copy transforms) and OKLCH/hex color math
+- `src/lint.ts` - `s.lint()` checks: stray and semi-alpha pixels, off-palette colours, frame durations and tags
 - `src/files.ts`, `src/library.ts` - Workspace storage (path sandboxing, tokens, views, backups, palettes) and saved libraries
 - `src/tailnet.ts` - Tailscale Serve and address discovery
 - `extension/` - Aseprite Lua plugin (`plugin.lua` client, `handlers.lua` commands)
