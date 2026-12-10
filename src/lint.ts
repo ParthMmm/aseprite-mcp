@@ -375,6 +375,26 @@ const paletteKeys = (p: LintOptions["palette"]): Set<number> | null => {
   return new Set(colors.map(colorKey).filter((k) => k !== 0));
 };
 
+/** A full path, or a bare name that exactly one drawable layer ends with ("arm" -> "body/arm"), as s.cel() takes. */
+const layerPath = (layers: readonly string[], name: string): string => {
+  if (layers.includes(name)) {
+    return name;
+  }
+  const named = layers.filter((p) => p.endsWith(`/${name}`));
+  if (named.length > 1) {
+    throw new Error(
+      `lint: '${name}' matches ${named.length} layers: ${named.join(", ")}. Pass the full path.`
+    );
+  }
+  const [path] = named;
+  if (path === undefined) {
+    throw new Error(
+      `lint: no drawable layer ${JSON.stringify(name)}. Drawable layers: ${layers.join(", ") || "(none)"}.`
+    );
+  }
+  return path;
+};
+
 /** Runs the chosen checks over every drawable layer and frame (or the ones named) and caps the list. */
 export const lint = (sprite: LintSprite, o: LintOptions = {}): LintResult => {
   const chosen = pickChecks(o);
@@ -387,14 +407,10 @@ export const lint = (sprite: LintSprite, o: LintOptions = {}): LintResult => {
       `lint: frame ${JSON.stringify(o.frame)} does not exist; the sprite has ${plural(nFrames, "frame")}.`
     );
   }
-  if (o.layer !== undefined && !sprite.layers.includes(o.layer)) {
-    throw new Error(
-      `lint: no drawable layer ${JSON.stringify(o.layer)}; pass its full path. Drawable layers: ${sprite.layers.join(", ") || "(none)"}.`
-    );
-  }
+  const only = o.layer === undefined ? null : layerPath(sprite.layers, o.layer);
   const maxColors = o.maxColors ?? DEFAULT_MAX_COLORS;
   const palette = paletteKeys(o.palette);
-  const layers = o.layer === undefined ? sprite.layers : [o.layer];
+  const layers = only === null ? sprite.layers : [only];
   const frames =
     o.frame === undefined ? sprite.durations.map((_, f) => f) : [o.frame];
   // The result lists warnings, then infos, each in the order found; neither list needs more than MAX_ISSUES.

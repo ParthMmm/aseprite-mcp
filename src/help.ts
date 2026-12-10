@@ -209,7 +209,8 @@ const TOPICS: Record<HelpTopic, string> = {
   { total, counts, issues }: at most 50 issues, warnings first; total and counts (per check) are before the cap.
   Each issue is { check, severity, layer, frame, at: [x, y], count, message }; sprite-wide checks have layer,
   frame and at null.
-- Narrow it: s.lint({ layer: "body", frame: 0, checks: ["stray", "semi-alpha"] }). layer is the full path.
+- Narrow it: s.lint({ layer: "body", frame: 0, checks: ["stray", "semi-alpha"] }). layer is a path, or a bare
+  name that one layer has ("arm" for "body/arm"); groups are skipped.
 - Checks (default on unless noted):
   stray: a pixel with no other pixel among its 8 neighbours (a lone dot; diagonal lines are fine).
   semi-alpha: alpha between 0 and 255, one issue per colour; pixel art uses fully opaque or clear pixels.

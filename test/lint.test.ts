@@ -139,10 +139,28 @@ test("layer and frame narrow the cels; unknown names fail", () => {
   );
   assert.throws(
     () => lint(s, { layer: "nope" }),
-    /no drawable layer "nope"; pass its full path\. Drawable layers: a, b\./u
+    /no drawable layer "nope"\. Drawable layers: a, b\./u
   );
   assert.throws(() => lint(s, { frame: 2 }), /frame 2 does not exist/u);
   assert.throws(() => lint(s, { checks: ["typo"] }), /unknown check "typo"/u);
+});
+
+test("layer takes a bare name inside a group when only one layer has it", () => {
+  const s = sprite({
+    "body/arm": [["r"]],
+    "fx/glow": [["g"]],
+    "fx/sub/glow": [["k"]],
+  });
+  const { issues } = lint(s, { checks: ["stray"], layer: "arm" });
+  assert.deepEqual(
+    issues.map((i) => i.layer),
+    ["body/arm"]
+  );
+  assert.throws(
+    () => lint(s, { layer: "glow" }),
+    /'glow' matches 2 layers: fx\/glow, fx\/sub\/glow\. Pass the full path\./u
+  );
+  assert.throws(() => lint(s, { layer: "body" }), /no drawable layer "body"/u);
 });
 
 test("past the cap, counts stay exact and the issues are the colours with most pixels", () => {
