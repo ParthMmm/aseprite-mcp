@@ -10,6 +10,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 
 import { isLoopbackAddress, startDaemon } from "../src/daemon.ts";
 import type { Daemon } from "../src/daemon.ts";
+import { FEEDBACK_DESCRIPTION } from "../src/feedback.ts";
 import { createWorkspace } from "../src/files.ts";
 import type { Link } from "../src/link.ts";
 import { rawRequest, root, waitForHealth } from "./fixtures/daemon-env.ts";
@@ -104,7 +105,7 @@ test("/health reports version, pid and the extension status", async () => {
   });
 });
 
-test("tools/list shows exactly one tool, execute, with the program's description", async () => {
+test("tools/list shows execute with the program's description, and feedback", async () => {
   const client = await connect();
   const { tools } = await client.listTools();
   assert.deepEqual(
@@ -119,7 +120,28 @@ test("tools/list shows exactly one tool, execute, with the program's description
         name: "execute",
         required: ["code"],
       },
+      {
+        description: FEEDBACK_DESCRIPTION,
+        name: "feedback",
+        required: ["kind", "text"],
+      },
     ]
+  );
+  await client.close();
+});
+
+test("feedback rejects an unknown kind or empty text", async () => {
+  const client = await connect();
+  await Promise.all(
+    [
+      { kind: "rant", text: "x" },
+      { kind: "bug", text: " " },
+    ].map((args) =>
+      assert.rejects(
+        client.callTool({ arguments: args, name: "feedback" }),
+        /feedback needs/u
+      )
+    )
   );
   await client.close();
 });

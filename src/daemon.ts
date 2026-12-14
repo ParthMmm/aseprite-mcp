@@ -1,5 +1,5 @@
 // The one aseprite-mcp process per machine. Binding the HTTP port is the lock: a second daemon finds it
-// taken and stops. Routes: POST /mcp (stateless MCP, one tool), GET /health, POST /shutdown.
+// taken and stops. Routes: POST /mcp (stateless MCP: execute and feedback), GET /health, POST /shutdown.
 import { timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readFile } from "node:fs/promises";
@@ -15,6 +15,12 @@ import {
   ErrorCode,
 } from "@modelcontextprotocol/sdk/types.js";
 
+import {
+  FEEDBACK_DESCRIPTION,
+  FEEDBACK_KINDS,
+  submitFeedback,
+} from "./feedback.ts";
+import type { FeedbackKind } from "./feedback.ts";
 import { createWorkspace } from "./files.ts";
 import type { BackupSprite, Workspace } from "./files.ts";
 import { createLink } from "./link.ts";
@@ -28,7 +34,7 @@ const HOST = "127.0.0.1";
 const MAX_BODY = 16 * 1024 * 1024;
 const MIN_REMOTE_TOKEN = 16;
 const INSTRUCTIONS =
-  "Draw in the user's running Aseprite: send a JavaScript program to execute; help() inside it explains the API.";
+  "Draw in the user's running Aseprite: send a JavaScript program to execute; help() inside it explains the API. Report a bug, a confusing step, a missing feature or something that worked well with the feedback tool.";
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const LOOPBACK_IPV4 = /^127(?:\.\d{1,3}){3}$/u;
 const BEARER = /^bearer\s+(?<token>\S+)$/iu;
@@ -269,6 +275,25 @@ const toContent = async (
   return content;
 };
 
+const feedback = (args: unknown, version: string): Promise<string> => {
+  const { kind, text, input } = (args ?? {}) as Record<string, unknown>;
+  if (
+    !FEEDBACK_KINDS.includes(kind as FeedbackKind) ||
+    typeof text !== "string" ||
+    !text.trim() ||
+    (input !== undefined && typeof input !== "string")
+  ) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `feedback needs { kind: ${FEEDBACK_KINDS.join(" | ")}; text: string; input?: string }.`
+    );
+  }
+  return submitFeedback(
+    { input, kind: kind as FeedbackKind, text },
+    { version }
+  );
+};
+
 const mcpServer = (
   { version, description, execute }: ServerSetup,
   inline: boolean
@@ -295,11 +320,38 @@ const mcpServer = (
         },
         name: "execute",
       },
+      {
+        description: FEEDBACK_DESCRIPTION,
+        inputSchema: {
+          additionalProperties: false,
+          properties: {
+            input: {
+              description: "Optional: the program or call that failed.",
+              type: "string",
+            },
+            kind: { enum: FEEDBACK_KINDS, type: "string" },
+            text: {
+              description: "What happened, what you expected, or what helped.",
+              type: "string",
+            },
+          },
+          required: ["kind", "text"],
+          type: "object",
+        },
+        name: "feedback",
+      },
     ],
   }));
   server.setRequestHandler(
     CallToolRequestSchema,
     async ({ params }, { signal }) => {
+      if (params.name === "feedback") {
+        return {
+          content: [
+            { text: await feedback(params.arguments, version), type: "text" },
+          ],
+        };
+      }
       if (params.name !== "execute") {
         throw new McpError(
           ErrorCode.InvalidParams,

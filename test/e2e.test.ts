@@ -41,7 +41,7 @@ test("the stdio proxy starts a daemon, lists the one tool and inlines views", as
   const { tools } = await client.listTools();
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ["execute"]
+    ["execute", "feedback"]
   );
 
   const res = await client.callTool({
