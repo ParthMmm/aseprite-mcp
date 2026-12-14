@@ -2,7 +2,7 @@
 
 # <img src="assets/icon@4x.png" alt="" width="48" height="48" align="top"> Aseprite MCP
 
-Aseprite MCP lets an AI agent draw pixel art live in [Aseprite](https://www.aseprite.org/). The agent writes one JavaScript program per step ("code mode"). The server exposes one tool, `execute`.
+Aseprite MCP lets an AI agent draw pixel art live in [Aseprite](https://www.aseprite.org/). The agent writes one JavaScript program per step ("code mode"). The server exposes the `execute` tool, and a `feedback` tool where agents report a bug, a confusing step, a missing feature or something that worked well; it passes the report to the host's `agent-feedback` command, or appends it to `~/.local/state/agent-feedback/spool.jsonl` when that command is missing.
 
 ## Why it is fast
 
@@ -368,6 +368,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | --- | --- |
 | `bin/aseprite-mcp.ts` | CLI (`serve`, `token`, `status`, `stop`, and stdio MCP proxy) |
 | `src/daemon.ts` | HTTP MCP server, loopback/tailnet/remote bearer auth, and `/health` + `/shutdown` |
+| `src/feedback.ts` | `feedback` tool: hands reports to `agent-feedback`, or spools them |
 | `src/program.ts` | `psychoscript` sandbox runtime and the `execute` tool API |
 | `src/session.ts` | Sprite Session over `Link` (drafts, diffs, compare-and-swap commits, conflict merges, artist changes) |
 | `src/slices.ts` | Slice staging, checks and the commit op |

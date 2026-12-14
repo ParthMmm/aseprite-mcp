@@ -7,6 +7,7 @@ MCP server that lets an AI agent draw pixel art live in Aseprite. The agent send
 - `bin/aseprite-mcp.ts` - CLI: `serve`, `token`, `status`, `stop`; no argument runs the stdio MCP proxy
 - `src/daemon.ts` - HTTP MCP server (`/mcp`, `/health`, `/shutdown`), loopback, tailnet and remote auth
 - `src/program.ts` - `psychoscript` sandbox runtime and the `execute` program API
+- `src/feedback.ts` - `feedback` tool: runs `agent-feedback submit --json -`, or appends to the host spool
 - `src/help.ts` - `execute` tool description and `help(topic)` texts
 - `src/session.ts` - Sprite Session: drafts, diffs, compare-and-swap commits, conflict merges
 - `src/slices.ts` - Slice staging and checks, and the `slices.set` commit op
