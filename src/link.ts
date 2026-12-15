@@ -125,6 +125,21 @@ interface Hello {
   version?: unknown;
 }
 
+// Aseprite's WebSocket client sends `Origin: ws://<host>:<port>` for the address it dialed (seen from 1.3.18.6).
+// A browser's Origin never has the ws scheme, so every other Origin is refused: that blocks cross-site WebSocket hijacking.
+const NATIVE_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const nativeOrigin = (origin: string | undefined): boolean => {
+  if (origin === undefined) {
+    return true;
+  }
+  try {
+    const url = new URL(origin);
+    return url.protocol === "ws:" && NATIVE_HOSTS.has(url.hostname);
+  } catch {
+    return false;
+  }
+};
+
 const deny = (ws: WebSocket): void => {
   if (ws.readyState === ws.OPEN) {
     ws.send(JSON.stringify({ type: "denied" }));
@@ -241,8 +256,7 @@ export const createLink = ({
   };
 
   const onConnection = (ws: WebSocket, req: IncomingMessage): void => {
-    // Native Aseprite never sends an Origin header; rejecting browser origins blocks cross-site WebSocket hijacking.
-    if (req.headers.origin) {
+    if (!nativeOrigin(req.headers.origin)) {
       log?.(`Rejected extension socket with Origin ${req.headers.origin}.`);
       deny(ws);
       return;

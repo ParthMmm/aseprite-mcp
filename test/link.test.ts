@@ -254,6 +254,17 @@ test("unpaired sockets sending oversized messages are closed with 1009", () =>
     assert.equal(link.status().connected, false);
   }));
 
+test("Aseprite's own ws:// loopback Origin is accepted", () =>
+  withLink({}, async (link) => {
+    const { port } = link.status();
+    const { ws, outcome } = await fakeExtension(port, {
+      headers: { origin: `ws://127.0.0.1:${port}` },
+    });
+    assert.equal(outcome, "welcome");
+    assert.equal(link.status().connected, true);
+    ws.close();
+  }));
+
 test("sockets with a browser Origin header are denied", () =>
   withLink({}, async (link) => {
     const { ws, outcome } = await fakeExtension(link.status().port, {
@@ -262,6 +273,11 @@ test("sockets with a browser Origin header are denied", () =>
     assert.equal(outcome, "denied");
     assert.equal(link.status().connected, false);
     ws.close();
+    const local = await fakeExtension(link.status().port, {
+      headers: { origin: "http://localhost:3000" },
+    });
+    assert.equal(local.outcome, "denied");
+    local.ws.close();
   }));
 
 test("a timeout probes liveness with Ping/Pong and closes an unresponsive socket", () =>
