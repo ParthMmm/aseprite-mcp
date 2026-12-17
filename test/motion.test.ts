@@ -145,7 +145,10 @@ return {
   );
   assert.deepEqual(v.blink.changed, [null, 1, 1]);
   assert.deepEqual(v.blink.sameAs, [null, null, 5]);
-  hasNote(v.blink.notes, /^Frame 6: 1 px at \(15, 3\) change for this frame only/u);
+  hasNote(
+    v.blink.notes,
+    /^Frame 6: 1 px at \(15, 3\) change for this frame only/u
+  );
   hasNote(v.blink.notes, /^Frame 7 is identical to frame 5/u);
   assert.ok(!v.blink.notes.some((n) => n.startsWith("Loop")), "no wrap note");
   assert.deepEqual(v.rect, [null, 0, 0], "rect leaves out the flicker pixel");

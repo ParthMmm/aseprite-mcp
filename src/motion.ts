@@ -191,7 +191,12 @@ const easingNotes = (
     const b = shapes[k].mean;
     const step =
       a && b
-        ? { dx: b[0] - a[0], dy: b[1] - a[1], k, len: Math.hypot(b[0] - a[0], b[1] - a[1]) }
+        ? {
+            dx: b[0] - a[0],
+            dy: b[1] - a[1],
+            k,
+            len: Math.hypot(b[0] - a[0], b[1] - a[1]),
+          }
         : null;
     if (!step || step.len < MIN_STEP) {
       flush();
@@ -240,7 +245,10 @@ const flickerNotes = (
     let reverted = 0;
     let at = "";
     eachPixel(cur, bounds, (x, y, i) => {
-      if (!samePixel(prev.data, cur.data, i) && samePixel(prev.data, next.data, i)) {
+      if (
+        !samePixel(prev.data, cur.data, i) &&
+        samePixel(prev.data, next.data, i)
+      ) {
         reverted += 1;
         at ||= `(${x}, ${y})`;
       }
@@ -339,8 +347,16 @@ export const diffOf = (a: Canvas, b: Canvas, bounds: Bounds): DiffResult => {
       y0 = Math.min(y0, qy);
       x1 = Math.max(x1, qx);
       y1 = Math.max(y1, qy);
-      for (let ny = Math.max(0, qy - 1); ny <= Math.min(height - 1, qy + 1); ny += 1) {
-        for (let nx = Math.max(0, qx - 1); nx <= Math.min(width - 1, qx + 1); nx += 1) {
+      for (
+        let ny = Math.max(0, qy - 1);
+        ny <= Math.min(height - 1, qy + 1);
+        ny += 1
+      ) {
+        for (
+          let nx = Math.max(0, qx - 1);
+          nx <= Math.min(width - 1, qx + 1);
+          nx += 1
+        ) {
           const r = ny * width + nx;
           if (mask[r] === 1) {
             mask[r] = 2;
@@ -430,7 +446,9 @@ export const spriteMotion = (
 /** s.diff(): changed pixels between two frames of the composite or one layer. */
 export const spriteDiff = (draft: SpriteDraft, o: DiffOptions): DiffResult => {
   if (!o || typeof o !== "object") {
-    throw new Error("diff: pass { frame, to }, for example s.diff({ frame: 0, to: 1 }).");
+    throw new Error(
+      "diff: pass { frame, to }, for example s.diff({ frame: 0, to: 1 })."
+    );
   }
   const picture = pictureOf(draft, "diff", o.layer);
   const a = picture(frameArg(draft, "diff: frame", o.frame));
