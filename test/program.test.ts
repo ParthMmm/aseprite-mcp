@@ -691,7 +691,11 @@ test("view tile repeats the frame or rect; shift wrap keeps every pixel", async 
     string,
     { path: string; width: number; height: number }
   > & { errors: string[]; moved: number };
-  assert.deepEqual([v.tiled.width, v.tiled.height], [96, 96], "3 x 16 px at 2x");
+  assert.deepEqual(
+    [v.tiled.width, v.tiled.height],
+    [96, 96],
+    "3 x 16 px at 2x"
+  );
   const img = decodePng(await readFile(v.tiled.path));
   for (let y = 0; y < 96; y += 1) {
     for (let x = 0; x < 96; x += 1) {
@@ -704,8 +708,16 @@ test("view tile repeats the frame or rect; shift wrap keeps every pixel", async 
   }
   assert.deepEqual(pixel(img.data, 96, 2 * 32 + 1, 32), [255, 0, 0, 255]);
   assert.deepEqual(pixel(img.data, 96, 31, 63), [0, 255, 0, 255]);
-  assert.deepEqual([v.wide.width, v.wide.height], [16, 8], "rect tiled 2 across");
-  assert.deepEqual([v.auto.width, v.auto.height], [480, 480], "3 x 3 near 512 px");
+  assert.deepEqual(
+    [v.wide.width, v.wide.height],
+    [16, 8],
+    "rect tiled 2 across"
+  );
+  assert.deepEqual(
+    [v.auto.width, v.auto.height],
+    [480, 480],
+    "3 x 3 near 512 px"
+  );
   // Two tiled 32x32 frames side by side with 4 px gaps.
   assert.deepEqual([v.sheet.width, v.sheet.height], [4 + 2 * 36, 4 + 36]);
   assert.match(v.errors[0], /compare draws one frame.*drop tile/u);
@@ -719,7 +731,11 @@ test("view tile repeats the frame or rect; shift wrap keeps every pixel", async 
   assert.ok(v.moved > 0);
   const bytes = cel(link, ok.commit[0].sprite);
   assert.equal(opaque(bytes), 256);
-  assert.deepEqual(pixel(bytes, 16, 4, 15), [0, 255, 0, 255], "x 15 wrapped to 4");
+  assert.deepEqual(
+    pixel(bytes, 16, 4, 15),
+    [0, 255, 0, 255],
+    "x 15 wrapped to 4"
+  );
   assert.deepEqual(pixel(bytes, 16, 5, 0), [255, 0, 0, 255]);
   assert.deepEqual(pixel(bytes, 16, 0, 0), [32, 48, 64, 255]);
 });

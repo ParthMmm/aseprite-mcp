@@ -232,7 +232,16 @@ const painted = (
     width,
   };
 };
-const GRAYS = ["#101010", "#303030", "#505050", "#707070", "#909090", "#b0b0b0", "#d0d0d0", "#f0f0f0"];
+const GRAYS = [
+  "#101010",
+  "#303030",
+  "#505050",
+  "#707070",
+  "#909090",
+  "#b0b0b0",
+  "#d0d0d0",
+  "#f0f0f0",
+];
 const ROCK = ["#3a2f45", "#5a4a63", "#7b6a7f", "#a08f9a"];
 
 test("seam passes a tile that wraps and names the edges of one that does not", () => {
@@ -272,7 +281,10 @@ test("seam checks each rect in tiles on its own", () => {
     issues.map((i) => i.at),
     [[15, 0]]
   );
-  assert.match(issues[0].message, /^Tile 1 \[8, 0, 8, 8\]: The left and right/u);
+  assert.match(
+    issues[0].message,
+    /^Tile 1 \[8, 0, 8, 8\]: The left and right/u
+  );
 });
 
 test("edges reports variant tiles whose border differs from the first tile's", () => {
