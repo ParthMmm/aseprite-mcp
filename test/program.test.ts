@@ -666,6 +666,64 @@ test("view compare: frames, sprites and reference images with a changed count", 
   assert.equal(v.errors.length, 7);
 });
 
+test("view tile repeats the frame or rect; shift wrap keeps every pixel", async () => {
+  const { link, run } = await setup();
+  const r = await run(`
+    const s = await sprite({ new: [16, 16] })
+    const c = s.cel("Layer 1")
+    c.rect([0, 0, 16, 16], "#203040", { fill: true })
+    c.rect([0, 0, 4, 2], "#ff0000", { fill: true })
+    c.px([[15, 15, "#00ff00"]])
+    const tiled = await s.view({ tile: 3, scale: 2 })
+    const wide = await s.view({ tile: [2, 1], scale: 1, rect: [0, 0, 8, 8] })
+    const auto = await s.view({ tile: true })
+    s.setFrames(2)
+    const sheet = await s.view({ tile: 2, frame: "all", scale: 1 })
+    const errors = []
+    for (const o of [{ tile: 2, compare: { frame: 0 } }, { tile: 2, rulers: true }, { tile: 0 }, { tile: "big" }]) {
+      try { await s.view(o) } catch (e) { errors.push(e.message) }
+    }
+    const moved = c.shift(5, 0, { wrap: true })
+    return { auto, errors, moved, sheet, tiled, wide }
+  `);
+  const ok = pass(r);
+  const v = ok.value as Record<
+    string,
+    { path: string; width: number; height: number }
+  > & { errors: string[]; moved: number };
+  assert.deepEqual([v.tiled.width, v.tiled.height], [96, 96], "3 x 16 px at 2x");
+  const img = decodePng(await readFile(v.tiled.path));
+  for (let y = 0; y < 96; y += 1) {
+    for (let x = 0; x < 96; x += 1) {
+      assert.deepEqual(
+        pixel(img.data, 96, x, y),
+        pixel(img.data, 96, x % 32, y % 32),
+        `(${x}, ${y}) repeats the tile`
+      );
+    }
+  }
+  assert.deepEqual(pixel(img.data, 96, 2 * 32 + 1, 32), [255, 0, 0, 255]);
+  assert.deepEqual(pixel(img.data, 96, 31, 63), [0, 255, 0, 255]);
+  assert.deepEqual([v.wide.width, v.wide.height], [16, 8], "rect tiled 2 across");
+  assert.deepEqual([v.auto.width, v.auto.height], [480, 480], "3 x 3 near 512 px");
+  // Two tiled 32x32 frames side by side with 4 px gaps.
+  assert.deepEqual([v.sheet.width, v.sheet.height], [4 + 2 * 36, 4 + 36]);
+  assert.match(v.errors[0], /compare draws one frame.*drop tile/u);
+  assert.match(v.errors[1], /drop rulers or tile/u);
+  assert.match(v.errors[2], /view: tile must be a whole number >= 1/u);
+  assert.match(v.errors[3], /tile takes true, a whole number or \[nx, ny\]/u);
+  assert.equal(v.errors.length, 4);
+
+  // shift wrap moved 16 px of red and green, and nothing was dropped.
+  assert.equal(ok.warnings, undefined);
+  assert.ok(v.moved > 0);
+  const bytes = cel(link, ok.commit[0].sprite);
+  assert.equal(opaque(bytes), 256);
+  assert.deepEqual(pixel(bytes, 16, 4, 15), [0, 255, 0, 255], "x 15 wrapped to 4");
+  assert.deepEqual(pixel(bytes, 16, 5, 0), [255, 0, 0, 255]);
+  assert.deepEqual(pixel(bytes, 16, 0, 0), [32, 48, 64, 255]);
+});
+
 test("export json: aseprite writes Aseprite's sheet data with scaled slices", async () => {
   const { dir, link, run } = await setup();
   const out = nodePath.join(dir, "hero");
@@ -796,8 +854,8 @@ test("an unknown option key throws with the method, the key and the valid keys",
       )
     ).error.message.split("\n")[0];
 
-  const view = await message("await s.view({ tiled: 3 })");
-  assert.match(view, /view: unknown option 'tiled'\. Valid options: [^.]*\./u);
+  const view = await message("await s.view({ zoom: 3 })");
+  assert.match(view, /view: unknown option 'zoom'\. Valid options: [^.]*\./u);
   for (const key of ["frame", "rect", "scale", "critique", "onion"]) {
     assert.match(view, new RegExp(`Valid options: [^.]*\\b${key}\\b`, "u"));
   }

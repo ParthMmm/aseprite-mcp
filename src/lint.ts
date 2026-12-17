@@ -1,8 +1,9 @@
 // Lint: cheap checks for common pixel-art accidents. Each check reads cels or sprite structure and never writes.
 // Add a check by adding one entry to CEL_CHECKS or SPRITE_CHECKS.
 import type { OptionKeys } from "./check.ts";
+import { rgbToOklab } from "./color.ts";
 import { colorKey, keyAt, keyHex } from "./raster.ts";
-import type { Canvas } from "./raster.ts";
+import type { Canvas, Rect } from "./raster.ts";
 
 export type LintSeverity = "warning" | "info";
 
@@ -35,6 +36,8 @@ export interface LintOptions {
   palette?: Record<string, string> | string[];
   /** The colors check reports a cel with more distinct colours than this; default 32. */
   maxColors?: number;
+  /** Tile rects: seam checks each one; edges compares each variant's border with the first. */
+  tiles?: Rect[];
 }
 export const LINT_OPTIONS = {
   checks: true,
@@ -42,6 +45,7 @@ export const LINT_OPTIONS = {
   layer: true,
   maxColors: true,
   palette: true,
+  tiles: true,
 } satisfies OptionKeys<LintOptions>;
 
 /** What lint reads from a sprite: drawable layers only (no groups). */
@@ -56,6 +60,10 @@ export interface LintSprite {
 
 export const MAX_ISSUES = 50;
 const DEFAULT_MAX_COLORS = 32;
+/** seam reports a wrap whose mean OKLab difference is over this many times the mean between neighbours inside. */
+export const SEAM_RATIO = 1.5;
+/** A wrap difference below this mean OKLab ΔE (about one just-noticeable step) is no seam, whatever the ratio. */
+const SEAM_MIN_DELTA = 0.02;
 
 /** The opaque or semi-transparent colours of a cel. Slot i holds one colour. */
 interface ColorUses {
@@ -70,6 +78,7 @@ interface CelContext {
   cv: Canvas;
   palette: Set<number> | null;
   maxColors: number;
+  tiles: readonly Rect[] | null;
   uses: () => ColorUses;
 }
 
@@ -241,6 +250,171 @@ const stray = ({ cv }: CelContext, limit: number): Findings => {
   return { count, found };
 };
 
+const tilePrefix = (tiles: readonly Rect[] | null, t: number): string =>
+  tiles ? `Tile ${t} [${tiles[t].join(", ")}]: ` : "";
+
+/** OKLab distance between two pixels; null when both are clear, 1 (black to white) when only one is. */
+const pixelDelta = (
+  d: Uint8Array,
+  i: number,
+  j: number,
+  lab: (i: number) => readonly number[]
+): number | null => {
+  const clearI = d[i + 3] === 0;
+  const clearJ = d[j + 3] === 0;
+  if (clearI || clearJ) {
+    return clearI && clearJ ? null : 1;
+  }
+  const [L1, a1, b1] = lab(i);
+  const [L2, a2, b2] = lab(j);
+  return Math.hypot(L1 - L2, a1 - a2, b1 - b2);
+};
+
+const meanOf = (values: readonly number[]): number =>
+  values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0;
+
+/** Below 3 pixels the pair that meets at the wrap is also a pair inside, so the ratio says nothing. */
+const SEAM_MIN_SIZE = 3;
+
+/** One axis of a tile: u runs along the axis that wraps, v across it; xy maps (u, v) to sprite coordinates. */
+interface Axis {
+  name: string;
+  line: "column" | "row";
+  along: number;
+  across: number;
+  xy: (u: number, v: number) => [x: number, y: number];
+}
+
+const tileAxes = ([x, y, w, h]: Rect): Axis[] => [
+  {
+    across: h,
+    along: w,
+    line: "column",
+    name: "left and right",
+    xy: (u, v) => [x + u, y + v],
+  },
+  {
+    across: w,
+    along: h,
+    line: "row",
+    name: "top and bottom",
+    xy: (u, v) => [x + v, y + u],
+  },
+];
+
+/** One seam issue for each axis of each tile (default: the whole cel) whose wrap stands out from its inside. */
+const seam = ({ cv, tiles }: CelContext, limit: number): Findings => {
+  const { data: d, width } = cv;
+  const labs = new Map<number, readonly number[]>();
+  const lab = (i: number): readonly number[] => {
+    const key = keyAt(d, i);
+    let v = labs.get(key);
+    if (!v) {
+      v = rgbToOklab(d[i], d[i + 1], d[i + 2]);
+      labs.set(key, v);
+    }
+    return v;
+  };
+  const found: Found[] = [];
+  let count = 0;
+  const targets = tiles ?? [[0, 0, cv.width, cv.height] as Rect];
+  for (const [t, tile] of targets.entries()) {
+    for (const { name, line, along, across, xy } of tileAxes(tile)) {
+      if (along < SEAM_MIN_SIZE) {
+        continue;
+      }
+      const offset = (u: number, v: number): number => {
+        const [px, py] = xy(u, v);
+        return (py * width + px) * 4;
+      };
+      let insideSum = 0;
+      let insidePairs = 0;
+      // The pair that meets when the tile repeats, per line across the axis, or NaN when both pixels are clear.
+      const wrap: number[] = [];
+      for (let v = 0; v < across; v += 1) {
+        for (let u = 0; u + 1 < along; u += 1) {
+          const e = pixelDelta(d, offset(u, v), offset(u + 1, v), lab);
+          if (e !== null) {
+            insideSum += e;
+            insidePairs += 1;
+          }
+        }
+        wrap.push(
+          pixelDelta(d, offset(along - 1, v), offset(0, v), lab) ?? Number.NaN
+        );
+      }
+      const met = wrap.filter((e) => !Number.isNaN(e));
+      const wrapMean = meanOf(met);
+      const insideMean = insidePairs ? insideSum / insidePairs : 0;
+      if (wrapMean < SEAM_MIN_DELTA || wrapMean <= SEAM_RATIO * insideMean) {
+        continue;
+      }
+      count += 1;
+      if (found.length >= limit) {
+        continue;
+      }
+      const over = Math.max(SEAM_RATIO * insideMean, SEAM_MIN_DELTA);
+      const pairs = met.filter((e) => e > over).length;
+      const worst = wrap.indexOf(Math.max(...met));
+      const versus =
+        insideMean > 0
+          ? `${(wrapMean / insideMean).toFixed(1)}x the ${insideMean.toFixed(3)}`
+          : "against 0";
+      found.push({
+        at: xy(along - 1, worst),
+        count: pairs,
+        message: `${tilePrefix(tiles, t)}The ${name} edges do not match when the tile repeats: mean OKLab difference ${wrapMean.toFixed(3)} from the last ${line} to the first, ${versus} between neighbouring ${line}s inside; ${plural(pairs, "pixel pair")} stand out. Look with view({ tile: 3 }); shift(dx, dy, { wrap: true }) brings the seam inside to repaint it.`,
+      });
+    }
+  }
+  return { count, found };
+};
+
+/** The border of a w x h tile as [x, y] offsets, one list per edge. */
+const borders = (w: number, h: number): [string, [number, number][]][] => [
+  ["top row", Array.from({ length: w }, (_, i): [number, number] => [i, 0])],
+  ["bottom row", Array.from({ length: w }, (_, i): [number, number] => [i, h - 1])],
+  ["left column", Array.from({ length: h }, (_, i): [number, number] => [0, i])],
+  ["right column", Array.from({ length: h }, (_, i): [number, number] => [w - 1, i])],
+];
+
+/** One edges issue per border row or column of a variant tile that differs from the first tile's. */
+const edges = ({ cv, tiles }: CelContext, limit: number): Findings => {
+  if (!tiles) {
+    return NONE;
+  }
+  const { data: d, width } = cv;
+  const [[bx, by, w, h], ...variants] = tiles;
+  const found: Found[] = [];
+  let count = 0;
+  for (const [n, [tx, ty]] of variants.entries()) {
+    for (const [name, offsets] of borders(w, h)) {
+      let differ = 0;
+      let first: [number, number] | null = null;
+      for (const [ex, ey] of offsets) {
+        const base = ((by + ey) * width + bx + ex) * 4;
+        const mine = ((ty + ey) * width + tx + ex) * 4;
+        if (keyAt(d, base) !== keyAt(d, mine)) {
+          differ += 1;
+          first ??= [tx + ex, ty + ey];
+        }
+      }
+      if (!first) {
+        continue;
+      }
+      count += 1;
+      if (found.length < limit) {
+        found.push({
+          at: first,
+          count: differ,
+          message: `${tilePrefix(tiles, n + 1)}The ${name} differs from tile 0 in ${plural(differ, "pixel")}, first at (${first[0]}, ${first[1]}); a variant keeps tile 0's border so it fits wherever tile 0 does.`,
+        });
+      }
+    }
+  }
+  return { count, found };
+};
+
 const CEL_CHECKS: Record<string, Check<CelContext>> = {
   colors: {
     byDefault: true,
@@ -272,6 +446,7 @@ const CEL_CHECKS: Record<string, Check<CelContext>> = {
     },
     severity: "warning",
   },
+  edges: { byDefault: false, run: edges, severity: "info" },
   orphan: {
     byDefault: false,
     run: (ctx, limit) =>
@@ -296,6 +471,7 @@ const CEL_CHECKS: Record<string, Check<CelContext>> = {
       ),
     severity: "warning",
   },
+  seam: { byDefault: false, run: seam, severity: "info" },
   stray: { byDefault: true, run: stray, severity: "warning" },
 };
 
@@ -372,7 +548,52 @@ const pickChecks = (o: LintOptions): Set<string> => {
   if (o.checks.includes("off-palette") && o.palette === undefined) {
     throw new Error("lint: the off-palette check needs a palette.");
   }
+  if (o.checks.includes("edges") && (o.tiles?.length ?? 0) < 2) {
+    throw new Error(
+      "lint: the edges check needs tiles: [[x, y, w, h], ...], the first tile and at least one variant of the same size."
+    );
+  }
   return new Set(o.checks);
+};
+
+/** tiles as rects inside the canvas; every tile the first one's size when the edges check compares them. */
+const checkTiles = (
+  sprite: LintSprite,
+  tiles: unknown,
+  sameSize: boolean
+): Rect[] | null => {
+  if (tiles === undefined) {
+    return null;
+  }
+  if (!Array.isArray(tiles) || tiles.length === 0) {
+    throw new TypeError("lint: tiles must be a non-empty array of [x, y, w, h] rects.");
+  }
+  const rects = tiles.map((r: unknown, t): Rect => {
+    if (
+      !Array.isArray(r) ||
+      r.length !== 4 ||
+      !r.every((v) => Number.isInteger(v)) ||
+      r[0] < 0 ||
+      r[1] < 0 ||
+      r[2] < 1 ||
+      r[3] < 1 ||
+      r[0] + r[2] > sprite.width ||
+      r[1] + r[3] > sprite.height
+    ) {
+      throw new Error(
+        `lint: tile ${t} must be [x, y, w, h] in whole numbers inside the ${sprite.width}x${sprite.height} canvas, got ${JSON.stringify(r)}.`
+      );
+    }
+    return [r[0], r[1], r[2], r[3]];
+  });
+  const [[, , w, h]] = rects;
+  const odd = rects.findIndex(([, , rw, rh]) => rw !== w || rh !== h);
+  if (sameSize && odd > 0) {
+    throw new Error(
+      `lint: tile ${odd} is ${rects[odd][2]}x${rects[odd][3]}, but tile 0 is ${w}x${h}; edges compares variants of one size.`
+    );
+  }
+  return rects;
 };
 
 const paletteKeys = (p: LintOptions["palette"]): Set<number> | null => {
@@ -418,6 +639,7 @@ export const lint = (sprite: LintSprite, o: LintOptions = {}): LintResult => {
   const only = o.layer === undefined ? null : layerPath(sprite.layers, o.layer);
   const maxColors = o.maxColors ?? DEFAULT_MAX_COLORS;
   const palette = paletteKeys(o.palette);
+  const tiles = checkTiles(sprite, o.tiles, chosen.has("edges"));
   const layers = only === null ? sprite.layers : [only];
   const frames =
     o.frame === undefined ? sprite.durations.map((_, f) => f) : [o.frame];
@@ -453,6 +675,7 @@ export const lint = (sprite: LintSprite, o: LintOptions = {}): LintResult => {
         cv,
         maxColors,
         palette,
+        tiles,
         uses: () => {
           uses ??= colorUses(cv);
           return uses;

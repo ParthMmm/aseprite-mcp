@@ -39,6 +39,7 @@ import {
   compareSheet,
   parseBackdrop,
   renderSpriteView,
+  tileCanvas,
 } from "./render.ts";
 import {
   createSpriteStore,
@@ -170,7 +171,7 @@ export interface CelHandle {
     o?: WithRect<R.RectOptions>
   ) => number;
   rect: (r: RectArg, color: string, o?: R.FillOptions) => number;
-  shift: (dx: number, dy: number, o?: WithRect<R.RectOptions>) => number;
+  shift: (dx: number, dy: number, o?: WithRect<R.ShiftOptions>) => number;
 }
 
 /** What view({ compare }) draws next to this sprite: another sprite, a loaded image, or another frame. */
@@ -194,6 +195,7 @@ export interface ViewOptions {
   grid?: boolean | number;
   rulers?: boolean;
   onion?: number | [before: number, after: number];
+  tile?: boolean | number | [nx: number, ny: number];
 }
 const VIEW_OPTIONS = {
   background: true,
@@ -207,6 +209,7 @@ const VIEW_OPTIONS = {
   rect: true,
   rulers: true,
   scale: true,
+  tile: true,
 } satisfies OptionKeys<ViewOptions>;
 
 export interface ResizeOptions {
@@ -405,6 +408,31 @@ const gridOption = (grid: unknown): number => {
     return 0;
   }
   return grid === true ? DEFAULT_GRID_MAJOR : wholeNumber("view: grid", grid);
+};
+
+const DEFAULT_TILE = 3;
+
+/** view tile: true = 3 x 3, n = n x n, [nx, ny] = nx across and ny down; false or absent = no tiling. */
+const tileOption = (tile: unknown): [nx: number, ny: number] | null => {
+  if (tile === undefined || tile === false) {
+    return null;
+  }
+  if (tile === true) {
+    return [DEFAULT_TILE, DEFAULT_TILE];
+  }
+  if (Array.isArray(tile) && tile.length === 2) {
+    return [
+      wholeNumber("view: tile[0]", tile[0]),
+      wholeNumber("view: tile[1]", tile[1]),
+    ];
+  }
+  if (typeof tile !== "number") {
+    throw new TypeError(
+      `view: tile takes true, a whole number or [nx, ny], got ${JSON.stringify(tile)}.`
+    );
+  }
+  const n = wholeNumber("view: tile", tile);
+  return [n, n];
 };
 
 /** Neighbour frames for view onion skinning, nearest first, clamped to the sprite's frames. */
@@ -682,7 +710,7 @@ const celHandle = (
       return draw("rect", (c) => R.rect(c, rectOf(draft, r), color, o));
     },
     shift: (dx, dy, o) => {
-      checkOptions("shift", o, R.RECT_OPTIONS);
+      checkOptions("shift", o, R.SHIFT_OPTIONS);
       return draw("shift", (c) =>
         R.shift(c, dx, dy, { ...o, rect: rectIn(draft, o) })
       );
@@ -741,8 +769,16 @@ export const createRuntime = ({
     const scale =
       o.scale === undefined ? undefined : wholeNumber("view: scale", o.scale);
     const r = o.rect === undefined ? null : rectOf(draft, o.rect);
-    const picture = (f: number) =>
-      r ? R.crop(draft.flatten(f), r) : draft.flatten(f);
+    const tile = tileOption(o.tile);
+    if (tile && o.rulers) {
+      throw new Error(
+        "view: rulers label sprite coordinates, which a tiled view repeats; drop rulers or tile."
+      );
+    }
+    const picture = (f: number) => {
+      const cv = r ? R.crop(draft.flatten(f), r) : draft.flatten(f);
+      return tile ? tileCanvas(cv, tile[0], tile[1]) : cv;
+    };
     const origin = r ? ([r[0], r[1]] as const) : ([0, 0] as const);
     const save = async (png: Buffer) => {
       const path = await workspace.saveView(draft.name, png);
@@ -750,7 +786,7 @@ export const createRuntime = ({
       return path;
     };
     if (o.compare !== undefined) {
-      const extra = (["critique", "onion", "rulers"] as const).filter(
+      const extra = (["critique", "onion", "rulers", "tile"] as const).filter(
         (k) => o[k] !== undefined && o[k] !== false
       );
       if (sheet || extra.length > 0) {

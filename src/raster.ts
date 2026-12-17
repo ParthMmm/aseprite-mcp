@@ -50,6 +50,14 @@ export interface RectOptions {
   rect?: Rect;
 }
 export const RECT_OPTIONS = { rect: true } satisfies OptionKeys<RectOptions>;
+export interface ShiftOptions extends RectOptions {
+  /** Pixels that leave one edge of the rect (or canvas) come back on the other. */
+  wrap?: boolean;
+}
+export const SHIFT_OPTIONS = {
+  rect: true,
+  wrap: true,
+} satisfies OptionKeys<ShiftOptions>;
 export interface OutlineOptions extends RectOptions {
   mode?: OutlineMode;
   strength?: number;
@@ -1038,13 +1046,55 @@ const copyRaw = (dst: Canvas, src: Canvas, ox: number, oy: number): void => {
   }
 };
 
-/** Move the pixels inside rect by (dx, dy); vacated pixels become transparent, moved pixels land anywhere on the canvas. */
+/** Moves the pixels of the bounds by (dx, dy), each coming back on the far side; returns pixels changed. */
+const wrapShift = (
+  cv: Canvas,
+  dx: number,
+  dy: number,
+  [x0, y0, x1, y1]: Bounds
+): number => {
+  if (!(Number.isInteger(dx) && Number.isInteger(dy))) {
+    throw new Error(
+      `shift: with wrap, dx and dy must be whole numbers, got ${JSON.stringify(dx)}, ${JSON.stringify(dy)}.`
+    );
+  }
+  const w = x1 - x0;
+  const h = y1 - y0;
+  if (w === 0 || h === 0) {
+    return 0;
+  }
+  const d = cv.data;
+  const before = new Uint8Array(d);
+  const ox = ((dx % w) + w) % w;
+  const oy = ((dy % h) + h) % h;
+  let n = 0;
+  for (let j = 0; j < h; j += 1) {
+    const from = y0 + ((j - oy + h) % h);
+    for (let i = 0; i < w; i += 1) {
+      const s = (from * cv.width + x0 + ((i - ox + w) % w)) * 4;
+      const t = ((y0 + j) * cv.width + x0 + i) * 4;
+      if (keyAt(before, s) !== keyAt(d, t)) {
+        n += 1;
+      }
+      d.set(before.subarray(s, s + 4), t);
+    }
+  }
+  return n;
+};
+
+/**
+ * Move the pixels inside rect by (dx, dy); vacated pixels become transparent, moved pixels land anywhere on the canvas.
+ * With wrap, pixels that leave one edge of the rect (default: the canvas) come back on the other, so none are lost.
+ */
 export const shift = (
   cv: Canvas,
   dx: number,
   dy: number,
-  { rect: r }: RectOptions = {}
+  { rect: r, wrap = false }: ShiftOptions = {}
 ): number => {
+  if (wrap) {
+    return wrapShift(cv, dx, dy, clip(cv, r));
+  }
   const [x0, y0, x1, y1] = clip(cv, r);
   const moved = crop(cv, [x0, y0, x1 - x0, y1 - y0]);
   const next = { ...cv, data: new Uint8Array(cv.data) };
