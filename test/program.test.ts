@@ -518,7 +518,122 @@ test("view grid, rulers and onion: ghosts clamp to the sprite's frames", async (
     "frame 2: blue ghost at half opacity"
   );
   assert.ok(ruled.width > 16 && ruled.height > 8, "rulers add margins");
-  assert.deepEqual([strip.width, strip.height], [8 * 3 + 2, 4]);
+  // A contact sheet ignores onion and rulers: three 8x4 frames stack in one column with 4 px gaps.
+  assert.deepEqual([strip.width, strip.height], [8 + 2 * 4, 3 * 4 + 4 * 4]);
+});
+
+test("view contact sheet: all frames, a tag or a range in a grid at 4x and up", async () => {
+  const { run } = await setup();
+  const r = await run(`
+    const s = await sprite({ new: [32, 32] })
+    s.setFrames(8, { duration: 100 })
+    s.tag("walk", 2, 5)
+    s.frame(0, { duration: 250 })
+    const all = await s.view({ frame: "all" })
+    const walk = await s.view({ frame: "walk" })
+    const range = await s.view({ frame: [0, 1] })
+    const plain = await s.view({ frame: [0, 1], columns: 1 })
+    const labelled = await s.view({ frame: [0, 1], columns: 1, labels: true })
+    const errors = []
+    for (const o of [{ frame: "run" }, { frame: [3, 9] }, { frame: [4, 2] }, { frame: 2, labels: true }, { frame: "all", columns: 0 }]) {
+      try { await s.view(o) } catch (e) { errors.push(e.message) }
+    }
+    return { all, errors, labelled, plain, range, walk }
+  `);
+  const { all, errors, labelled, plain, range, walk } = pass(r)
+    .value as Record<string, { path: string; width: number; height: number }> & {
+    errors: string[];
+  };
+  // 8 frames: 3 x 3 cells of 32 px at 8x, with 4 px gaps.
+  assert.deepEqual([all.width, all.height], [3 * 260 + 4, 3 * 260 + 4]);
+  assert.ok(all.width >= 3 * 32 * 4, "cells at 4x or more");
+  const img = decodePng(await readFile(all.path));
+  assert.deepEqual([img.width, img.height], [all.width, all.height]);
+  assert.deepEqual([walk.width, walk.height], [2 * 260 + 4, 2 * 260 + 4]);
+  assert.deepEqual([range.width, range.height], [2 * 260 + 4, 260 + 4]);
+  assert.equal(labelled.height, plain.height + 2 * 14, "a label bar per row");
+  const a = decodePng(await readFile(labelled.path));
+  const ink = (y0: number) => {
+    let n = 0;
+    for (let y = y0; y < y0 + 14; y += 1) {
+      for (let x = 4; x < 64; x += 1) {
+        const p = pixel(a.data, a.width, x, y);
+        n += p?.[0] === 224 ? 1 : 0;
+      }
+    }
+    return n;
+  };
+  assert.ok(ink(4) > ink(4 + 14 + 256 + 4), "'0 250' has more ink than '1 100'");
+  assert.ok(ink(4 + 14 + 256 + 4) > 0, "frame 1 is labelled");
+  assert.match(errors[0], /no tag 'run'\. Tags: walk \(2-5\)/u);
+  assert.match(errors[1], /frame 9 does not exist; the sprite has 8 frame\(s\) \(0-7\)/u);
+  assert.match(errors[2], /runs backwards/u);
+  assert.match(errors[3], /columns and labels draw a contact sheet/u);
+  assert.match(errors[4], /view: columns must be a whole number >= 1/u);
+  assert.equal(errors.length, 5);
+});
+
+test("view compare: frames, sprites and reference images with a changed count", async () => {
+  const { dir, run } = await setup();
+  const ref = nodePath.join(dir, "ref.png");
+  const odd = nodePath.join(dir, "odd.png");
+  // 8x8 transparent with a red pixel at (1, 1), scaled up 2x.
+  const big = new Uint8Array(16 * 16 * 4);
+  for (const [x, y] of [[2, 2], [3, 2], [2, 3], [3, 3]]) {
+    big.set([255, 0, 0, 255], (y * 16 + x) * 4);
+  }
+  await writeFile(ref, encodePng(16, 16, big));
+  await writeFile(odd, encodePng(10, 10, new Uint8Array(400)));
+  const r = await run(`
+    const s = await sprite({ new: [8, 8] })
+    s.cel("Layer 1").px([[1, 1, "#ff0000"]])
+    s.setFrames(2)
+    const same = await s.view({ frame: 1, compare: { frame: 0 } })
+    s.cel("Layer 1", 1).px([[4, 4, "#00ff00"], [5, 4, "#00ff00"], [1, 1, "#0000ff"]])
+    const moved = await s.view({ frame: 1, compare: { frame: 0 }, scale: 2 })
+    const part = await s.view({ frame: 1, compare: { frame: 0 }, rect: [0, 0, 2, 2] })
+    const other = await sprite({ new: [8, 8] })
+    const vsSprite = await s.view({ compare: other })
+    const vsId = await s.view({ compare: { sprite: other.id, frame: 0 } })
+    const img = await image(${JSON.stringify(ref)})
+    const vsImage = await s.view({ compare: img })
+    const errors = []
+    const bad = [
+      { compare: await image(${JSON.stringify(odd)}) },
+      { compare: { frame: 5 } },
+      { compare: { sprite: 999 } },
+      { compare: { frame: 0 }, frame: "all" },
+      { compare: { frame: 0 }, critique: true },
+      { compare: other, scale: 8, frame: 0, rulers: true },
+      { compare: {} },
+    ]
+    for (const o of bad) {
+      try { await s.view(o) } catch (e) { errors.push(e.message) }
+    }
+    return { errors, moved, part, same, vsId, vsImage, vsSprite }
+  `);
+  const v = pass(r).value as Record<
+    string,
+    { path: string; width: number; height: number; changed: number }
+  > & { errors: string[] };
+  assert.equal(v.same.changed, 0);
+  assert.equal(v.moved.changed, 3);
+  assert.deepEqual([v.moved.width, v.moved.height], [3 * 16 + 4 * 4, 16 + 2 * 4]);
+  const img = decodePng(await readFile(v.moved.path));
+  const diffLeft = 4 + 2 * (16 + 4);
+  assert.deepEqual(pixel(img.data, img.width, diffLeft + 8, 4 + 8), [255, 0, 255, 255]);
+  assert.equal(v.part.changed, 1, "rect crops both sides");
+  assert.equal(v.vsSprite.changed, 1, "the other sprite is empty");
+  assert.equal(v.vsId.changed, 1);
+  assert.equal(v.vsImage.changed, 0, "a 2x reference is shrunk to the sprite's size");
+  assert.match(v.errors[0], /compare image is 10x10, but the sprite is 8x8.*img\.downscale\(factor\)/u);
+  assert.match(v.errors[1], /compare frame 5 does not exist/u);
+  assert.match(v.errors[2], /compare sprite 999 is not open in this program; call sprite\(\{ id: 999 \}\)/u);
+  assert.match(v.errors[3], /compare draws one frame.*drop frame: "all"/u);
+  assert.match(v.errors[4], /drop critique/u);
+  assert.match(v.errors[5], /drop rulers/u);
+  assert.match(v.errors[6], /compare takes \{ sprite: id, frame\? \}/u);
+  assert.equal(v.errors.length, 7);
 });
 
 test("export json: aseprite writes Aseprite's sheet data with scaled slices", async () => {

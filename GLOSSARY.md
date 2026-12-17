@@ -22,6 +22,10 @@ Aseprite MCP lets an AI agent edit pixel art live in a running Aseprite instance
 
 **Critique Sheet**: A multi-panel view placing color, grayscale values, silhouette, true size (1x), and optional color-blindness panels side by side. _Avoid_: Contact sheet, inspection grid
 
+**Contact Sheet**: A view of several frames in a grid that wraps, one cell per frame, optionally labelled with each frame's number and duration. _Avoid_: Filmstrip, frame grid
+
+**Compare View**: A view of one frame, another picture (a frame, sprite or reference image) and a panel of the pixels that differ, side by side. _Avoid_: Diff image, overlay
+
 **Image Codecs**: Pure binary encoders and decoders converting between full-canvas RGBA pixel buffers and PNG or GIF89a files. _Avoid_: Image utilities, formatters
 
 ### Host storage & execution

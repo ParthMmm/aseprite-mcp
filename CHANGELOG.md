@@ -4,6 +4,9 @@
 
 - Options objects are strict: an unknown key throws instead of being ignored. `s.view({ tiled: 3 })` fails with `view: unknown option 'tiled'. Valid options: ...`, and a near miss adds `Did you mean 'critique'?`. This covers `sprite()`, `ramp()`, `Image.read()`, every Sprite method that takes options and every Cel method that takes options. A program that passed an ignored key now fails; remove the key.
 - `outline()` no longer warns that it dropped pixels when the art ends one row from the canvas edge. It counted its own new pixels on the edge row as art that needed an outline outside the canvas. Art that touches the edge still warns, now with the right count.
+- `view()` contact sheet: `frame` takes `"all"`, a tag name or an inclusive `[from, to]`, and draws those frames in a grid that wraps instead of one row. Without `scale`, each cell is up to 256 px and the image stays within about 1,500 px, never below 1x, so an 8-frame 32x32 animation draws at 8x instead of 1x. `columns` sets the column count; `labels: true` writes each frame's number and duration in ms above its cell. Errors name the sprite's tags and frame range.
+- `view({ compare })` draws this frame, another frame (`{ frame: n }`), another sprite (`{ sprite: id, frame? }` or a `Sprite`) or a reference `Image`, and a panel of the pixels that differ. The result adds `changed`. A reference scaled up by a whole factor is shrunk first; other sizes fail with both sizes in the message.
+- `view()` checks `scale` and `columns`: each must be a whole number of 1 or more.
 
 ## 0.3.1 - 2026-12-17
 
