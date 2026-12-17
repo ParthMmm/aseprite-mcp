@@ -906,6 +906,8 @@ case("a commit to a sprite that is not active changes only it, as one undo step,
   same(snap(b).result.layers, { { path = "Layer 1", visible = true, opacity = 255, blend = "normal", group = false } },
     "one undo reverts the whole commit")
   check(not artist.isModified and #snap(a).result.layers == 1, "a still untouched")
+  -- history switches to the sprite it undoes; the artist goes back to a.
+  app.activeSprite = artist
   call("palette", { sprite = b, colors = { "#000000ff", "#ff0000ff" } })
   check(app.activeSprite == artist and not artist.isModified, "a palette change on b leaves a alone")
   same(snap(b).result.palette, { "#000000ff", "#ff0000ff" }, "b palette")
