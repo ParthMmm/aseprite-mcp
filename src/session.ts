@@ -1563,7 +1563,9 @@ const checkSpriteName = (what: string, name: unknown): void => {
 
 const checkFlag = (what: string, v: unknown): void => {
   if (v !== undefined && typeof v !== "boolean") {
-    throw new TypeError(`${what} must be true or false, got ${JSON.stringify(v)}.`);
+    throw new TypeError(
+      `${what} must be true or false, got ${JSON.stringify(v)}.`
+    );
   }
 };
 
@@ -2104,7 +2106,9 @@ export const createSpriteStore = ({
         }
         return {
           rect: [...rect],
-          rows: rows ? [...rows] : Array.from({ length: rect[3] }, () => "#".repeat(rect[2])),
+          rows: rows
+            ? [...rows]
+            : Array.from({ length: rect[3] }, () => "#".repeat(rect[2])),
         };
       },
       setColorMode: async (mode, { dither = "none" } = {}) => {
@@ -2181,7 +2185,9 @@ export const createSpriteStore = ({
       checkFlag("duplicate({ activate })", o.activate);
       const st = states.get(source);
       if (!st) {
-        throw new Error(`duplicate: sprite ${source} is not open in this program.`);
+        throw new Error(
+          `duplicate: sprite ${source} is not open in this program.`
+        );
       }
       // The copy starts from what Aseprite holds, so this program's edits go in first.
       await commitState(st, AUTO_LABEL);
