@@ -733,7 +733,9 @@ test("view tile repeats the frame or rect; shift wrap keeps every pixel", async 
   assert.match(v.errors[3], /tile takes true, a whole number or \[nx, ny\]/u);
   assert.equal(v.errors.length, 4);
   // Red on the top edge and green on the bottom edge meet the other colour across the wrap.
-  assert.deepEqual(v.seam, { seam: 2 });
+  // The red corner block has an inside edge as strong as its wrap edge, so only the lone green corner pixel
+  // (left and right) stands out.
+  assert.deepEqual(v.seam, { seam: 1 });
   // Tile 0 has red in its top row and left column. Tile [8, 0] lacks it there (2 borders); tile [8, 8] lacks it
   // too and has green in its bottom row and right column (4 borders).
   assert.deepEqual(v.edges, { edges: 6 });

@@ -327,8 +327,8 @@ const seam = ({ cv, tiles }: CelContext, limit: number): Findings => {
         return (py * width + px) * 4;
       };
       // Per inside boundary u | u + 1: the sum and count of its pixel pairs.
-      const sums = new Array<number>(along - 1).fill(0);
-      const counts = new Array<number>(along - 1).fill(0);
+      const sums = Array.from({ length: along - 1 }, () => 0);
+      const counts = Array.from({ length: along - 1 }, () => 0);
       // The pair that meets when the tile repeats, per line across the axis, or NaN when both pixels are clear.
       const wrap: number[] = [];
       for (let v = 0; v < across; v += 1) {
