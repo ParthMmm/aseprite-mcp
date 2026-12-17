@@ -373,9 +373,18 @@ const seam = ({ cv, tiles }: CelContext, limit: number): Findings => {
 /** The border of a w x h tile as [x, y] offsets, one list per edge. */
 const borders = (w: number, h: number): [string, [number, number][]][] => [
   ["top row", Array.from({ length: w }, (_, i): [number, number] => [i, 0])],
-  ["bottom row", Array.from({ length: w }, (_, i): [number, number] => [i, h - 1])],
-  ["left column", Array.from({ length: h }, (_, i): [number, number] => [0, i])],
-  ["right column", Array.from({ length: h }, (_, i): [number, number] => [w - 1, i])],
+  [
+    "bottom row",
+    Array.from({ length: w }, (_, i): [number, number] => [i, h - 1]),
+  ],
+  [
+    "left column",
+    Array.from({ length: h }, (_, i): [number, number] => [0, i]),
+  ],
+  [
+    "right column",
+    Array.from({ length: h }, (_, i): [number, number] => [w - 1, i]),
+  ],
 ];
 
 /** One edges issue per border row or column of a variant tile that differs from the first tile's. */
@@ -566,7 +575,9 @@ const checkTiles = (
     return null;
   }
   if (!Array.isArray(tiles) || tiles.length === 0) {
-    throw new TypeError("lint: tiles must be a non-empty array of [x, y, w, h] rects.");
+    throw new TypeError(
+      "lint: tiles must be a non-empty array of [x, y, w, h] rects."
+    );
   }
   const rects = tiles.map((r: unknown, t): Rect => {
     if (

@@ -113,7 +113,7 @@ export const tileCanvas = (cv: Canvas, nx: number, ny: number): Canvas => {
   for (let y = 0; y < h; y += 1) {
     const row = cv.data.subarray(y * rowBytes, (y + 1) * rowBytes);
     for (let ty = 0; ty < ny; ty += 1) {
-      const start = ((ty * h + y) * width) * 4;
+      const start = (ty * h + y) * width * 4;
       for (let tx = 0; tx < nx; tx += 1) {
         data.set(row, start + tx * rowBytes);
       }
@@ -122,7 +122,7 @@ export const tileCanvas = (cv: Canvas, nx: number, ny: number): Canvas => {
   return { data, height, width };
 };
 
-const checkerColumns =(width: number, cell: number): Uint8Array => {
+const checkerColumns = (width: number, cell: number): Uint8Array => {
   const cols = new Uint8Array(width);
   for (let x = 0; x < width; x += 1) {
     cols[x] = Math.trunc(x / cell) & 1;
