@@ -1,6 +1,6 @@
 -- The commands the daemon sends. Pixels cross only as Image.bytes strings: full-canvas, in the sprite's mode.
 
-local M = { VERSION = "0.5.0" }
+local M = { VERSION = "0.6.0" }
 
 local STRUCTURE = "\0structure:"
 
@@ -150,6 +150,20 @@ local function parseColor(hex)
   if not h:match("^%x%x%x%x%x%x%x%x$") then structure("bad colour '" .. tostring(hex) .. "'") end
   local r, g, b, a = tonumber(h:sub(1, 2), 16), tonumber(h:sub(3, 4), 16), tonumber(h:sub(5, 6), 16), tonumber(h:sub(7, 8), 16)
   return Color { r = r, g = g, b = b, a = a }
+end
+
+local CLEAR = "#00000000"
+
+-- A layer's or cel's user data: color when set, data when not empty.
+local function putUserData(out, obj)
+  local color = hexColor(obj.color)
+  if color ~= CLEAR then out.color = color end
+  if obj.data ~= "" then out.data = obj.data end
+end
+
+local function setUserData(obj, op)
+  if op.color ~= nil then obj.color = parseColor(op.color) end
+  if op.data ~= nil then obj.data = tostring(op.data) end
 end
 
 local function spriteInfo(sprite)
@@ -308,10 +322,17 @@ function handlers.snapshot(args)
   local layers, cels, blobs = {}, {}, {}
   for _, entry in ipairs(layerList(sprite)) do
     local layer = entry.layer
-    layers[#layers + 1] = {
+    local l = {
       path = entry.path, visible = layer.isVisible, opacity = layer.opacity or 255,
       blend = BLEND_NAMES[layer.blendMode] or "normal", group = layer.isGroup,
     }
+    -- Flags go only when set, so older daemons see the reply they know.
+    if layer.isTilemap then l.tilemap = true end
+    if layer.isReference then l.reference = true end
+    if layer.isBackground then l.background = true end
+    if not layer.isEditable then l.locked = true end
+    putUserData(l, layer)
+    layers[#layers + 1] = l
     if layer.isImage and not layer.isTilemap then
       -- Linked cels share one image; `link` names the first frame of the group.
       local first, count = {}, {}
@@ -329,6 +350,9 @@ function handlers.snapshot(args)
           local c = { layer = entry.path, frame = f - 1, blob = #blobs - 1 }
           local id = cel.image.id
           if count[id] > 1 then c.link = first[id] end
+          if cel.opacity ~= 255 then c.opacity = cel.opacity end
+          if cel.zIndex ~= 0 then c.z = cel.zIndex end
+          putUserData(c, cel)
           cels[#cels + 1] = c
         end
       end
@@ -344,6 +368,8 @@ function handlers.snapshot(args)
       name = tag.name, from = tag.fromFrame.frameNumber - 1, to = tag.toFrame.frameNumber - 1,
       direction = DIRECTION_NAMES[tag.aniDir] or "forward", color = hexColor(tag.color),
     }
+    -- 0 plays forever, Aseprite's default.
+    if (tag.repeats or 0) > 0 then tags[#tags].repeats = tag.repeats end
   end
 
   -- Lua order is Aseprite's order: its sheet JSON lists slices the same way (newest first in memory, file order once reopened).
@@ -493,6 +519,8 @@ ops["layer.set"] = function(sprite, op)
   if op.blend ~= nil then
     layer.blendMode = BLEND_MODES[op.blend] or structure("unknown blend mode '" .. tostring(op.blend) .. "'")
   end
+  if op.locked ~= nil then layer.isEditable = not op.locked end
+  setUserData(layer, op)
   if op.rename ~= nil then layer.name = op.rename end
 end
 
@@ -557,6 +585,13 @@ ops["frames.remove"] = function(sprite, op)
   for _ = 1, count do sprite:deleteFrame(at + 1) end
 end
 
+-- The first tag with the name, as the daemon's draft finds it.
+local function findTag(sprite, name)
+  for _, t in ipairs(sprite.tags) do
+    if t.name == name then return t end
+  end
+end
+
 ops["tag.set"] = function(sprite, op)
   local n = #sprite.frames
   local from, to = op.from, op.to
@@ -564,10 +599,7 @@ ops["tag.set"] = function(sprite, op)
     structure(string.format("tag '%s' frames %s..%s are outside 0..%d", tostring(op.name), tostring(from), tostring(to), n - 1))
   end
   local dir = DIRECTIONS[op.direction or "forward"] or structure("bad tag direction '" .. tostring(op.direction) .. "'")
-  local tag
-  for _, t in ipairs(sprite.tags) do
-    if t.name == op.name then tag = t end
-  end
+  local tag = findTag(sprite, op.name)
   if tag then
     tag.fromFrame = sprite.frames[from + 1]
     tag.toFrame = sprite.frames[to + 1]
@@ -576,6 +608,13 @@ ops["tag.set"] = function(sprite, op)
     tag.name = op.name
   end
   tag.aniDir = dir
+  if op.color ~= nil then tag.color = parseColor(op.color) end
+  if op.repeats ~= nil then tag.repeats = op.repeats end
+  if op.rename ~= nil then tag.name = op.rename end
+end
+
+ops["tag.remove"] = function(sprite, op)
+  sprite:deleteTag(findTag(sprite, op.name) or structure("tag '" .. tostring(op.name) .. "' does not exist"))
 end
 
 local function rect(r)
@@ -790,6 +829,16 @@ function handlers.commit(args, blobs)
     local split = splitLinks(targets, nexts)
     for i in ipairs(writes) do
       writeCel(sprite, targets[i].layer, targets[i].frame, nexts[i], split[i])
+    end
+
+    -- Cel properties go last, with the final layer names, so a cel this commit draws already exists.
+    for _, p in ipairs(args.props or {}) do
+      local layer = layersByPath[p.layer] or structure("layer '" .. tostring(p.layer) .. "' does not exist")
+      local cel = layer.isImage and layer:cel((p.frame or -1) + 1)
+        or structure("cel '" .. tostring(p.layer) .. "'@" .. tostring(p.frame) .. " has no pixels")
+      if p.opacity ~= nil then cel.opacity = p.opacity end
+      if p.z ~= nil then cel.zIndex = p.z end
+      setUserData(cel, p)
     end
   end)
 

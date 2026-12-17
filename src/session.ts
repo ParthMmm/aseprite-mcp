@@ -3,7 +3,7 @@
 // directly over the Link seam.
 import { randomUUID } from "node:crypto";
 
-import type { SheetLayer } from "./aseprite-json.ts";
+import type { SheetCel, SheetLayer } from "./aseprite-json.ts";
 import { BLEND_MODES, isBlendMode } from "./blend.ts";
 import type { BlendMode } from "./blend.ts";
 import { checkCanvasSize, wholeNumber } from "./check.ts";
@@ -41,6 +41,50 @@ export interface Tag {
   direction: string;
   /** "#rrggbbaa"; from extension 0.4.0 snapshots only. */
   color?: string;
+  /** How many times the tag plays; 0 or missing plays forever. */
+  repeats?: number;
+}
+
+export interface TagOptions {
+  direction?: TagDirection;
+  color?: string;
+  repeats?: number;
+  rename?: string;
+  remove?: boolean;
+}
+export const TAG_OPTIONS = {
+  color: true,
+  direction: true,
+  remove: true,
+  rename: true,
+  repeats: true,
+} satisfies OptionKeys<TagOptions>;
+
+/** A cel's own properties: opacity times the layer's, z-index, and user data (color and text). */
+export interface CelProps {
+  opacity: number;
+  z: number;
+  color: string | null;
+  data: string;
+}
+export type CelOptions = Partial<CelProps>;
+export const CEL_OPTIONS = {
+  color: true,
+  data: true,
+  opacity: true,
+  z: true,
+} satisfies OptionKeys<CelOptions>;
+
+/** What kind of layer: groups hold layers, tilemaps hold tiles, reference layers stay out of views and exports. */
+export type LayerKind = "image" | "group" | "tilemap" | "reference";
+
+/** One layer as s.layers({ info: true }) reports it, with its cels' properties for Aseprite's sheet JSON. */
+export interface LayerInfo extends SheetLayer {
+  kind: LayerKind;
+  locked: boolean;
+  background: boolean;
+  color: string | null;
+  data: string;
 }
 
 export interface LayerOptions {
@@ -53,11 +97,17 @@ export interface LayerOptions {
   rename?: string;
   remove?: boolean;
   recursive?: boolean;
+  locked?: boolean;
+  color?: string | null;
+  data?: string;
 }
 export const LAYER_OPTIONS = {
   below: true,
   blend: true,
+  color: true,
+  data: true,
   group: true,
+  locked: true,
   opacity: true,
   parent: true,
   recursive: true,
@@ -91,6 +141,9 @@ type LayerProps = Partial<{
   visible: boolean;
   opacity: number;
   blend: BlendMode;
+  locked: boolean;
+  color: string;
+  data: string;
 }>;
 
 /** One structural change for extension/handlers.lua, applied in list order. */
@@ -104,7 +157,8 @@ export type Op =
   | { op: "frames.set"; count: number; durations: number[] }
   | { op: "frames.insert"; at: number; count: number; durations: number[] }
   | { op: "frames.remove"; at: number; count: number }
-  | ({ op: "tag.set" } & Tag)
+  | ({ op: "tag.set"; rename?: string } & Tag)
+  | { op: "tag.remove"; name: string }
   | SlicesOp;
 
 export interface CommitInfo {
@@ -216,8 +270,8 @@ export interface SpriteDraft {
   readonly asepriteVersion: string | null;
   /** Layer paths, bottom to top; groups: false leaves out group layers. */
   layers: (o?: { groups?: boolean }) => string[];
-  /** Paths with visibility, opacity, blend mode and group flag, bottom to top. */
-  layerInfo: () => SheetLayer[];
+  /** Every layer bottom to top with its kind, flags and user data, and its cels' properties. */
+  layerInfo: () => LayerInfo[];
   frames: () => number;
   readable: (layer: string, frame: number) => Uint8Array;
   writable: (layer: string, frame: number) => Uint8Array;
@@ -227,12 +281,10 @@ export interface SpriteDraft {
   layer: (name: string, o?: LayerOptions) => void;
   setFrames: (count: number, duration?: unknown) => void;
   frame: (index: number, o?: FrameOptions) => void;
-  tag: (
-    name: string,
-    from: number,
-    to: number,
-    o?: { direction?: TagDirection }
-  ) => void;
+  /** from and to may be left out for a tag that exists. */
+  tag: (name: string, from?: number, to?: number, o?: TagOptions) => void;
+  /** The cel's properties after applying `o`; o needs pixels on the cel. */
+  celProps: (layer: string, frame: number, o?: CelOptions) => CelProps;
   slice: (name: unknown, o?: SliceOptions) => void;
   /** `caller` names the API in the extension-version error. */
   slices: (caller?: string) => Slice[];
@@ -286,6 +338,12 @@ interface Layer {
   opacity: number;
   blend: BlendMode;
   group: boolean;
+  tilemap: boolean;
+  reference: boolean;
+  background: boolean;
+  locked: boolean;
+  color: string | null;
+  data: string;
 }
 
 interface Structure {
@@ -322,6 +380,8 @@ interface DraftState {
   baseSlices: DraftSlice[];
   /** The cels each frame-removing op drops, with what Aseprite held there when the draft saw it. */
   drops: WeakMap<Op, DropCheck[]>;
+  /** Cel properties as Aseprite holds them (base) and as the program set them (cur); none = defaults. */
+  props: Map<CelKey, { base: CelProps; cur: CelProps }>;
 }
 
 /**
@@ -350,13 +410,27 @@ interface SnapshotReply {
   /** Missing before extension 0.5.0, and for a plain rectangle. */
   selectionMask?: string[] | null;
   frames: { duration: number }[];
-  layers: (Pick<Layer, "path" | "visible" | "opacity" | "group"> & {
-    blend: string;
-  })[];
+  /** Flags, color and data are sent only when set, and only from extension 0.6.0. */
+  layers: (Pick<Layer, "path" | "visible" | "opacity" | "group"> &
+    Partial<
+      Record<"tilemap" | "reference" | "background" | "locked", boolean>
+    > & {
+      blend: string;
+      color?: string;
+      data?: string;
+    })[];
   tags: Tag[];
   /** Missing before extension 0.4.0. */
   slices?: Slice[];
-  cels: { layer: string; frame: number; blob: number; link?: number | null }[];
+  /** opacity, z, color and data are sent only when not the default, from extension 0.6.0. */
+  cels: ({
+    layer: string;
+    frame: number;
+    blob: number;
+    link?: number | null;
+  } & Partial<Pick<CelProps, "opacity" | "z" | "data">> & {
+      color?: string;
+    })[];
 }
 
 interface CommitReply {
@@ -377,8 +451,16 @@ interface CelWrite {
   next: Uint8Array | null;
 }
 
+/** A cel property change as it travels on the wire, applied after the writes; color "#00000000" clears. */
+interface WireProps extends Partial<Omit<CelProps, "color">> {
+  layer: string;
+  frame: number;
+  color?: string;
+}
+
 interface Plan {
   ops: Op[];
+  props: WireProps[];
   /** How many of d.ops this plan sent. */
   staged: number;
   writes: CelWrite[];
@@ -399,6 +481,9 @@ const DITHERS = new Set<string>(["none", "ordered", "error"]);
 const SLICES_EXTENSION = "0.4.0";
 const PINGPONG_REVERSE_EXTENSION = "0.4.0";
 const LIFECYCLE_EXTENSION = "0.5.0";
+const METADATA_EXTENSION = "0.6.0";
+const CLEAR = "#00000000";
+const DEFAULT_PROPS: CelProps = { color: null, data: "", opacity: 255, z: 0 };
 const AUTO_LABEL = "program";
 const TAG_DIRECTIONS = new Set<string>([
   "forward",
@@ -409,6 +494,14 @@ const TAG_DIRECTIONS = new Set<string>([
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
+
+const checkFlag = (what: string, v: unknown): void => {
+  if (v !== undefined && typeof v !== "boolean") {
+    throw new TypeError(
+      `${what} must be true or false, got ${JSON.stringify(v)}.`
+    );
+  }
+};
 
 const record = (cmd: string, v: unknown): Record<string, unknown> => {
   if (!isRecord(v)) {
@@ -532,6 +625,48 @@ const baseMap = (d: DraftState): Map<CelKey, Uint8Array> => {
   return out;
 };
 
+const sameProps = (a: CelProps, b: CelProps): boolean =>
+  a.opacity === b.opacity &&
+  a.z === b.z &&
+  a.color === b.color &&
+  a.data === b.data;
+
+const propsOf = (d: DraftState, key: CelKey): CelProps =>
+  d.props.get(key)?.cur ?? DEFAULT_PROPS;
+
+/** Moves cel properties with their cels: `to` maps each key to its new key, or null to drop it. */
+const moveProps = (d: DraftState, to: (key: CelKey) => CelKey | null): void => {
+  const next = new Map<CelKey, { base: CelProps; cur: CelProps }>();
+  for (const [key, p] of d.props) {
+    const k = to(key);
+    if (k !== null) {
+      next.set(k, p);
+    }
+  }
+  d.props = next;
+};
+
+const snapshotLayer = (l: SnapshotReply["layers"][number]): Layer => ({
+  background: l.background === true,
+  blend: isBlendMode(l.blend) ? l.blend : "normal",
+  color: l.color ?? null,
+  data: l.data ?? "",
+  group: l.group,
+  locked: l.locked === true,
+  opacity: l.opacity,
+  path: l.path,
+  reference: l.reference === true,
+  tilemap: l.tilemap === true,
+  visible: l.visible,
+});
+
+const snapshotProps = (c: SnapshotReply["cels"][number]): CelProps => ({
+  color: c.color ?? null,
+  data: c.data ?? "",
+  opacity: c.opacity ?? 255,
+  z: c.z ?? 0,
+});
+
 const buildDraft = (
   reply: SnapshotReply,
   rawBlobs: readonly Uint8Array[]
@@ -543,13 +678,7 @@ const buildDraft = (
   );
   const structure: Structure = {
     durations: reply.frames.map((f) => f.duration),
-    layers: reply.layers.map((l) => ({
-      blend: isBlendMode(l.blend) ? l.blend : "normal",
-      group: l.group,
-      opacity: l.opacity,
-      path: l.path,
-      visible: l.visible,
-    })),
+    layers: reply.layers.map(snapshotLayer),
     slices: (reply.slices ?? []).map((x) => ({
       ...structuredClone(x),
       from: x.name,
@@ -558,7 +687,12 @@ const buildDraft = (
   };
   const cels = new Map<CelKey, CelBuf>();
   const linked = new Map<CelKey, CelBuf>();
+  const props = new Map<CelKey, { base: CelProps; cur: CelProps }>();
   for (const c of reply.cels) {
+    const p = snapshotProps(c);
+    if (!sameProps(p, DEFAULT_PROPS)) {
+      props.set(celKey(c.layer, c.frame), { base: p, cur: { ...p } });
+    }
     const base = rgbaBlobs[c.blob];
     const raw = rawBlobs[c.blob];
     if (!base || !raw || base.length !== rgbaSize) {
@@ -582,6 +716,7 @@ const buildDraft = (
     cels,
     drops: new WeakMap(),
     ops: [],
+    props,
     sprite: {
       ...s,
       palette: [...reply.palette],
@@ -663,12 +798,31 @@ const pixelLayerOf = (d: DraftState, name: string): Layer => {
   return l;
 };
 
+/** Throws unless the program may draw on the layer: not a tilemap, and neither it nor a group above it locked. */
+const checkDrawable = (d: DraftState, l: Layer): void => {
+  if (l.tilemap) {
+    throw new Error(
+      `'${l.path}' is a tilemap layer; drawing on tilemaps is not supported yet. Draw on an image layer.`
+    );
+  }
+  for (let p = l.path; p; p = parentOf(p)) {
+    if (d.structure.layers.find((x) => x.path === p)?.locked) {
+      const what = p === l.path ? `Layer '${p}' is` : `Group '${p}' is`;
+      throw new Error(
+        `${what} locked in Aseprite. Unlock it first with s.layer(${JSON.stringify(p)}, { locked: false }).`
+      );
+    }
+  }
+};
+
 const writableOf = (
   d: DraftState,
   layer: string,
   frame: number
 ): Uint8Array => {
-  const { path } = pixelLayerOf(d, layer);
+  const l = pixelLayerOf(d, layer);
+  checkDrawable(d, l);
+  const { path } = l;
   checkFrame(d, frame);
   const key = celKey(path, frame);
   let buf = d.cels.get(key);
@@ -698,15 +852,20 @@ const moveCels = (
   d: DraftState,
   to: (frame: number) => number | null
 ): void => {
-  const next = new Map<CelKey, CelBuf>();
-  for (const [key, buf] of d.cels) {
+  const rekey = (key: CelKey): CelKey | null => {
     const { layer, frame } = parseKey(key);
     const f = to(frame);
-    if (f !== null) {
-      next.set(celKey(layer, f), buf);
+    return f === null ? null : celKey(layer, f);
+  };
+  const next = new Map<CelKey, CelBuf>();
+  for (const [key, buf] of d.cels) {
+    const k = rekey(key);
+    if (k !== null) {
+      next.set(k, buf);
     }
   }
   d.cels = next;
+  moveProps(d, rekey);
 };
 
 // Aseprite's own rules: a frame inserted at `at` joins a tag that ends on at - 1; a tag that loses its last
@@ -919,18 +1078,24 @@ const moveFrame = (
     return;
   }
   const ms = duration ?? d.structure.durations[index];
-  const moved: [string, Uint8Array][] = [];
+  const moved: [string, Uint8Array, CelProps][] = [];
   for (const l of d.structure.layers) {
-    const buf = d.cels.get(celKey(l.path, index));
+    const key = celKey(l.path, index);
+    const buf = d.cels.get(key);
     const src = buf?.cur ?? buf?.base;
     if (src) {
-      moved.push([l.path, new Uint8Array(src)]);
+      moved.push([l.path, new Uint8Array(src), propsOf(d, key)]);
     }
   }
   removeFrames(d, index, 1);
   insertFrames(d, to, [ms]);
-  for (const [path, cur] of moved) {
-    d.cels.set(celKey(path, to), { base: null, cur, link: null, raw: null });
+  for (const [path, cur, p] of moved) {
+    const key = celKey(path, to);
+    d.cels.set(key, { base: null, cur, link: null, raw: null });
+    // The cel is new in Aseprite, so its properties are sent again.
+    if (!sameProps(p, DEFAULT_PROPS)) {
+      d.props.set(key, { base: DEFAULT_PROPS, cur: { ...p } });
+    }
   }
 };
 
@@ -1001,6 +1166,10 @@ const repath = (d: DraftState, from: string, to: string): void => {
   for (const [, next, buf] of moved) {
     d.cels.set(next, buf);
   }
+  moveProps(d, (key) => {
+    const { layer, frame } = parseKey(key);
+    return within(layer, from) ? celKey(move(layer), frame) : key;
+  });
 };
 
 /** Where a block of layers goes: under `below`, or on top inside `parent` ("" = the top level). */
@@ -1029,6 +1198,7 @@ const removeLayer = (d: DraftState, name: string, recursive: boolean): void => {
       d.cels.delete(key);
     }
   }
+  moveProps(d, (key) => (within(parseKey(key).layer, l.path) ? null : key));
   d.ops.push({ op: "layer.remove", path: l.path });
 };
 
@@ -1071,10 +1241,16 @@ const addLayer = (d: DraftState, name: string, o: LayerOptions): Layer => {
     );
   }
   const l: Layer = {
+    background: false,
     blend: "normal",
+    color: null,
+    data: "",
     group: Boolean(o.group),
+    locked: false,
     opacity: 255,
     path: joinPath(parent, named),
+    reference: false,
+    tilemap: false,
     visible: true,
   };
   const { layers } = d.structure;
@@ -1196,16 +1372,30 @@ const structureFeature = (
   return placed(o) && planMove(d, l, o) ? "moving layers" : null;
 };
 
+/** "#rrggbbaa", or null for no colour (transparent black, Aseprite's "none"). */
+const userColor = (c: string | null): string | null => {
+  if (c === null) {
+    return null;
+  }
+  const hex = `#${normHex(c)}`;
+  return hex === CLEAR ? null : hex;
+};
+
 const setLayerProps = (d: DraftState, l: Layer, o: LayerOptions): void => {
+  const color = o.color === undefined ? undefined : userColor(o.color);
   const props: LayerProps = {
     ...(o.visible !== undefined &&
       o.visible !== l.visible && { visible: o.visible }),
     ...(o.opacity !== undefined &&
       o.opacity !== l.opacity && { opacity: o.opacity }),
     ...(o.blend !== undefined && o.blend !== l.blend && { blend: o.blend }),
+    ...(o.locked !== undefined &&
+      o.locked !== l.locked && { locked: o.locked }),
+    ...(color !== undefined && color !== l.color && { color: color ?? CLEAR }),
+    ...(o.data !== undefined && o.data !== l.data && { data: o.data }),
   };
   if (Object.keys(props).length) {
-    Object.assign(l, props);
+    Object.assign(l, props, color === undefined ? {} : { color });
     d.ops.push({ op: "layer.set", path: l.path, ...props });
   }
   if (o.rename !== undefined && o.rename !== nameOf(l.path)) {
@@ -1223,6 +1413,15 @@ const checkLayerValues = (o: LayerOptions): void => {
   if (o.blend !== undefined && !isBlendMode(o.blend)) {
     throw new Error(
       `Unknown blend mode ${JSON.stringify(o.blend)}; use one of ${BLEND_MODES.join(", ")}.`
+    );
+  }
+  checkFlag("layer: locked", o.locked);
+  if (o.color !== undefined && o.color !== null) {
+    normHex(o.color);
+  }
+  if (o.data !== undefined && typeof o.data !== "string") {
+    throw new TypeError(
+      `layer: data must be a string, got ${JSON.stringify(o.data)}.`
     );
   }
 };
@@ -1256,41 +1455,125 @@ const applyStageLayer = (
   setLayerProps(d, l, o);
 };
 
-const applyStageTag = (
+const tagNames = (d: DraftState): string =>
+  d.structure.tags.map((t) => t.name).join(", ") || "none";
+
+const checkTagOptions = (o: TagOptions): void => {
+  if (o.direction !== undefined && !TAG_DIRECTIONS.has(o.direction)) {
+    throw new Error(
+      "Tag direction must be forward, reverse, pingpong or pingpong_reverse."
+    );
+  }
+  if (o.color !== undefined) {
+    normHex(o.color);
+  }
+  if (
+    o.repeats !== undefined &&
+    !(Number.isInteger(o.repeats) && o.repeats >= 0 && o.repeats <= 65_535)
+  ) {
+    throw new Error(
+      `tag: repeats must be a whole number 0-65535 (0 plays forever), got ${o.repeats}.`
+    );
+  }
+  if (
+    o.rename !== undefined &&
+    (typeof o.rename !== "string" || o.rename === "")
+  ) {
+    throw new Error(
+      `tag: rename must be a tag name, got ${JSON.stringify(o.rename)}.`
+    );
+  }
+  checkFlag("tag: remove", o.remove);
+};
+
+/** The tag's frames, checked; a new tag must name them. */
+const tagRange = (
   d: DraftState,
   name: string,
-  from: number,
-  to: number,
-  { direction = "forward" }: { direction?: TagDirection } = {}
-): void => {
+  from: number | undefined,
+  to: number | undefined
+): [number, number] => {
+  if (from === undefined || to === undefined) {
+    throw new Error(
+      `tag: no tag '${name}' yet, so pass its frames: s.tag(${JSON.stringify(name)}, from, to). Tags: ${tagNames(d)}.`
+    );
+  }
   checkFrame(d, from);
   checkFrame(d, to);
   if (from > to) {
     throw new Error(`Tag '${name}': from (${from}) is after to (${to}).`);
   }
-  if (!TAG_DIRECTIONS.has(direction)) {
-    throw new Error(
-      "Tag direction must be forward, reverse, pingpong or pingpong_reverse."
-    );
-  }
-  const i = d.structure.tags.findIndex((t) => t.name === name);
-  const old = d.structure.tags[i];
-  if (
-    old &&
-    old.from === from &&
-    old.to === to &&
-    old.direction === direction
-  ) {
+  return [from, to];
+};
+
+const nextTag = (
+  old: Tag | undefined,
+  name: string,
+  from: number,
+  to: number,
+  o: TagOptions
+): Tag => {
+  const color = o.color === undefined ? old?.color : `#${normHex(o.color)}`;
+  const repeats = o.repeats ?? old?.repeats ?? 0;
+  return {
+    direction: o.direction ?? old?.direction ?? "forward",
+    from,
+    name,
+    to,
+    ...(color !== undefined && { color }),
+    ...(repeats > 0 && { repeats }),
+  };
+};
+
+const sameTag = (a: Tag, b: Tag): boolean =>
+  a.name === b.name &&
+  a.from === b.from &&
+  a.to === b.to &&
+  a.direction === b.direction &&
+  a.color === b.color &&
+  (a.repeats ?? 0) === (b.repeats ?? 0);
+
+/** Options left out keep the tag's current value; a new tag plays forward, forever. */
+const applyStageTag = (
+  d: DraftState,
+  name: string,
+  from: number | undefined,
+  to: number | undefined,
+  o: TagOptions = {}
+): void => {
+  checkTagOptions(o);
+  const { tags } = d.structure;
+  const i = tags.findIndex((t) => t.name === name);
+  const old = tags[i];
+  if (o.remove) {
+    if (!old) {
+      throw new Error(`tag: no tag '${name}' to remove. Tags: ${tagNames(d)}.`);
+    }
+    tags.splice(i, 1);
+    d.ops.push({ name, op: "tag.remove" });
     return;
   }
-  const color = old?.color;
-  const tag = { direction, from, name, to, ...(color && { color }) };
-  if (i === -1) {
-    d.structure.tags.push(tag);
-  } else {
-    d.structure.tags[i] = tag;
+  const [start, end] = tagRange(d, name, from ?? old?.from, to ?? old?.to);
+  const rename = o.rename !== undefined && o.rename !== name ? o.rename : null;
+  if (rename !== null && tags.some((t) => t.name === rename)) {
+    throw new Error(`tag: a tag named '${rename}' already exists.`);
   }
-  d.ops.push({ op: "tag.set", ...tag });
+  const tag = nextTag(old, rename ?? name, start, end, o);
+  if (old && sameTag(old, tag)) {
+    return;
+  }
+  if (i === -1) {
+    tags.push(tag);
+  } else {
+    tags[i] = tag;
+  }
+  d.ops.push({
+    op: "tag.set",
+    ...tag,
+    name,
+    ...(o.repeats !== undefined && { repeats: o.repeats }),
+    ...(rename !== null && { rename }),
+  });
 };
 
 const applyResize = (
@@ -1381,6 +1664,40 @@ const missingColors = (d: DraftState, writes: CelWrite[]): Set<string> => {
   return missing;
 };
 
+/** Pixels the cel will hold at commit, or null when it has none (Aseprite then has no cel to hold properties). */
+const celPixels = (d: DraftState, key: CelKey): Uint8Array | null => {
+  const buf = d.cels.get(key);
+  const px = buf?.cur ?? buf?.base;
+  return px && !isEmpty(px) ? px : null;
+};
+
+/** The cel property changes, by final layer name, for cels that will exist after the writes. */
+const propChanges = (d: DraftState): WireProps[] => {
+  const frames = d.structure.durations.length;
+  const layerPaths = new Set(d.structure.layers.map((l) => l.path));
+  const out: WireProps[] = [];
+  for (const [key, { base, cur }] of d.props) {
+    const { layer, frame } = parseKey(key);
+    if (
+      sameProps(base, cur) ||
+      frame >= frames ||
+      !layerPaths.has(layer) ||
+      !celPixels(d, key)
+    ) {
+      continue;
+    }
+    out.push({
+      frame,
+      layer,
+      ...(cur.opacity !== base.opacity && { opacity: cur.opacity }),
+      ...(cur.z !== base.z && { z: cur.z }),
+      ...(cur.color !== base.color && { color: cur.color ?? CLEAR }),
+      ...(cur.data !== base.data && { data: cur.data }),
+    });
+  }
+  return out;
+};
+
 const buildPlan = (d: DraftState): Plan => {
   // Slices are sprite-level and diffed, not staged as ops: Aseprite gets one slices.set after every other op,
   // so its coordinates are the ones after any canvas.resize in the list.
@@ -1401,7 +1718,14 @@ const buildPlan = (d: DraftState): Plan => {
     ops.unshift({ colors: [...missing], op: "palette.append" });
     palette = [...palette, ...missing];
   }
-  return { ops, palette, pixels, staged: d.ops.length, writes };
+  return {
+    ops,
+    palette,
+    pixels,
+    props: propChanges(d),
+    staged: d.ops.length,
+    writes,
+  };
 };
 
 const pendingOf = (
@@ -1412,8 +1736,8 @@ const pendingOf = (
     const p = buildPlan(d);
     return {
       cels: p.writes.length,
-      changes,
-      dirty: p.ops.length > 0 || p.writes.length > 0,
+      changes: changes + p.props.length,
+      dirty: p.ops.length > 0 || p.writes.length > 0 || p.props.length > 0,
     };
   } catch {
     return { cels: 0, changes, dirty: true };
@@ -1466,6 +1790,14 @@ const rebaseDraft = (
     }
   }
   d.ops.splice(0, applied.staged);
+  // Aseprite now holds every cel's properties; a cel left with no pixels has none.
+  for (const [key, p] of d.props) {
+    if (celPixels(d, key) && !sameProps(p.cur, DEFAULT_PROPS)) {
+      p.base = { ...p.cur };
+    } else {
+      d.props.delete(key);
+    }
+  }
   rebaseSlices(d.structure.slices);
   d.baseSlices = structuredClone(d.structure.slices);
   d.sprite.palette = [...applied.palette];
@@ -1564,14 +1896,6 @@ const checkSpriteName = (what: string, name: unknown): void => {
   }
 };
 
-const checkFlag = (what: string, v: unknown): void => {
-  if (v !== undefined && typeof v !== "boolean") {
-    throw new TypeError(
-      `${what} must be true or false, got ${JSON.stringify(v)}.`
-    );
-  }
-};
-
 const checkPaletteChange = (change: PaletteChange): void => {
   if ("from" in change) {
     if (change.from !== "art") {
@@ -1618,20 +1942,157 @@ const visibleLayers = (d: DraftState, only?: readonly string[]): Layer[] => {
   return d.structure.layers.filter((l) => !l.group && shown(l.path));
 };
 
+/**
+ * Each layer's place in Aseprite's render order: a walk from the bottom where a group comes before its
+ * children. Hidden layers and layers without a cel keep their place, so z-indexes count them.
+ */
+const renderOrder = (d: DraftState): Map<string, number> => {
+  const out = new Map<string, number>();
+  const walk = (parent: string): void => {
+    for (const l of d.structure.layers) {
+      if (parentOf(l.path) === parent) {
+        out.set(l.path, out.size);
+        if (l.group) {
+          walk(l.path);
+        }
+      }
+    }
+  };
+  walk("");
+  return out;
+};
+
+/** Reference layers stay out, as in Aseprite's export; cel opacity and z-index apply. */
 const flattenDraft = (
   d: DraftState,
   frame: number,
   only?: readonly string[]
-): R.Canvas =>
-  composite(
-    visibleLayers(d, only).map((l) => ({
-      blend: l.blend,
-      data: readableOf(d, l.path, frame),
-      opacity: l.opacity,
-    })),
+): R.Canvas => {
+  const order = renderOrder(d);
+  return composite(
+    visibleLayers(d, only)
+      .filter((l) => !l.reference)
+      .map((l) => {
+        const p = propsOf(d, celKey(l.path, frame));
+        return {
+          blend: l.blend,
+          celOpacity: p.opacity,
+          data: readableOf(d, l.path, frame),
+          opacity: l.opacity,
+          order: order.get(l.path),
+          z: p.z,
+        };
+      }),
     d.sprite.width,
     d.sprite.height
   );
+};
+
+const kindOf = (l: Layer): LayerKind => {
+  if (l.group) {
+    return "group";
+  }
+  if (l.tilemap) {
+    return "tilemap";
+  }
+  return l.reference ? "reference" : "image";
+};
+
+/** The cels of a layer that have properties, in frame order, for Aseprite's sheet JSON. */
+const celsOf = (d: DraftState, path: string): SheetCel[] => {
+  const out: SheetCel[] = [];
+  for (let frame = 0; frame < d.structure.durations.length; frame += 1) {
+    const key = celKey(path, frame);
+    const p = propsOf(d, key);
+    if (!sameProps(p, DEFAULT_PROPS) && celPixels(d, key)) {
+      out.push({ frame, ...p });
+    }
+  }
+  return out;
+};
+
+const layerInfoOf = (d: DraftState): LayerInfo[] =>
+  d.structure.layers.map((l) => ({
+    background: l.background,
+    blend: l.blend,
+    cels: l.group ? [] : celsOf(d, l.path),
+    color: l.color,
+    data: l.data,
+    group: l.group,
+    kind: kindOf(l),
+    locked: l.locked,
+    opacity: l.opacity,
+    path: l.path,
+    visible: l.visible,
+  }));
+
+const checkCelOptions = (o: CelOptions): void => {
+  if (
+    o.opacity !== undefined &&
+    !(Number.isInteger(o.opacity) && o.opacity >= 0 && o.opacity <= 255)
+  ) {
+    throw new Error(
+      `cel: opacity must be a whole number 0-255, got ${o.opacity}.`
+    );
+  }
+  if (o.z !== undefined && !Number.isInteger(o.z)) {
+    throw new TypeError(`cel: z must be a whole number, got ${o.z}.`);
+  }
+  if (o.color !== undefined && o.color !== null) {
+    normHex(o.color);
+  }
+  if (o.data !== undefined && typeof o.data !== "string") {
+    throw new TypeError(
+      `cel: data must be a string, got ${JSON.stringify(o.data)}.`
+    );
+  }
+};
+
+/**
+ * Sets a cel's properties. Linked cels share opacity and user data in Aseprite, so those go to every frame
+ * linked to this one; z-index is each frame's own.
+ */
+const applyCelProps = (
+  d: DraftState,
+  layer: string,
+  frame: number,
+  o: CelOptions
+): CelProps => {
+  checkCelOptions(o);
+  const { path } = pixelLayerOf(d, layer);
+  checkFrame(d, frame);
+  const key = celKey(path, frame);
+  if (Object.keys(o).length === 0) {
+    return { ...propsOf(d, key) };
+  }
+  if (!celPixels(d, key)) {
+    throw new Error(
+      `cel '${path}'@${frame} has no pixels, so Aseprite has no cel to hold properties. Draw on it first.`
+    );
+  }
+  const shared: Partial<CelProps> = {
+    ...(o.opacity !== undefined && { opacity: o.opacity }),
+    ...(o.color !== undefined && { color: userColor(o.color) }),
+    ...(o.data !== undefined && { data: o.data }),
+  };
+  const buf = d.cels.get(key);
+  for (const [k, b] of d.cels) {
+    if (k !== key && (b !== buf || !buf)) {
+      continue;
+    }
+    const entry = d.props.get(k) ?? {
+      base: DEFAULT_PROPS,
+      cur: { ...DEFAULT_PROPS },
+    };
+    entry.cur = {
+      ...entry.cur,
+      ...shared,
+      ...(k === key && o.z !== undefined && { z: o.z }),
+    };
+    d.props.set(k, entry);
+  }
+  return { ...propsOf(d, key) };
+};
 
 export const createSpriteStore = ({
   link,
@@ -1750,7 +2211,7 @@ export const createSpriteStore = ({
 
       const attempt = async (n: number): Promise<CommitInfo | null> => {
         const p = buildPlan(d);
-        if (!p.ops.length && !p.writes.length) {
+        if (!p.ops.length && !p.writes.length && !p.props.length) {
           return null;
         }
         const blobs: Uint8Array[] = [];
@@ -1787,7 +2248,13 @@ export const createSpriteStore = ({
         });
         const { result, blobs: current } = await link.request(
           "commit",
-          { label, ops, sprite: d.sprite.id, writes },
+          {
+            label,
+            ops,
+            sprite: d.sprite.id,
+            writes,
+            ...(p.props.length && { props: p.props }),
+          },
           blobs
         );
         if (!isCommitReply(result)) {
@@ -1999,6 +2466,12 @@ export const createSpriteStore = ({
           st.d.sprite.width,
           st.d.sprite.height
         ),
+      celProps: (layer, frame, o = {}) => {
+        if (Object.keys(o).length) {
+          needExtension("c.set", METADATA_EXTENSION);
+        }
+        return applyCelProps(st.d, layer, frame, o);
+      },
       changes: () => changesOf(st),
       close: (o) => close(st, o),
       get colorMode() {
@@ -2045,22 +2518,20 @@ export const createSpriteStore = ({
             `layer: blend needs the Aseprite extension ${BLEND_EXTENSION}; the connected one is ${extension ?? "unknown"}.`
           );
         }
+        if (
+          o.locked !== undefined ||
+          o.color !== undefined ||
+          o.data !== undefined
+        ) {
+          needExtension("layer: locked, color and data", METADATA_EXTENSION);
+        }
         const feature = structureFeature(st.d, name, o);
         if (feature) {
           needStructure(feature);
         }
         applyStageLayer(st.d, name, o);
       },
-      layerInfo: () =>
-        st.d.structure.layers.map(
-          ({ path, visible, opacity, blend, group }) => ({
-            blend,
-            group,
-            opacity,
-            path,
-            visible,
-          })
-        ),
+      layerInfo: () => layerInfoOf(st.d),
       layers: ({ groups = true } = {}) =>
         st.d.structure.layers
           .filter((l) => groups || !l.group)
@@ -2153,6 +2624,17 @@ export const createSpriteStore = ({
         return listSlices(st.d.structure.slices);
       },
       tag: (name, from, to, o) => {
+        if (
+          o?.color !== undefined ||
+          o?.repeats !== undefined ||
+          o?.rename !== undefined ||
+          o?.remove !== undefined
+        ) {
+          needExtension(
+            "tag: color, repeats, rename and remove",
+            METADATA_EXTENSION
+          );
+        }
         if (o?.direction === "pingpong_reverse") {
           needExtension(
             'tag direction "pingpong_reverse"',

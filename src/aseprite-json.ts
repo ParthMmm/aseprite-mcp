@@ -3,12 +3,24 @@
 import type { Rect } from "./raster.ts";
 import type { Slice } from "./slices.ts";
 
+/** A cel with properties; Aseprite lists it only when it has user data or a z-index. */
+export interface SheetCel {
+  frame: number;
+  opacity: number;
+  z: number;
+  color: string | null;
+  data: string;
+}
+
 export interface SheetLayer {
   path: string;
   visible: boolean;
   opacity: number;
   blend: string;
   group: boolean;
+  color?: string | null;
+  data?: string;
+  cels?: readonly SheetCel[];
 }
 
 export interface SheetTag {
@@ -17,6 +29,8 @@ export interface SheetTag {
   to: number;
   direction: string;
   color?: string;
+  /** 0 or missing plays forever; Aseprite writes "repeat" as a string, and only when set. */
+  repeats?: number;
 }
 
 /** One frame entry; with mergeDuplicates several share a `frame` rect. */
@@ -90,6 +104,18 @@ const frameName = (
   return `${stem}${layerPart}${tagPart}${framePart}${ext}`;
 };
 
+/** Every frame's cel with user data or a z-index; opacity shows only on those, as Aseprite writes it. */
+const sheetCels = (cels: readonly SheetCel[]): object[] =>
+  cels
+    .filter((c) => c.color !== null || c.data !== "" || c.z !== 0)
+    .map((c) => ({
+      frame: c.frame,
+      ...(c.opacity !== 255 && { opacity: c.opacity }),
+      ...(c.z !== 0 && { zIndex: c.z }),
+      ...(c.color !== null && { color: c.color }),
+      ...(c.data !== "" && { data: c.data }),
+    }));
+
 /** Visible layers bottom to top as Aseprite lists them: a group before its children, hidden branches left out. */
 const sheetLayers = (layers: readonly SheetLayer[]): object[] => {
   const out: object[] = [];
@@ -100,10 +126,14 @@ const sheetLayers = (layers: readonly SheetLayer[]): object[] => {
         continue;
       }
       const name = l.path.slice(at + 1);
+      const cels = sheetCels(l.cels ?? []);
       out.push({
         name,
         ...(parent && { group: parent.slice(parent.lastIndexOf("/") + 1) }),
         ...(!l.group && { blendMode: l.blend, opacity: l.opacity }),
+        ...(l.color && { color: l.color }),
+        ...(l.data && { data: l.data }),
+        ...(cels.length > 0 && { cels }),
       });
       if (l.group) {
         walk(l.path);
@@ -150,6 +180,7 @@ export const asepriteSheetJson = (o: AsepriteSheetInput): object => {
         direction: t.direction,
         from: t.from,
         name: t.name,
+        ...(t.repeats && { repeat: String(t.repeats) }),
         to: t.to,
       })),
       image: o.image,

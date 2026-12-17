@@ -258,10 +258,15 @@ A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels
 - `await s.save(path)` returns `{ path, url? }`. `view()` results and `export()` (as `urls: { sheet?, json?, gif? }`, also on each `parts` entry) also carry download URLs. See [Move files between machines](#move-files-between-machines).
 - `s.selection({ mask: true })` returns `{ rect, rows }` with the exact shape of a lasso or magic-wand selection: one string per row of `rect`, `"#"` selected and `"."` not. `s.selection()` and `rect: "selection"` use the bounding rect, except that `clear`, `dither`, `recolor`, `outline` and `rect` with `fill` also keep to the exact shape.
 - `duplicate`, `close` and `selection({ mask: true })` need extension `0.5.0`.
+- `s.tag(name, from, to, { direction, color, repeats, rename, remove })` sets a tag. `repeats` is how many times it plays (`0`, the default, plays forever). `s.tag(name, opts)` changes a tag that exists without naming its frames again; options left out keep their value. `s.tags()` lists `{ name, from, to, direction, color, repeats }`.
+- `s.layers({ info: true })` lists `{ path, kind, visible, locked, background, opacity, blend, color, data }`, where `kind` is `"image"`, `"group"`, `"tilemap"` or `"reference"`. `s.layer(name, { locked, color, data })` sets the lock, colour and user data. Drawing on a locked layer, or on a layer in a locked group, throws until the program unlocks it with `{ locked: false }`. Tilemap layers cannot be drawn on yet. Reference layers stay out of views and exports, as in Aseprite's export.
+- Tag `color`, `repeats`, `rename` and `remove`, layer `locked`, `color` and `data`, and `c.set` need extension `0.6.0`.
 
 `layer(name, { blend })` sets a layer's blend mode: one of Aseprite's modes in lowercase, such as `"multiply"`, `"screen"`, `"overlay"` or `"color_dodge"` (all 19 are in `help("layers")`). Views and exports draw each mode with Aseprite's own formulas. It needs extension `0.4.0`.
 
-A `Cel` has `map`, `px`, `line`, `rect`, `ellipse`, `fill`, `outline`, `shift`, `copy`, `dither`, `recolor`, `clear`, `mask`, `read` and `bounds`. Drawing methods return the number of pixels changed. `bounds()` returns `[x, y, w, h]` of the non-transparent pixels, or `null` for an empty cel.
+A `Cel` has `map`, `px`, `line`, `rect`, `ellipse`, `fill`, `outline`, `shift`, `copy`, `dither`, `recolor`, `clear`, `mask`, `read`, `bounds` and `set`. Drawing methods return the number of pixels changed. `bounds()` returns `[x, y, w, h]` of the non-transparent pixels, or `null` for an empty cel.
+
+- `c.set({ opacity, z, data, color })` sets the cel's properties and returns `{ opacity, z, color, data }`; `c.set()` only reads them. `opacity` (0-255) multiplies the layer's opacity. `z` is Aseprite's z-index: the cel draws as if its layer sat `z` places higher in the stack, where a group counts as a place. Views and exports draw both as Aseprite does. `data` is free text; Unity's importer reads `event:Name` as an animation event. The cel must have pixels. Linked cels share opacity, colour and data, as in Aseprite.
 
 - Masked drawing: every drawing method takes `mask` in its options, and changes only the pixels inside the mask. `px(points, o)`, `line(x0, y0, x1, y1, color, o)`, `fill(x, y, color, o)` and `clear(r, o)` (or `clear({ mask })`) take the options object last. Pixels outside the mask keep their value and do not count. The mask is read once when the call starts, so `fill` with `mask: "alpha"` sees the cel before the fill, and `fill` floods only through pixels inside the mask. With `shift` or `copy`, pixels that land outside the mask are dropped. `mask` takes:
   - `"alpha"`: only where this cel already has a pixel (alpha > 0), like Aseprite's lock alpha.
@@ -364,7 +369,7 @@ return await s.export("slime", { scale: 4, gif: true, columns: 4 });
 - `slime.json` gives each frame's `x`, `y`, `w`, `h` and `duration` in milliseconds, the tags with `from`, `to` and `direction`, the sheet `size` and the `scale`.
 - `slime.gif` loops and keeps the frame durations. It has one transparent color and at most 255 other colors.
 - `tag: "idle"` exports only that tag's frames. `sheet: false` writes only the GIF.
-- `json: "aseprite"` writes Aseprite's own JSON-array data instead, the same as `aseprite -b --sheet --data --format json-array --list-tags --list-slices --list-layers`, so game-engine importers can read it: `frames` with `filename`, `frame`, `sourceSize` and `duration`, and `meta` with `frameTags`, the visible `layers` and the `slices`. Slice bounds, centers and pivots scale with `scale`. As in Aseprite, `meta.scale` is `"1"` and `frameTags` keep the sprite's frame numbers when you export one tag. One field differs: `meta.version` lacks the build suffix Aseprite adds (`1.3.18.6`, not `1.3.18.6-x64`). It needs extension 0.4.0 or later.
+- `json: "aseprite"` writes Aseprite's own JSON-array data instead, the same as `aseprite -b --sheet --data --format json-array --list-tags --list-slices --list-layers`, so game-engine importers can read it: `frames` with `filename`, `frame`, `sourceSize` and `duration`, and `meta` with `frameTags`, the visible `layers` and the `slices`. As in Aseprite, tags carry `repeat` (a string, only when not 0) and `color`, layers carry `color` and `data` when set, and each layer lists `cels` (`frame`, `opacity`, `zIndex`, `color`, `data`) for the cels with user data or a z-index. Slice bounds, centers and pivots scale with `scale`. As in Aseprite, `meta.scale` is `"1"` and `frameTags` keep the sprite's frame numbers when you export one tag. One field differs: `meta.version` lacks the build suffix Aseprite adds (`1.3.18.6`, not `1.3.18.6-x64`). It needs extension 0.4.0 or later.
 - `split: "tags"`, `"layers"` or `"slices"` writes one sheet, JSON and GIF per tag, visible pixel layer or slice, named `<name>-<part>` (`slime-walk.png`). The result lists them in `parts`. A slice sheet crops each frame to the slice. Aseprite's CLI puts split parts into one sheet; here each part gets its own files.
 - `layers: ["body", "fx/glow"]` exports only those layer paths. As with Aseprite's `--layer`, a named layer shows even when hidden, and a named group brings its children that are not hidden.
 - For game engines without an Aseprite importer, these options place frames exactly as Aseprite's CLI does: `trim: true` (`--trim`: each frame cropped to its opaque pixels, with `spriteSourceSize`, `sourceSize` and `trimmed` in the JSON), `padding: n` (`--shape-padding n --border-padding n`), `extrude: true` (`--extrude`), `mergeDuplicates: true` (`--merge-duplicates`) and `ignoreEmpty: true` (`--ignore-empty`; the default JSON then gives each entry's `frame` number).
@@ -403,7 +408,7 @@ npm run fix          # apply safe fixes, then rerun the tests
 
 `node --test` also runs `test/aseprite.test.ts`. It runs `test/aseprite-handlers.lua` in a real Aseprite in batch mode, and it skips when it cannot find the app. Set `ASEPRITE=/path/to/aseprite` to point to the binary.
 
-`npm run build` writes `dist/aseprite-mcp.aseprite-extension` (currently extension `0.5.0`).
+`npm run build` writes `dist/aseprite-mcp.aseprite-extension` (currently extension `0.6.0`).
 
 The icon and banner in `assets/` come from `scripts/art.lua`. To draw them again, run `aseprite -b --script scripts/art.lua`. It writes the `.aseprite` sources, scaled PNGs and the animated banner GIF.
 
@@ -426,7 +431,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | `src/palettes.ts` | Built-in palette data with each palette's source and author |
 | `src/files.ts`, `src/library.ts` | Injectable `Workspace` storage (path sandboxing, tokens, views, inbox, backups, palettes) and saved libraries |
 | `src/tailnet.ts` | Tailscale Serve integration and LAN/tailnet address discovery |
-| `extension/` | Aseprite Lua plugin (`0.5.0`) |
+| `extension/` | Aseprite Lua plugin (`0.6.0`) |
 
 ## License
 

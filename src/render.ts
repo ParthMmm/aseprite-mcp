@@ -2,7 +2,7 @@
 // sprite-sheet layouts, and export artifact assembly. Binary PNG/GIF encoding lives in codecs.ts.
 import { asepriteSheetJson, isTrimmed } from "./aseprite-json.ts";
 import type { AsepriteSheetInput, SheetFrame } from "./aseprite-json.ts";
-import { blendInto } from "./blend.ts";
+import { blendInto, mul } from "./blend.ts";
 import type { BlendMode } from "./blend.ts";
 import { wholeNumber } from "./check.ts";
 import { encodeGif, encodePng, guardImage } from "./codecs.ts";
@@ -21,6 +21,12 @@ export interface Layer {
   visible?: boolean;
   opacity?: number;
   blend?: BlendMode;
+  /** The cel's own opacity (0-255), times the layer's. */
+  celOpacity?: number;
+  /** The cel's z-index: it draws as if its layer sat z places higher in `order`. */
+  z?: number;
+  /** The layer's place in Aseprite's render order; defaults to its index in the list. */
+  order?: number;
 }
 export type CritiquePanel = "color" | "gray" | "silhouette" | "deutan" | "1x";
 export interface ExportTag {
@@ -29,6 +35,7 @@ export interface ExportTag {
   to: number;
   direction: string;
   color?: string;
+  repeats?: number;
 }
 /** What Aseprite's own sheet JSON needs beyond the frames; given, the sheet JSON takes Aseprite's shape. */
 export type AsepriteSheetMeta = Pick<
@@ -93,19 +100,29 @@ const DEUTAN: readonly Rgb[] = [
   [-0.01182, 0.04294, 0.968881],
 ];
 
-/** Visible layers, bottom to top, in their blend mode at their opacity (0-255), as Aseprite renders them. */
+/**
+ * Visible layers, bottom to top, in their blend mode at their opacity (0-255), as Aseprite renders them. A cel
+ * draws at order + z; on a tie the lower z goes first, as in Aseprite's render plan.
+ */
 export const composite = (
   layers: Layer[],
   width: number,
   height: number
 ): Canvas => {
   const data = new Uint8Array(width * height * 4);
+  const key = (l: Layer, i: number): number => (l.order ?? i) + (l.z ?? 0);
+  const sorted = layers
+    .map((l, i) => ({ k: key(l, i), l }))
+    .toSorted((a, b) => a.k - b.k || (a.l.z ?? 0) - (b.l.z ?? 0))
+    .map((x) => x.l);
   for (const {
     data: src,
     visible = true,
-    opacity = 255,
+    opacity: layerOpacity = 255,
+    celOpacity = 255,
     blend = "normal",
-  } of layers) {
+  } of sorted) {
+    const opacity = mul(layerOpacity, celOpacity);
     if (visible && opacity > 0) {
       blendInto(data, src, blend, opacity);
     }

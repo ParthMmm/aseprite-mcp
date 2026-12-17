@@ -16,6 +16,21 @@ interface FakeLayer {
   opacity: number;
   blend: string;
   group: boolean;
+  /** Extension 0.6.0 sends these only when set; tests set them on the state directly. */
+  tilemap?: boolean;
+  reference?: boolean;
+  background?: boolean;
+  locked?: boolean;
+  color?: string;
+  data?: string;
+}
+
+/** A cel's properties as extension 0.6.0 sends them: only those that are not the default. */
+interface FakeCelProps {
+  opacity?: number;
+  z?: number;
+  color?: string;
+  data?: string;
 }
 
 interface State {
@@ -40,6 +55,8 @@ interface State {
   cels: Map<string, Uint8Array>;
   /** Optional link groups: cel key -> canonical frame number in that layer. */
   links: Map<string, number>;
+  /** Cel properties by cel key; they stay at their key when frames or layers move. */
+  props?: Map<string, FakeCelProps>;
 }
 
 interface Step {
@@ -132,6 +149,7 @@ const clone = (s: State): State => ({
   layers: s.layers.map((l) => ({ ...l })),
   links: new Map(s.links),
   palette: [...s.palette],
+  props: new Map([...(s.props ?? [])].map(([k, v]) => [k, { ...v }])),
   slices: structuredClone(s.slices),
   tags: s.tags.map((t) => ({ ...t })),
 });
@@ -371,8 +389,61 @@ const setLayer = (
   if (op.blend !== undefined) {
     l.blend = op.blend;
   }
+  if (op.locked !== undefined) {
+    l.locked = op.locked || undefined;
+  }
+  if (op.color !== undefined) {
+    l.color = op.color === "#00000000" ? undefined : op.color;
+  }
+  if (op.data !== undefined) {
+    l.data = op.data || undefined;
+  }
   if (op.rename !== undefined) {
     renameLayer(s, l, op.rename);
+  }
+};
+
+const setTag = (s: State, op: Extract<Op, { op: "tag.set" }>): void => {
+  const i = s.tags.findIndex((t) => t.name === op.name);
+  const old = s.tags[i];
+  const color = op.color ?? old?.color;
+  const repeats = op.repeats ?? old?.repeats ?? 0;
+  const tag = {
+    direction: op.direction,
+    from: op.from,
+    name: op.rename ?? op.name,
+    to: op.to,
+    ...(color !== undefined && { color }),
+    ...(repeats > 0 && { repeats }),
+  };
+  if (i === -1) {
+    s.tags.push(tag);
+  } else {
+    s.tags[i] = tag;
+  }
+};
+
+/** Cel properties after the writes, as extension 0.6.0 applies them; cels without pixels are skipped. */
+const setProps = (
+  s: State,
+  props: (FakeCelProps & { layer: string; frame: number })[] = []
+): void => {
+  for (const { layer, frame, ...p } of props) {
+    const k = key(layer, frame);
+    if (!s.cels.has(k)) {
+      continue;
+    }
+    const merged = { ...s.props?.get(k), ...p };
+    const kept: FakeCelProps = {
+      ...(merged.opacity !== undefined &&
+        merged.opacity !== 255 && { opacity: merged.opacity }),
+      ...(merged.z !== undefined && merged.z !== 0 && { z: merged.z }),
+      ...(merged.color !== undefined &&
+        merged.color !== "#00000000" && { color: merged.color }),
+      ...(merged.data && { data: merged.data }),
+    };
+    s.props ??= new Map();
+    s.props.set(k, kept);
   }
 };
 
@@ -423,18 +494,15 @@ const applyOp = (s: State, op: Op) => {
       return;
     }
     case "tag.set": {
-      const tag = {
-        direction: op.direction,
-        from: op.from,
-        name: op.name,
-        to: op.to,
-      };
+      setTag(s, op);
+      return;
+    }
+    case "tag.remove": {
       const i = s.tags.findIndex((t) => t.name === op.name);
       if (i === -1) {
-        s.tags.push(tag);
-      } else {
-        s.tags[i] = tag;
+        throw new StructureError(`tag '${op.name}' does not exist`);
       }
+      s.tags.splice(i, 1);
       return;
     }
     case "slices.set": {
@@ -567,11 +635,13 @@ export const createFakeLink = ({
         label,
         ops,
         writes,
+        props,
       }: {
         sprite?: number | string;
         label: string;
         ops: Op[];
         writes: WireWrite[];
+        props?: (FakeCelProps & { layer: string; frame: number })[];
       },
       blobs: Uint8Array[]
     ): Reply {
@@ -658,6 +728,7 @@ export const createFakeLink = ({
           }
         }
       }
+      setProps(next, props);
       next.modified = true;
       entry.undo.push({ label: `MCP: ${label}`, state: entry.state });
       entry.redo = [];
@@ -822,6 +893,7 @@ export const createFakeLink = ({
           frame: Number(k.slice(at + 1)),
           layer: k.slice(0, at),
           ...(linkFrame !== undefined && { link: linkFrame }),
+          ...s.props?.get(k),
         });
         blobs.push(Uint8Array.from(bytes));
       }
