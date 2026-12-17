@@ -215,7 +215,50 @@ const describe = (at: { line: number; library?: string }, col: string) =>
     ? `(library '${at.library}', line ${at.line}, col ${col})`
     : `(line ${at.line}, col ${col})`;
 
-/** Rewrites "<program>:L:C" stack frames, "(line L, col C)" and acorn's "(L:C)" in a runtime error to program or library lines. */
+const EXCERPT_LINE = /^(?<mark>[> ]) +(?<n>\d+) \|(?<rest>.*)$/u;
+const CARET_LINE = /^ +\|(?<rest>.*)$/u;
+
+/**
+ * Renumbers the source excerpt psychoscript ends a syntax error with ("  1 | code", "> 2 | code", "    |   ^") to the
+ * lines of the error's own library or the program, dropping lines from another one. Strips an excerpt it cannot read.
+ */
+const mapExcerpt = (p: Prepared, message: string): string => {
+  const cut = message.lastIndexOf("\n\n");
+  const rows = message.slice(cut + 2).split("\n");
+  const caret = CARET_LINE.exec(rows.at(-1) ?? "");
+  if (cut === -1 || !caret) {
+    return message;
+  }
+  const lines = rows.slice(0, -1).map((row) => {
+    const m = EXCERPT_LINE.exec(row);
+    return m?.groups
+      ? {
+          at: place(p, Number(m.groups.n)),
+          marked: m.groups.mark === ">",
+          rest: m.groups.rest,
+        }
+      : null;
+  });
+  const target = lines.find((l) => l?.marked);
+  if (!target || lines.includes(null)) {
+    return message.slice(0, cut);
+  }
+  const kept = lines.filter(
+    (l): l is NonNullable<typeof l> => l?.at.library === target.at.library
+  );
+  const width = Math.max(...kept.map((l) => String(l.at.line).length));
+  const out = kept.map(
+    (l) =>
+      `${l.marked ? ">" : " "} ${String(l.at.line).padStart(width)} |${l.rest}`
+  );
+  out.push(`  ${" ".repeat(width)} |${caret.groups?.rest ?? ""}`);
+  return `${message.slice(0, cut)}\n\n${out.join("\n")}`;
+};
+
+/**
+ * Rewrites "<program>:L:C" stack frames, "(line L, col C)", acorn's "(L:C)" and a syntax error's source excerpt in a
+ * runtime error to program or library lines.
+ */
 export const mapError = (
   p: Prepared,
   error: {
@@ -252,5 +295,9 @@ export const mapError = (
       line ??= Number(l);
       return describe(place(p, Number(l)), String(Number(c) + 1));
     });
-  return { kind, message, ...(line !== undefined && place(p, line)) };
+  return {
+    kind,
+    message: mapExcerpt(p, message),
+    ...(line !== undefined && place(p, line)),
+  };
 };

@@ -419,6 +419,44 @@ test("programs support ES classes and map errors in saved libraries", async () =
   );
 });
 
+test("a syntax error in the second library numbers its excerpt in that library", async () => {
+  const { run } = await setup();
+  pass(await run('await lib("base", "const size = 4\\nconst ink = 1\\n")'));
+  pass(
+    await run(
+      'await lib("paint", "const a = 1\\nconst b = 2\\nconst size = 8\\n")'
+    )
+  );
+  pass(await run('await lib("tint", "const ink = 2\\n")'));
+
+  const bad = fail(await run('use("base")\nuse("paint")\nreturn size'));
+  assert.equal(bad.error.kind, "ParseError");
+  assert.equal(bad.error.library, "paint");
+  assert.equal(bad.error.line, 3);
+  assert.match(
+    bad.error.message,
+    /at <library 'paint'>:3:7\n\n {2}2 \| const b = 2\n> 3 \| const size = 8\n {4}\| {7}\^$/u
+  );
+
+  // The line before the error is in the first library, so the excerpt drops it.
+  const first = fail(await run('use("base")\nuse("tint")\nreturn ink'));
+  assert.equal(first.error.library, "tint");
+  assert.equal(first.error.line, 1);
+  assert.match(
+    first.error.message,
+    /at <library 'tint'>:1:7\n\n> 1 \| const ink = 2\n {4}\| {7}\^$/u
+  );
+
+  // A blank line before the error keeps its number.
+  pass(await run('await lib("gap", "const q = 1\\n\\nconst size = 8\\n")'));
+  const gap = fail(await run('use("base")\nuse("gap")\nreturn q'));
+  assert.equal(gap.error.library, "gap");
+  assert.match(
+    gap.error.message,
+    /at <library 'gap'>:3:7\n\n {2}2 \| ?\n> 3 \| const size = 8\n {4}\| {7}\^$/u
+  );
+});
+
 test("aborting a program stops execution and discards uncommitted edits", async () => {
   const { link, run } = await setup();
   const controller = new AbortController();
