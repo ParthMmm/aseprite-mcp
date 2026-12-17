@@ -22,7 +22,7 @@ Sprite { id, name, width, height, colorMode
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
   slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // see help("export")
   lint(o?: { frame?, layer?, checks?, palette? }): { total, counts, issues }  // see help("lint")
-  tags(); durations(); motion(o?); read(o?: { frame?, rect?, palette? }); diff({ frame, to })  // help("animation")
+  tags(); durations(); motion(o?); read(o?); diff({ frame, to })  // help("animation")
   view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion? }): Promise<{ path, width, height }>  // help("view")
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
   palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // see help("palette")
