@@ -468,6 +468,7 @@ const CEL_CHECKS: Record<string, Check<CelContext>> = {
       ),
     severity: "info",
   },
+  seam: { byDefault: false, run: seam, severity: "info" },
   "semi-alpha": {
     byDefault: true,
     run: (ctx, limit) =>
@@ -480,7 +481,6 @@ const CEL_CHECKS: Record<string, Check<CelContext>> = {
       ),
     severity: "warning",
   },
-  seam: { byDefault: false, run: seam, severity: "info" },
   stray: { byDefault: true, run: stray, severity: "warning" },
 };
 
@@ -565,6 +565,8 @@ const pickChecks = (o: LintOptions): Set<string> => {
   return new Set(o.checks);
 };
 
+const rectSize = (r: Rect): string => `${r[2]}x${r[3]}`;
+
 /** tiles as rects inside the canvas; every tile the first one's size when the edges check compares them. */
 const checkTiles = (
   sprite: LintSprite,
@@ -597,11 +599,10 @@ const checkTiles = (
     }
     return [r[0], r[1], r[2], r[3]];
   });
-  const size = (r: Rect): string => `${r[2]}x${r[3]}`;
-  const odd = rects.findIndex((r) => size(r) !== size(rects[0]));
+  const odd = rects.findIndex((r) => rectSize(r) !== rectSize(rects[0]));
   if (sameSize && odd > 0) {
     throw new Error(
-      `lint: tile ${odd} is ${size(rects[odd])}, but tile 0 is ${size(rects[0])}; edges compares variants of one size.`
+      `lint: tile ${odd} is ${rectSize(rects[odd])}, but tile 0 is ${rectSize(rects[0])}; edges compares variants of one size.`
     );
   }
   return rects;
