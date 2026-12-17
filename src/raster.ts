@@ -668,8 +668,9 @@ interface Turn {
 
 const shown = (v: unknown): string =>
   typeof v === "number" ? String(v) : JSON.stringify(v);
-const positive = (v: unknown): v is number =>
-  typeof v === "number" && Number.isFinite(v) && v > 0;
+const finite = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v);
+const positive = (v: unknown): v is number => finite(v) && v > 0;
 
 /** A falsy option means "not set", so `flip: cond && "h"` and `rotate: swinging && 30` work. */
 const turnOptions = (o: TransformOptions): Turn => {
@@ -682,8 +683,7 @@ const turnOptions = (o: TransformOptions): Turn => {
       `flip must be "h", "v" or "hv", got ${JSON.stringify(flip)}.`
     );
   }
-  // Number.isFinite is false for anything that is not a number.
-  if (!Number.isFinite(rotate)) {
+  if (!finite(rotate)) {
     throw new Error(
       `rotate must be an angle in degrees (clockwise), got ${shown(rotate)}.`
     );
@@ -703,8 +703,7 @@ const turnOptions = (o: TransformOptions): Turn => {
       `method must be "rotsprite" or "nearest", got ${JSON.stringify(method)}.`
     );
   }
-  const deg = rotate as number;
-  return { angle: ((deg % 360) + 360) % 360, flip, method, sx, sy };
+  return { angle: ((rotate % 360) + 360) % 360, flip, method, sx, sy };
 };
 
 /** Right angles with whole-number scales move whole pixels, with no resampling. */
