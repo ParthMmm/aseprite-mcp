@@ -630,11 +630,15 @@ const tileOption = (tile: unknown): [nx: number, ny: number] | null => {
   return [n, n];
 };
 
-/** view critique: true = the default panels, { panels } = those panels in that order, false or absent = none. */
+/** view critique: true = the default panels, { panels } = those panels in that order; false, null or absent = none. */
 const critiqueOption = (
   critique: unknown
 ): boolean | readonly CritiquePanel[] => {
-  if (critique === undefined || typeof critique === "boolean") {
+  if (
+    critique === undefined ||
+    critique === null ||
+    typeof critique === "boolean"
+  ) {
     return critique === true;
   }
   checkOptions("view: critique", critique, { panels: true });

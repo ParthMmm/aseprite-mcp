@@ -14,6 +14,16 @@ import { createFakeLink, pixel } from "./fake-link.ts";
 
 const sha = (bytes: Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+/** A PNG's size and decoded pixels, so the hash does not depend on the deflate output. */
+const shaPng = (png: Buffer): string => {
+  const img = decodePng(png);
+  return sha(
+    new Uint8Array([
+      ...new Uint8Array(new Uint32Array([img.width, img.height]).buffer),
+      ...img.data,
+    ])
+  );
+};
 
 /** 6x5: a red block with a blue corner, a green dot, and a half-transparent yellow pixel. */
 const fixture = (): R.Canvas => {
@@ -33,20 +43,20 @@ const fixture = (): R.Canvas => {
   return { data, height: h, width: w };
 };
 
-// Hashes taken on main before critique panels and outline light existed: the defaults must not move.
+// Pixel hashes matching main before critique panels and outline light existed: the defaults must not move.
 test("default critique sheets are byte-for-byte unchanged", () => {
-  assert.equal(sha(critiqueSheet(fixture()).png), "d545b1133e0abd48");
+  assert.equal(shaPng(critiqueSheet(fixture()).png), "9bcf36b64c6aed16");
   assert.equal(
-    sha(critiqueSheet(fixture(), { background: [20, 30, 40] }).png),
-    "6410f50c6564113d"
+    shaPng(critiqueSheet(fixture(), { background: [20, 30, 40] }).png),
+    "d48fa3344d30da22"
   );
   assert.equal(
-    sha(renderSpriteView([fixture()], { critique: true }).png),
-    "d545b1133e0abd48"
+    shaPng(renderSpriteView([fixture()], { critique: true }).png),
+    "9bcf36b64c6aed16"
   );
   assert.equal(
-    sha(renderSpriteView([fixture(), fixture()], { critique: true }).png),
-    "d86ed6366f0de9f2"
+    shaPng(renderSpriteView([fixture(), fixture()], { critique: true }).png),
+    "f6ff8711169c9b9c"
   );
 });
 
@@ -155,8 +165,8 @@ test("squint panel is half scale and blurs edges without darkening them", () => 
 test("critique panels as a list: names checked, defaults the same as true", () => {
   const panels = ["color", "gray", "silhouette", "1x"] as const;
   assert.equal(
-    sha(renderSpriteView([fixture()], { critique: panels }).png),
-    sha(renderSpriteView([fixture()], { critique: true }).png)
+    shaPng(renderSpriteView([fixture()], { critique: panels }).png),
+    shaPng(renderSpriteView([fixture()], { critique: true }).png)
   );
   assert.throws(
     () => critiqueSheet(fixture(), { panels: [] }),
@@ -254,14 +264,16 @@ test("view critique panels pass through a program; bad panels throw", async () =
     s.cel("Layer 1").rect([2, 0, 2, 2], "#ffffff", { fill: true })
     const v = await s.view({ critique: { panels: ["values", "2x"] }, scale: 3 })
     const errors = []
+    const plain = await s.view({ critique: null })
     for (const critique of [{ panels: ["sepia"] }, { panels: [] }, { panls: ["gray"] }, "gray"]) {
       try { await s.view({ critique }) } catch (e) { errors.push(String(e.message ?? e)) }
     }
-    return { v, errors }
+    return { v, plain, errors }
   `);
   assert.equal(r.ok, true, JSON.stringify(r.ok ? null : r.error));
-  const { v, errors } = (r as { value: unknown }).value as {
+  const { v, plain, errors } = (r as { value: unknown }).value as {
     v: { path: string; width: number; height: number };
+    plain: { width: number; height: number };
     errors: string[];
   };
   assert.deepEqual([v.width, v.height], [4 + 12 + 4 + 8 + 4, 4 + 6 + 4]);
@@ -274,6 +286,7 @@ test("view critique panels pass through a program; bad panels throw", async () =
   );
   assert.deepEqual(sheetPixel(png, 20, 4), [0, 0, 0, 255], "2x: black");
   assert.deepEqual(sheetPixel(png, 24, 5), [255, 255, 255, 255], "2x: white");
+  assert.notEqual(plain.width, v.width, "critique: null draws a plain view");
   assert.equal(errors.length, 4);
   assert.match(
     errors[0],
