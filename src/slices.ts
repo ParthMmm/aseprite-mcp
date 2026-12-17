@@ -1,5 +1,6 @@
 // Aseprite slices in a draft: staging s.slice() calls and the one commit op that applies them.
 // Slices are sprite-level here: one key, frame 0. Names key them; with duplicate names the first one is used.
+import type { OptionKeys } from "./check.ts";
 import { normHex } from "./color.ts";
 import type { Rect } from "./raster.ts";
 
@@ -27,6 +28,15 @@ export interface SliceOptions {
   rename?: unknown;
   remove?: unknown;
 }
+export const SLICE_OPTIONS = {
+  bounds: true,
+  center: true,
+  color: true,
+  data: true,
+  pivot: true,
+  remove: true,
+  rename: true,
+} satisfies OptionKeys<SliceOptions>;
 
 /** Sets each slice whose `from` is given, creates the others; removes run first. Targets resolve before any change. */
 export interface SlicesOp {

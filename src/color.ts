@@ -1,4 +1,6 @@
 // Pure colour text and OKLCH maths for shade ramps.
+import type { OptionKeys } from "./check.ts";
+
 export type Rgba = [number, number, number, number];
 export type Oklch = [number, number, number];
 export type Palette = Record<string, string>;
@@ -173,11 +175,18 @@ export const rampColors = (base: string, n: number, shift = 20): string[] => {
   });
 };
 
+export interface RampOptions {
+  hueShift?: number;
+}
+export const RAMP_OPTIONS = {
+  hueShift: true,
+} satisfies OptionKeys<RampOptions>;
+
 /** ramp("#b13e53", "rstu") gives { r, s, t, u }, dark to light. */
 export const ramp = (
   base: string,
   keys: string,
-  { hueShift = 20 }: { hueShift?: number } = {}
+  { hueShift = 20 }: RampOptions = {}
 ): Palette => {
   const chars = [...String(keys)];
   const bad = chars.filter((k) => RESERVED_KEYS.has(k));

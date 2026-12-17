@@ -608,3 +608,112 @@ test("lint, dither and rotated copy run in a program", async () => {
   assert.deepEqual(pixel(fx, 8, 4, 0), [255, 0, 0, 255]);
   assert.deepEqual(pixel(fx, 8, 3, 3), [255, 0, 0, 128]);
 });
+
+test("an unknown option key throws with the method, the key and the valid keys", async () => {
+  const { run } = await setup();
+  const message = async (code: string) =>
+    fail(
+      await run(
+        `const s = await sprite({ new: [8, 8] }); const c = s.cel("Layer 1"); ${code}`
+      )
+    ).error.message.split("\n")[0];
+
+  const view = await message("await s.view({ tiled: 3 })");
+  assert.match(view, /view: unknown option 'tiled'\. Valid options: [^.]*\./u);
+  for (const key of ["frame", "rect", "scale", "critique", "onion"]) {
+    assert.match(view, new RegExp(`Valid options: [^.]*\\b${key}\\b`, "u"));
+  }
+  assert.doesNotMatch(view, /Did you mean/u);
+  assert.match(
+    await message("await s.view({ critque: true })"),
+    /view: unknown option 'critque'\..* Did you mean 'critique'\?/u
+  );
+
+  const cases: [code: string, expected: string][] = [
+    [
+      'await s.export("x", { sheets: false })',
+      "export: unknown option 'sheets'. Valid options: columns, gif, json, scale, sheet, tag. Did you mean 'sheet'?",
+    ],
+    [
+      's.layer("fx", { hidden: true })',
+      "layer: unknown option 'hidden'. Valid options: below, blend, group, opacity, parent, recursive, remove, rename, visible.",
+    ],
+    [
+      'c.map({ a: "#fff" }, ["a"], { dx: 1, flp: "h" })',
+      "map: unknown options 'dx', 'flp'. Valid options: flip, x, y. Did you mean 'x' for 'dx'? Did you mean 'flip' for 'flp'?",
+    ],
+    [
+      "c.copy(c, { rotation: 90 })",
+      "copy: unknown option 'rotation'. Valid options: flip, rect, rotate, scale, x, y.",
+    ],
+    [
+      'c.outline({ color: "#000" })',
+      "outline: unknown option 'color'. Valid options: mode, rect, strength.",
+    ],
+    [
+      'c.outline("#000", { mode: "outside", width: 2 })',
+      "outline: unknown option 'width'. Valid options: mode, rect, strength.",
+    ],
+    [
+      'c.rect([0, 0, 2, 2], "#000", { filled: true })',
+      "rect: unknown option 'filled'. Valid options: fill. Did you mean 'fill'?",
+    ],
+    [
+      'ramp("#b13e53", "rst", { shift: 10 })',
+      "ramp: unknown option 'shift'. Valid options: hueShift.",
+    ],
+    [
+      's.setPalette({ from: "art", colors: 8 })',
+      "setPalette: unknown option 'colors'. Valid options: from, max.",
+    ],
+  ];
+  const got = await Promise.all(cases.map(([code]) => message(code)));
+  for (const [i, [code, expected]] of cases.entries()) {
+    assert.equal(got[i], `Error: ${expected}`, code);
+  }
+
+  const count = async () =>
+    pass(await run("return (await sprites()).length")).value;
+  const before = await count();
+  const newSprite = fail(await run("await sprite({ new: [8, 8], nme: 'x' })"));
+  assert.equal(
+    newSprite.error.message.split("\n")[0],
+    "Error: sprite: unknown option 'nme'. Valid options: colorMode, id, name, new, open. Did you mean 'name'?"
+  );
+  assert.equal(await count(), before, "no sprite was created");
+});
+
+test("options that are not objects, or have only known keys, still work", async () => {
+  const { run } = await setup();
+  const r = await run(`
+    const s = await sprite({ new: [8, 8], name: "ok" })
+    const c = s.cel("Layer 1")
+    c.rect([1, 1, 3, 3], "#ff0000", { fill: true })
+    c.outline("#000000", { mode: "outside", rect: undefined, strength: 0.5 })
+    c.shift(1, 0)
+    s.setFrames(2, { duration: 100 })
+    s.tag("walk", 0, 1, { direction: "pingpong" })
+    const lint = s.lint({ checks: ["colors"], maxColors: 4 })
+    return { colors: lint.total, rows: c.read({ rect: [0, 0, 8, 1] }).rows.length }
+  `);
+  assert.deepEqual(pass(r).value, { colors: 0, rows: 1 });
+});
+
+test("outline on art near the canvas edge warns only for pixels it really drops", async () => {
+  const { run } = await setup();
+  const warnings = async (rect: string) =>
+    pass(
+      await run(`
+        const s = await sprite({ new: [32, 32] })
+        const c = s.cel("Layer 1")
+        c.rect(${rect}, "#3b7dd8", { fill: true })
+        c.outline()
+      `)
+    ).warnings ?? [];
+  // Ends one row above the bottom edge: the outline fits.
+  assert.deepEqual(await warnings("[10, 10, 4, 21]"), []);
+  // Touches the bottom edge: the 4 outline pixels below it fall outside.
+  assert.deepEqual(await warnings("[10, 10, 4, 22]"), [
+    'outline on "Layer 1"@0 dropped 4 pixels outside the 32x32 canvas',
+  ]);
+});
