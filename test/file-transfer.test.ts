@@ -14,6 +14,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import nodePath from "node:path";
 import { after, before, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { encodePng } from "../src/codecs.ts";
 import { startDaemon } from "../src/daemon.ts";
@@ -294,7 +295,7 @@ test("upload size: a body over 16 MB gets 413 by Content-Length or by streamed s
     PNG
   );
   assert.equal(declared.status, 413);
-  const big = Buffer.concat([PNG, Buffer.alloc(16 * 1024 * 1024)]);
+  const big = Buffer.concat([PNG, Buffer.alloc(32 * 1024 * 1024)]);
   // No Content-Length: Node sends it chunked.
   const streamed = await send(
     port,
@@ -383,6 +384,7 @@ test("programs: image() reads an inbox upload; view(), export() and save() retur
       view: await s.view(),
       exported: await s.export("hero", { gif: true }),
       saved: await s.save("hero"),
+      odd: await s.export("odd:name"),
       missing: await s.save("never-written"),
     }
   `);
@@ -404,6 +406,9 @@ test("programs: image() reads an inbox upload; view(), export() and save() retur
     path: nodePath.join(spritesDir, "hero.aseprite"),
     url: `${origin}/files/sprites/hero.aseprite`,
   });
+  // A name GET would refuse gets no url, though the files exist.
+  assert.equal(v.odd.urls, undefined);
+  assert.ok(v.odd.sheet);
   assert.deepEqual(v.missing, {
     path: nodePath.join(spritesDir, "never-written.aseprite"),
   });
@@ -425,4 +430,32 @@ test("programs: image() reads an inbox upload; view(), export() and save() retur
     `return await (await sprite()).save(${JSON.stringify(nodePath.join(tempDir, "t.aseprite"))})`
   );
   assert.deepEqual(again, { path: nodePath.join(tempDir, "t.aseprite") });
+});
+
+test("inbox pruning keeps the newest uploads and never deletes files the daemon did not store", async () => {
+  const own = mkdtempSync(nodePath.join(tmpdir(), "mcp-inbox-"));
+  try {
+    const workspace = createWorkspace({
+      allowedDirs: [],
+      autosaveDir: null,
+      inboxDir: own,
+      inboxKeep: 2,
+      libDir: null,
+      spritesDir: null,
+      viewsDir: nodePath.join(own, "views"),
+    });
+    writeFileSync(nodePath.join(own, "notes.txt"), "mine");
+    const first = await workspace.storeUpload("a.png", PNG);
+    await sleep(20);
+    const second = await workspace.storeUpload("b.png", PNG);
+    await sleep(20);
+    const third = await workspace.storeUpload("c.png", PNG);
+    assert.deepEqual(
+      readdirSync(own).toSorted(),
+      [second.name, third.name, "notes.txt"].toSorted()
+    );
+    assert.notEqual(first.name, second.name);
+  } finally {
+    rmSync(own, { force: true, recursive: true });
+  }
 });

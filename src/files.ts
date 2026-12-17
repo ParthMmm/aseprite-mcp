@@ -133,6 +133,8 @@ const UPLOAD_TYPES: Record<string, (b: Buffer) => boolean> = {
 };
 // Path separators and characters Windows forbids in file names; control characters are checked apart.
 const BAD_NAME_CHARS = /[/\\:*?"<>|]/u;
+// What storeUpload names a file: base-36 time, 8 hex digits, the sent name's stem.
+const STORED_NAME = /^[\da-z]+-[\da-f]{8}-[\w-]*\.[a-z]+$/u;
 
 /** True for an empty name, a dot name ("..", ".token"), or one with a separator or control character. */
 const badName = (name: string): boolean =>
@@ -405,7 +407,9 @@ export const createWorkspace = (
   ];
 
   const pruneInbox = async (): Promise<void> => {
-    const listing = await readdir(inboxDir).catch(() => [] as string[]);
+    // Only names storeUpload made: the inbox folder may be one the user also keeps other files in.
+    const all = await readdir(inboxDir).catch(() => [] as string[]);
+    const listing = all.filter((n) => STORED_NAME.test(n));
     if (listing.length <= cfg.inboxKeep) {
       return;
     }
@@ -505,7 +509,7 @@ export const createWorkspace = (
       .toSorted((a, b) => b.base.length - a.base.length);
     for (const { area, base } of found) {
       const segments = path.relative(base, real).split(path.sep);
-      if (!segments.some((s) => s.startsWith("."))) {
+      if (!segments.some(badName)) {
         return `/files/${area}/${segments.map(encodeURIComponent).join("/")}`;
       }
     }
