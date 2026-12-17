@@ -404,14 +404,15 @@ const onionGhosts = (
 
 const FRAME_FORMS = 'a frame number, "all", a tag name or [from, to]';
 
+const frameRange = (from: number, to: number): number[] =>
+  Array.from({ length: to - from + 1 }, (_, k) => from + k);
+
 /** The frames view() draws, and whether they make a contact sheet (anything but one frame number). */
 const viewFrames = (
   draft: SpriteDraft,
   frame: unknown
 ): { frames: number[]; sheet: boolean } => {
   const n = draft.frames();
-  const range = (from: number, to: number) =>
-    Array.from({ length: to - from + 1 }, (_, k) => from + k);
   const check = (f: unknown): number => {
     if (typeof f !== "number" || !Number.isInteger(f) || f < 0 || f >= n) {
       throw new Error(
@@ -424,7 +425,7 @@ const viewFrames = (
     return { frames: [0], sheet: false };
   }
   if (frame === "all") {
-    return { frames: range(0, n - 1), sheet: true };
+    return { frames: frameRange(0, n - 1), sheet: true };
   }
   if (typeof frame === "string") {
     const tag = draft.tags.find((t) => t.name === frame);
@@ -434,7 +435,7 @@ const viewFrames = (
         `view: no tag '${frame}'. Tags: ${tags.join(", ") || "none"}. frame takes ${FRAME_FORMS}.`
       );
     }
-    return { frames: range(tag.from, tag.to), sheet: true };
+    return { frames: frameRange(tag.from, tag.to), sheet: true };
   }
   if (Array.isArray(frame)) {
     if (frame.length !== 2) {
@@ -449,7 +450,7 @@ const viewFrames = (
         `view: frame range [${from}, ${to}] runs backwards; pass [from, to] with from <= to.`
       );
     }
-    return { frames: range(from, to), sheet: true };
+    return { frames: frameRange(from, to), sheet: true };
   }
   return { frames: [check(frame)], sheet: false };
 };
@@ -465,6 +466,28 @@ const fitImage = (picture: R.Canvas, w: number, h: number): R.Canvas | null => {
     : null;
 };
 
+/** A loaded image the size of the sprite (then cropped to `r`) or of `r`, shrunk first when scaled up. */
+const compareImage = (
+  picture: R.Canvas | undefined,
+  draft: SpriteDraft,
+  r: R.Rect | null
+): R.Canvas => {
+  if (!picture) {
+    throw new Error("view: compare takes an image handle from image(path).");
+  }
+  const full = fitImage(picture, draft.width, draft.height);
+  if (full) {
+    return r ? R.crop(full, r) : full;
+  }
+  const part = r && fitImage(picture, r[2], r[3]);
+  if (part) {
+    return part;
+  }
+  throw new Error(
+    `view: compare image is ${picture.width}x${picture.height}, but the sprite is ${draft.width}x${draft.height}${r ? ` and the rect is ${r[2]}x${r[3]}` : ""}. Use an image of that size or a whole multiple of it; img.downscale(factor) shrinks a scaled-up reference.`
+  );
+};
+
 /** What view({ compare }) draws next to this sprite's frame: the same rect of an image, a sprite or a frame. */
 const compareWith = (
   run: Run,
@@ -475,21 +498,7 @@ const compareWith = (
 ): R.Canvas => {
   const crop = (cv: R.Canvas) => (r ? R.crop(cv, r) : cv);
   if (ref?.image !== undefined) {
-    const picture = run.loaded[ref.image];
-    if (!picture) {
-      throw new Error("view: compare takes an image handle from image(path).");
-    }
-    const full = fitImage(picture, draft.width, draft.height);
-    if (full) {
-      return crop(full);
-    }
-    const part = r && fitImage(picture, r[2], r[3]);
-    if (part) {
-      return part;
-    }
-    throw new Error(
-      `view: compare image is ${picture.width}x${picture.height}, but the sprite is ${draft.width}x${draft.height}${r ? ` and the rect is ${r[2]}x${r[3]}` : ""}. Use an image of that size or a whole multiple of it; img.downscale(factor) shrinks a scaled-up reference.`
-    );
+    return compareImage(run.loaded[ref.image], draft, r);
   }
   const id = ref?.sprite ?? ref?.id;
   if (id === undefined && ref?.frame === undefined) {

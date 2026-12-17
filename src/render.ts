@@ -818,10 +818,10 @@ export const contactSheet = (
     const cw = Math.max(w * s, labelW);
     const ch = h * s + labelH;
     return {
-      ch,
-      cw,
       H: rows * (ch + SHEET_GAP) + SHEET_GAP,
       W: columns * (cw + SHEET_GAP) + SHEET_GAP,
+      ch,
+      cw,
     };
   };
   const fits = (s: number) => {
