@@ -243,7 +243,8 @@ const TOPICS: Record<HelpTopic, string> = {
   seam (info, off by default): a tile whose edges do not meet when it repeats. Per axis, the mean OKLab difference
     from the last column to the first (and the last row to the first) is over 1.5x the mean between neighbouring
     columns (rows) inside. The message names the left and right or the top and bottom edges. It checks the whole
-    cel, or each rect in tiles.
+    cel, or each rect in tiles. A clear pixel next to an opaque one counts as black next to white; a tile under 3 px
+    on an axis is skipped. A line along one edge (grout, mortar) reads as a seam too: move it inside.
   edges (info, off by default): with tiles: [[x, y, w, h], ...] (one size), each variant tile's top and bottom rows
     and left and right columns must equal the first tile's. One issue per border that differs.
 - Fix, then run lint again; return only the issues you need, not the whole result, when it is long.`,

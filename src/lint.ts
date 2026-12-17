@@ -62,8 +62,6 @@ export const MAX_ISSUES = 50;
 const DEFAULT_MAX_COLORS = 32;
 /** seam reports a wrap whose mean OKLab difference is over this many times the mean between neighbours inside. */
 export const SEAM_RATIO = 1.5;
-/** A wrap difference below this mean OKLab ΔE (about one just-noticeable step) is no seam, whatever the ratio. */
-const SEAM_MIN_DELTA = 0.02;
 
 /** The opaque or semi-transparent colours of a cel. Slot i holds one colour. */
 interface ColorUses {
@@ -270,9 +268,6 @@ const pixelDelta = (
   return Math.hypot(L1 - L2, a1 - a2, b1 - b2);
 };
 
-const meanOf = (values: readonly number[]): number =>
-  values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0;
-
 /** Below 3 pixels the pair that meets at the wrap is also a pair inside, so the ratio says nothing. */
 const SEAM_MIN_SIZE = 3;
 
@@ -344,17 +339,18 @@ const seam = ({ cv, tiles }: CelContext, limit: number): Findings => {
         );
       }
       const met = wrap.filter((e) => !Number.isNaN(e));
-      const wrapMean = meanOf(met);
+      const wrapMean = met.length
+        ? met.reduce((a, b) => a + b, 0) / met.length
+        : 0;
       const insideMean = insidePairs ? insideSum / insidePairs : 0;
-      if (wrapMean < SEAM_MIN_DELTA || wrapMean <= SEAM_RATIO * insideMean) {
+      if (wrapMean === 0 || wrapMean <= SEAM_RATIO * insideMean) {
         continue;
       }
       count += 1;
       if (found.length >= limit) {
         continue;
       }
-      const over = Math.max(SEAM_RATIO * insideMean, SEAM_MIN_DELTA);
-      const pairs = met.filter((e) => e > over).length;
+      const pairs = met.filter((e) => e > SEAM_RATIO * insideMean).length;
       const worst = wrap.indexOf(Math.max(...met));
       const versus =
         insideMean > 0

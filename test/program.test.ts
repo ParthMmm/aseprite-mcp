@@ -683,14 +683,21 @@ test("view tile repeats the frame or rect; shift wrap keeps every pixel", async 
     for (const o of [{ tile: 2, compare: { frame: 0 } }, { tile: 2, rulers: true }, { tile: 0 }, { tile: "big" }]) {
       try { await s.view(o) } catch (e) { errors.push(e.message) }
     }
+    const seam = s.lint({ checks: ["seam"], frame: 0 }).counts
+    const edges = s.lint({ checks: ["edges"], frame: 0, tiles: [[0, 0, 8, 8], [8, 0, 8, 8], [8, 8, 8, 8]] }).counts
     const moved = c.shift(5, 0, { wrap: true })
-    return { auto, errors, moved, sheet, tiled, wide }
+    return { auto, edges, errors, moved, seam, sheet, tiled, wide }
   `);
   const ok = pass(r);
   const v = ok.value as Record<
     string,
     { path: string; width: number; height: number }
-  > & { errors: string[]; moved: number };
+  > & {
+    edges: Record<string, number>;
+    errors: string[];
+    moved: number;
+    seam: Record<string, number>;
+  };
   assert.deepEqual(
     [v.tiled.width, v.tiled.height],
     [96, 96],
@@ -725,6 +732,11 @@ test("view tile repeats the frame or rect; shift wrap keeps every pixel", async 
   assert.match(v.errors[2], /view: tile must be a whole number >= 1/u);
   assert.match(v.errors[3], /tile takes true, a whole number or \[nx, ny\]/u);
   assert.equal(v.errors.length, 4);
+  // Red on the top edge and green on the bottom edge meet the other colour across the wrap.
+  assert.deepEqual(v.seam, { seam: 2 });
+  // Tile 0 has red in its top row and left column. Tile [8, 0] lacks it there (2 borders); tile [8, 8] lacks it
+  // too and has green in its bottom row and right column (4 borders).
+  assert.deepEqual(v.edges, { edges: 6 });
 
   // shift wrap moved 16 px of red and green, and nothing was dropped.
   assert.equal(ok.warnings, undefined);
