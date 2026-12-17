@@ -109,7 +109,8 @@ case("commit is one undo step and redo restores it", function()
   same(after.result.frames, { { duration = 80 }, { duration = 120 } }, "durations")
   same(after.result.tags, { { name = "walk", from = 0, to = 1, direction = "pingpong", color = "#000000ff" } }, "tags")
   check(celBytes(after, "Top", 1) == px, "second frame written")
-  same(call("history", { action = "undo", steps = 1 }), { done = "undo", steps = 1 }, "history reply")
+  same(call("history", { action = "undo", steps = 1 }),
+    { done = "undo", steps = 1, items = { { agent = true, label = "many" } } }, "history reply")
   same(snap(id), before, "one undo restores everything")
   call("history", { action = "redo", steps = 1 })
   same(snap(id), after, "redo restores the commit")
@@ -575,6 +576,89 @@ case("backup copies a sprite that is not active without touching it", function()
   check(spriteA.filename == own and spriteA.isModified, "file name and dirty state kept")
   check(call("sprites", {}).active == b, "active sprite unchanged")
   failsWith(function() call("backup", { sprite = 4242, path = target }) end, "No open sprite '4242'")
+end)
+
+local function dot(id, x, label)
+  local base = celBytes(snap(id), "Layer 1", 0)
+  return call("commit", {
+    sprite = id, label = label, ops = {},
+    writes = { { layer = "Layer 1", frame = 0, base = base and 0 or nil, next = base and 1 or 0 } },
+  }, base and { base, rgbaCanvas(4, 1, { { x, 0, RED } }) } or { rgbaCanvas(4, 1, { { x, 0, RED } }) })
+end
+
+local function artistStroke(sprite, x)
+  app.transaction("Pencil", function() sprite.layers[1]:cel(1).image:drawPixel(x, 0, Color(0, 0, 255)) end)
+end
+
+case("undo_steps tells the agent's steps from the artist's, and undo refuses the artist's", function()
+  local id = call("new_sprite", { width = 4, height = 1 }).spriteId
+  local sprite = app.activeSprite
+  dot(id, 0, "first")
+  dot(id, 1, "second")
+  artistStroke(sprite, 3)
+  local h = call("undo_steps", { sprite = id })
+  check(h.undoSteps == 3 and h.redoSteps == 0, "three steps")
+  check(h.undo[1].agent == false and h.undo[1].label == nil and type(h.undo[1].time) == "string", "artist on top")
+  same(h.undo[2], { agent = true, label = "second" }, "agent step")
+  local other = call("new_sprite", { width = 2, height = 2 }).spriteId
+  failsWith(function() call("history", { action = "undo", sprite = id, guard = true }) end,
+    "step 1 back is an edit the artist made at " .. h.undo[1].time)
+  check(sprite.undoHistory.undoSteps == 3, "refused undo changes nothing")
+  local r = call("history", { action = "undo", sprite = id, steps = 2, guard = true, force = true })
+  check(r.steps == 2 and r.items[1].agent == false and r.items[2].label == "second", "force undoes and names both")
+  check(call("sprites", {}).active == other, "the active sprite stays")
+  same(call("history", { action = "undo", sprite = id, steps = 5, guard = true }).items,
+    { { agent = true, label = "first" } }, "undo stops at the bottom")
+  local redo = call("history", { action = "redo", sprite = id, steps = 1 })
+  same(redo.items, { { agent = true, label = "first" } }, "redo names what it reapplied")
+end)
+
+case("an artist stroke after an undo replaces the undone agent step", function()
+  local id = call("new_sprite", { width = 4, height = 1 }).spriteId
+  local sprite = app.activeSprite
+  dot(id, 0, "keep")
+  dot(id, 1, "undone")
+  app.undo()
+  artistStroke(sprite, 2)
+  local h = call("undo_steps", { sprite = id })
+  check(h.undoSteps == 2 and h.redoSteps == 0 and #h.redo == 0, "redo branch dropped")
+  check(h.undo[1].agent == false and h.undo[2].label == "keep", "artist above keep")
+  call("palette", { sprite = id, colors = { "#000000", "#ff0000" }, label = "setPalette" })
+  same(call("undo_steps", { sprite = id, limit = 1 }).undo, { { agent = true, label = "setPalette" } }, "palette step")
+end)
+
+case("steps from before the extension saw a sprite are unknown", function()
+  local sprite = Sprite(4, 1)
+  artistStroke(sprite, 0)
+  local id = call("sprites", {}).active
+  local h = call("undo_steps", { sprite = id })
+  same(h.undo, { { agent = false } }, "unknown step")
+  failsWith(function() call("history", { action = "undo", sprite = id, guard = true }) end,
+    "from before the extension watched this sprite")
+  same(call("history", { action = "undo", sprite = id }).steps, 1, "an unguarded undo still works")
+  sprite:close()
+end)
+
+case("read_file snapshots a file without leaving it open; open copy has no file", function()
+  local id = call("new_sprite", { width = 4, height = 1 }).spriteId
+  dot(id, 2, "px")
+  local path = app.fs.joinPath(dir, "checkpoint.aseprite")
+  call("backup", { sprite = id, path = path })
+  local count = #app.sprites
+  local r, blobs = call("read_file", { path = path })
+  check(#app.sprites == count, "no sprite left open")
+  check(call("sprites", {}).active == id, "active sprite unchanged")
+  check(r.sprite.width == 4, "snapshot of the file")
+  local saved = snap(id)
+  check(celBytes({ result = r, blobs = blobs }, "Layer 1", 0) == celBytes(saved, "Layer 1", 0), "pixels match")
+  failsWith(function() call("read_file", { path = path .. ".x" }) end, "File not found")
+  local c = call("open", { path = path, copy = true })
+  check(#app.sprites == count + 1, "only the copy opens")
+  local copy = app.activeSprite
+  check(copy.filename == "checkpoint.aseprite", "the copy has no folder: " .. copy.filename)
+  failsWith(function() call("save", { sprite = c.spriteId }) end, "never been saved")
+  check(celBytes(snap(c.spriteId), "Layer 1", 0) == celBytes(saved, "Layer 1", 0), "copy pixels")
+  copy:close()
 end)
 
 case("plugin init adds File > Aseprite MCP... and waits for a token", function()
