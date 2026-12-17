@@ -277,7 +277,6 @@ test("seam checks each rect in tiles on its own", () => {
 
 test("edges reports variant tiles whose border differs from the first tile's", () => {
   // Three 4x4 tiles side by side: tile 1 changes only its middle, tile 2 also one pixel of its top row.
-  const base = (x: number, y: number) => ROCK[(x + 2 * y) % 4];
   const sheet = painted(12, 4, (x, y) => {
     const tx = x % 4;
     const middle = tx > 0 && tx < 3 && y > 0 && y < 3;
@@ -287,7 +286,7 @@ test("edges reports variant tiles whose border differs from the first tile's", (
     if (x === 9 && y === 0) {
       return "#00ff00";
     }
-    return base(tx, y);
+    return ROCK[(tx + 2 * y) % 4];
   });
   const tiles: R.Rect[] = [
     [0, 0, 4, 4],

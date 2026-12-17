@@ -430,6 +430,7 @@ const CEL_CHECKS: Record<string, Check<CelContext>> = {
     },
     severity: "info",
   },
+  edges: { byDefault: false, run: edges, severity: "info" },
   "off-palette": {
     byDefault: true,
     run: (ctx, limit) => {
@@ -446,7 +447,6 @@ const CEL_CHECKS: Record<string, Check<CelContext>> = {
     },
     severity: "warning",
   },
-  edges: { byDefault: false, run: edges, severity: "info" },
   orphan: {
     byDefault: false,
     run: (ctx, limit) =>
@@ -586,11 +586,11 @@ const checkTiles = (
     }
     return [r[0], r[1], r[2], r[3]];
   });
-  const [[, , w, h]] = rects;
-  const odd = rects.findIndex(([, , rw, rh]) => rw !== w || rh !== h);
+  const size = (r: Rect): string => `${r[2]}x${r[3]}`;
+  const odd = rects.findIndex((r) => size(r) !== size(rects[0]));
   if (sameSize && odd > 0) {
     throw new Error(
-      `lint: tile ${odd} is ${rects[odd][2]}x${rects[odd][3]}, but tile 0 is ${w}x${h}; edges compares variants of one size.`
+      `lint: tile ${odd} is ${size(rects[odd])}, but tile 0 is ${size(rects[0])}; edges compares variants of one size.`
     );
   }
   return rects;
