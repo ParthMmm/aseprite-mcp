@@ -944,7 +944,7 @@ test("an unknown option key throws with the method, the key and the valid keys",
   const newSprite = fail(await run("await sprite({ new: [8, 8], nme: 'x' })"));
   assert.equal(
     newSprite.error.message.split("\n")[0],
-    "Error: sprite: unknown option 'nme'. Valid options: colorMode, id, name, new, open. Did you mean 'name'?"
+    "Error: sprite: unknown option 'nme'. Valid options: activate, colorMode, id, name, new, open. Did you mean 'name'?"
   );
   assert.equal(await count(), before, "no sprite was created");
 });
