@@ -5,7 +5,7 @@ MCP server that lets an AI agent draw pixel art live in Aseprite. The agent send
 ## Project map
 
 - `bin/aseprite-mcp.ts` - CLI: `serve`, `token`, `status`, `stop`; no argument runs the stdio MCP proxy
-- `src/daemon.ts` - HTTP MCP server (`/mcp`, `/health`, `/shutdown`), loopback, tailnet and remote auth
+- `src/daemon.ts` - HTTP MCP server (`/mcp`, `/health`, `/shutdown`, `/files`), loopback, tailnet and remote auth
 - `src/program.ts` - `psychoscript` sandbox runtime and the `execute` program API
 - `src/feedback.ts` - `feedback` tool: runs `agent-feedback submit --json -`, or appends to the host spool
 - `src/help.ts` - `execute` tool description and `help(topic)` texts
@@ -20,7 +20,7 @@ MCP server that lets an AI agent draw pixel art live in Aseprite. The agent send
 - `src/mask.ts` - masked drawing: the `mask` option on Cel drawing methods and `c.mask()` selections
 - `src/shape-lint.ts` - craft lint checks: jaggies, doubles, banding, contrast, near-colors and layer merge
 - `src/motion.ts` - `s.motion()` and `s.diff()`: per-frame bbox, centre, area and change counts, animation notes, changed regions
-- `src/files.ts`, `src/library.ts` - Workspace storage (path sandboxing, tokens, views, backups, palettes) and saved libraries
+- `src/files.ts`, `src/library.ts` - Workspace storage (path sandboxing, tokens, views, inbox, backups, palettes) and saved libraries
 - `src/tailnet.ts` - Tailscale Serve and address discovery
 - `extension/` - Aseprite Lua plugin (`plugin.lua` client, `handlers.lua` commands)
 - `test/` - `node:test` suites; `fake-link.ts` is an in-memory Aseprite; `fixtures/` holds the daemon env and a fake runtime

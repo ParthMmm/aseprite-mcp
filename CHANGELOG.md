@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Sheet export options for game engines without an Aseprite importer: `s.export(name, { split: "tags" | "layers" | "slices", layers, trim, padding, extrude, mergeDuplicates, ignoreEmpty })`. `split` writes one sheet, JSON and GIF per tag, visible pixel layer or slice (cropped to the slice) and lists them in the result's `parts`. `layers` limits the export to the named layer paths. `trim`, `padding`, `extrude`, `mergeDuplicates` and `ignoreEmpty` place frames and fill `frame`, `spriteSourceSize`, `sourceSize` and `trimmed` exactly as Aseprite 1.3.18's CLI does for `--trim`, `--shape-padding`/`--border-padding`, `--extrude`, `--merge-duplicates` and `--ignore-empty`; `test/aseprite-sheet.test.ts` compares the rects and pixels with real Aseprite.
+- Remote file transfer. `POST /files?name=ref.png` uploads one file's raw bytes into an inbox folder, and `GET /files/<area>/<path>` downloads from the sprites folder, the views folder or the inbox. Both take the same auth as `/mcp`. Uploads are `.png`, `.gif`, `.jpg`, `.jpeg`, `.aseprite` or `.ase` up to 16 MB, checked against the file's first bytes, stored under a new name; the inbox keeps the newest 50. `image()` and `sprite({ open })` read inbox paths even when `ASEPRITE_MCP_FILE_DIRS` leaves the inbox out. Downloads never serve other allowed folders such as `/tmp`, and do not follow symlinks out of their folder. `ASEPRITE_MCP_INBOX_DIR` moves the inbox.
+- `view()` results gain `url` and `export()` results (and each `split` part) gain `urls: { sheet?, json?, gif? }`: download links on the origin the caller used.
+- Breaking: `s.save()` returns `{ path, url? }` instead of the path string. Use `(await s.save("slime")).path`.
 
 ## 0.4.0 - 2026-12-17
 

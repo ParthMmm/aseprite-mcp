@@ -109,6 +109,24 @@ The remote bearer token is separate from the Aseprite pairing token and lives in
 
 Plain HTTP is not encrypted by `aseprite-mcp`. Use `--remote` over Tailscale, WireGuard, or a trusted LAN, or keep `ASEPRITE_MCP_HTTP_HOST=127.0.0.1` with `ASEPRITE_MCP_REMOTE_TOKEN` behind a TLS reverse proxy.
 
+### Move files between machines
+
+An agent on another machine can send a reference image to the daemon and fetch finished files, without passing the bytes through the model. Both routes take the same auth as `/mcp`: loopback, an allowed Tailscale user, or the remote bearer token.
+
+```sh
+# Upload the raw bytes (not a form) into the inbox. The reply gives the stored name, the path and a url.
+curl -sS -H "Authorization: Bearer $TOKEN" --data-binary @ref.png "http://box:9124/files?name=ref.png"
+# {"bytes":1234,"name":"m4x1k2-9f3a01bc-ref.png","path":"/home/me/.cache/aseprite-mcp/inbox/m4x1k2-9f3a01bc-ref.png","url":"http://box:9124/files/inbox/m4x1k2-9f3a01bc-ref.png"}
+
+# Download a file from a url that save(), export() or view() returned.
+curl -sS -H "Authorization: Bearer $TOKEN" -o hero.aseprite "http://box:9124/files/sprites/hero.aseprite"
+```
+
+- A program passes the upload's `path` to `image(path)` or `sprite({ open: path })`.
+- Uploads must be `.png`, `.gif`, `.jpg`, `.jpeg`, `.aseprite` or `.ase`, and the bytes must match the extension. The limit is 16 MB. The daemon picks the stored name and never replaces a file. The inbox keeps the newest 50 uploads.
+- `GET /files/<area>/<path>` serves only the sprites folder (`sprites`), the views folder (`views`) and the inbox (`inbox`). Files in other allowed folders, such as `/tmp`, are never served, and a symlink that leads out of its folder is not followed.
+- Results carry a `url` on the origin the caller used, only for files a download can serve.
+
 ### Start the daemon at login on macOS
 
 Save this as `~/Library/LaunchAgents/com.parthmmm.aseprite-mcp.plist`. Replace both paths: the first is your `node` or `bun` binary (`which bun`), the second is your clone.
@@ -198,6 +216,7 @@ Set these environment variables for the daemon.
 | `ASEPRITE_MCP_SPRITES_DIR` | `~/Pictures/aseprite-mcp`, where `s.save("name")` writes |
 | `ASEPRITE_MCP_FILE_DIRS` | The sprites folder and the temporary directories |
 | `ASEPRITE_MCP_VIEWS_DIR` | The user cache directory |
+| `ASEPRITE_MCP_INBOX_DIR` | `inbox` beside the views folder, where `POST /files` writes |
 | `ASEPRITE_MCP_AUTOSAVE` | `~/.config/aseprite-mcp/autosave`, or `off` |
 | `ASEPRITE_MCP_AUTOSAVE_KEEP` | `5` copies per sprite |
 | `ASEPRITE_MCP_AUTOSAVE_DAYS` | `14` |
@@ -236,6 +255,7 @@ A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels
 
 - `await s.duplicate({ name, activate })` copies the sprite in Aseprite with its layers and groups, frames and durations, tags, slices, palette, color mode, blend modes, opacity and cel properties, and returns a handle to the copy. Pending edits of `s` commit first. Without `name`, the copy is called `<name> Copy`.
 - `await s.close({ discard })` closes the sprite in Aseprite without a prompt. It never commits or saves, so uncommitted edits and unsaved changes are lost. It works when the sprite has nothing unsaved, or when this daemon made it with `sprite({ new })` or `duplicate()`; otherwise it throws until you save or pass `{ discard: true }`. The handle and its cels throw after `close()`.
+- `await s.save(path)` returns `{ path, url? }`. `view()` results and `export()` (as `urls: { sheet?, json?, gif? }`, also on each `parts` entry) also carry download URLs. See [Move files between machines](#move-files-between-machines).
 - `s.selection({ mask: true })` returns `{ rect, rows }` with the exact shape of a lasso or magic-wand selection: one string per row of `rect`, `"#"` selected and `"."` not. `s.selection()` and `rect: "selection"` use the bounding rect, except that `clear`, `dither`, `recolor`, `outline` and `rect` with `fill` also keep to the exact shape.
 - `duplicate`, `close` and `selection({ mask: true })` need extension `0.5.0`.
 
@@ -394,7 +414,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | Path | Responsibility |
 | --- | --- |
 | `bin/aseprite-mcp.ts` | CLI (`serve`, `token`, `status`, `stop`, and stdio MCP proxy) |
-| `src/daemon.ts` | HTTP MCP server, loopback/tailnet/remote bearer auth, and `/health` + `/shutdown` |
+| `src/daemon.ts` | HTTP MCP server, loopback/tailnet/remote bearer auth, `/health`, `/shutdown` and `/files` upload and download |
 | `src/feedback.ts` | `feedback` tool: hands reports to `agent-feedback`, or spools them |
 | `src/program.ts` | `psychoscript` sandbox runtime and the `execute` tool API |
 | `src/session.ts` | Sprite Session over `Link` (drafts, diffs, compare-and-swap commits, conflict merges, artist changes) |
@@ -404,7 +424,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | `src/aseprite-json.ts` | Aseprite's own JSON-array sprite sheet data for `export({ json: "aseprite" })` |
 | `src/raster.ts`, `src/color.ts` | Native pixel drawing operations and OKLCH/hex color math |
 | `src/palettes.ts` | Built-in palette data with each palette's source and author |
-| `src/files.ts`, `src/library.ts` | Injectable `Workspace` storage (path sandboxing, tokens, views, backups, palettes) and saved libraries |
+| `src/files.ts`, `src/library.ts` | Injectable `Workspace` storage (path sandboxing, tokens, views, inbox, backups, palettes) and saved libraries |
 | `src/tailnet.ts` | Tailscale Serve integration and LAN/tailnet address discovery |
 | `extension/` | Aseprite Lua plugin (`0.5.0`) |
 

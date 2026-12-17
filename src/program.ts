@@ -103,6 +103,12 @@ export interface Limits {
   timeoutMs: number;
 }
 
+/** `baseUrl` is the caller's own origin for the daemon, used to build download URLs in results. */
+export interface ExecuteOptions {
+  signal?: AbortSignal;
+  baseUrl?: string;
+}
+
 export interface RuntimeOptions {
   link: Link;
   workspace: Workspace;
@@ -189,6 +195,14 @@ export interface ExportFiles {
   frames: number;
   width: number;
   height: number;
+  /** Download URLs (GET /files/...) for the files above that the daemon serves. */
+  urls?: { sheet?: string; json?: string; gif?: string };
+}
+
+/** s.save(): the file Aseprite wrote, and its download URL when the daemon serves it. */
+export interface SaveResult {
+  path: string;
+  url?: string;
 }
 /** With split, the files are in parts, and frames, width and height cover them all. */
 export interface ExportResult extends ExportFiles {
@@ -401,6 +415,8 @@ const TAG_OPTIONS = { direction: true } satisfies OptionKeys<TagOptions>;
 
 export interface ViewResult {
   path: string;
+  /** Download URL (GET /files/views/...), when the caller's origin is known. */
+  url?: string;
   width: number;
   height: number;
   /** compare only: pixels that differ. */
@@ -466,7 +482,7 @@ export interface SpriteHandle {
   slices: () => Slice[];
   redo: (n?: number) => Promise<void>;
   resize: (width: number, height: number, o?: ResizeOptions) => SpriteHandle;
-  save: (path?: unknown) => Promise<unknown>;
+  save: (path?: unknown) => Promise<SaveResult>;
   selection: (o?: SelectionOptions) => R.Rect | SelectionMask | null;
   setColorMode: (
     mode: ColorMode,
@@ -497,6 +513,8 @@ interface Run {
   notes: Set<string>;
   /** Libraries prepended to this run's program. */
   libraries: Set<string>;
+  /** The caller's origin for the daemon; download URLs start with it. */
+  baseUrl?: string;
 }
 
 export interface SpriteOptions {
@@ -1045,15 +1063,42 @@ export const createRuntime = ({
   workspace,
   limits = {},
 }: RuntimeOptions): {
-  execute: (
-    code: string,
-    options?: { signal?: AbortSignal }
-  ) => Promise<ExecuteResult>;
+  execute: (code: string, options?: ExecuteOptions) => Promise<ExecuteResult>;
 } => {
   const lim: Limits = { ...DEFAULT_LIMITS, ...limits };
   const store = createSpriteStore({ draftBytes: lim.draftBytes, link });
   // Once per process: without it, a long-lived Bun daemon runs later programs up to 4x slower.
   const warm = Runtime.warmup();
+
+  /** The download URL of a file the daemon serves, or undefined. */
+  const urlOf = async (run: Run, abs: string): Promise<string | undefined> => {
+    const route = run.baseUrl ? await workspace.fileRoute(abs) : null;
+    return route ? run.baseUrl + route : undefined;
+  };
+  const withUrl = async <T extends { path: string }>(
+    run: Run,
+    result: T
+  ): Promise<T & { url?: string }> => {
+    const url = await urlOf(run, result.path);
+    return url ? { ...result, url } : result;
+  };
+
+  const withExportUrls = async <T extends ExportFiles>(
+    run: Run,
+    out: T
+  ): Promise<T> => {
+    const urls: NonNullable<ExportFiles["urls"]> = {};
+    await Promise.all(
+      (["sheet", "json", "gif"] as const).map(async (k) => {
+        const abs = out[k];
+        const url = abs ? await urlOf(run, abs) : undefined;
+        if (url) {
+          urls[k] = url;
+        }
+      })
+    );
+    return Object.keys(urls).length > 0 ? { ...out, urls } : out;
+  };
 
   const view = async (
     run: Run,
@@ -1111,12 +1156,12 @@ export const createRuntime = ({
         }
       );
       const path = await save(out.png);
-      return {
+      return withUrl(run, {
         changed: out.changed,
         height: out.height,
         path,
         width: out.width,
-      };
+      });
     }
     const ghosts =
       o.onion === undefined || sheet
@@ -1136,7 +1181,7 @@ export const createRuntime = ({
       scale,
     });
     const path = await save(out.png);
-    return { height: out.height, path, width: out.width };
+    return withUrl(run, { height: out.height, path, width: out.width });
   };
 
   /**
@@ -1144,6 +1189,7 @@ export const createRuntime = ({
    * every part encoded.
    */
   const exportSprite = async (
+    run: Run,
     draft: SpriteDraft,
     nameOrPath: unknown,
     o: ExportOptions = {}
@@ -1283,13 +1329,16 @@ export const createRuntime = ({
     }
     await Promise.all(files.map(([abs, body]) => writeFile(abs, body)));
     if (o.split === undefined) {
-      return results[0];
+      return withExportUrls(run, results[0]);
     }
+    const linked = await Promise.all(
+      written.map((part) => withExportUrls(run, part))
+    );
     return {
-      frames: written.reduce((sum, r) => sum + r.frames, 0),
-      height: Math.max(...written.map((r) => r.height)),
-      parts: written,
-      width: Math.max(...written.map((r) => r.width)),
+      frames: linked.reduce((sum, r) => sum + r.frames, 0),
+      height: Math.max(...linked.map((r) => r.height)),
+      parts: linked,
+      width: Math.max(...linked.map((r) => r.width)),
     };
   };
 
@@ -1338,7 +1387,7 @@ export const createRuntime = ({
         return handle;
       },
       durations: () => [...draft.durations],
-      export: (nameOrPath, o) => exportSprite(draft, nameOrPath, o),
+      export: (nameOrPath, o) => exportSprite(run, draft, nameOrPath, o),
       frame: (index, o) => {
         checkOptions("frame", o, FRAME_OPTIONS);
         draft.frame(index, o ?? {});
@@ -1421,7 +1470,7 @@ export const createRuntime = ({
       save: async (path) => {
         const abs =
           path === undefined ? undefined : await workspace.resolvePath(path);
-        return draft.save(abs);
+        return withUrl(run, { path: String(await draft.save(abs)) });
       },
       selection: (o) => {
         checkOptions("selection", o, SELECTION_OPTIONS);
@@ -1600,7 +1649,7 @@ export const createRuntime = ({
 
   const execute = async (
     code: string,
-    options?: { signal?: AbortSignal }
+    options?: ExecuteOptions
   ): Promise<ExecuteResult> => {
     await warm;
     const t0 = Date.now();
@@ -1613,6 +1662,7 @@ export const createRuntime = ({
       masks: [],
       notes: new Set(),
       session: store.openSession(),
+      ...(options?.baseUrl && { baseUrl: options.baseUrl }),
     };
     const done = <E extends object>(e: E) => ({ ...e, ms: Date.now() - t0 });
     let prepared: Prepared;

@@ -33,7 +33,7 @@ Sprite { id, name, width, height, colorMode
   commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint
   undo(n = 1); redo(n = 1)
   changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // artist edits since last call
-  save(nameOrPath?): Promise<string>  // "slime" -> the sprites folder; help("files")
+  save(nameOrPath?): Promise<{ path, url? }>  // "slime" -> sprites folder; help("files")
   export(name, o?: { scale?, tag?, gif?, json?: "aseprite", split?, trim?, ... }): Promise<{ sheet?, json?, gif?, parts? }> }
 Cel { layer, frame
   map(palette, rows, o?: { x?, y?, flip?: "h"|"v"|"hv" }): number  // one char per pixel; "." and " " skip; "#00000000" erases
@@ -215,6 +215,12 @@ const TOPICS: Record<HelpTopic, string> = {
 - await s.save("slime") saves a new sprite there; await s.save() saves to the sprite's own file again.
   Pending edits are committed first. save("slime.png") writes one PNG per frame; s.export() writes a
   sprite sheet, its JSON and a GIF (see help("export")).
+- save() returns { path, url? }. url is a download link (GET) for files in the sprites, views or inbox folder,
+  on the origin the caller used; view() results and export() urls { sheet?, json?, gif? } (and each part's) have them too. Files in
+  other allowed folders, such as /tmp, get no url. A remote agent fetches the url with its own auth header.
+- Another machine sends a reference with POST /files?name=ref.png (raw bytes, 16 MB limit, .png .gif .jpg
+  .aseprite .ase), with the same auth as /mcp. The reply's path goes to image(path) or sprite({ open }).
+  The inbox keeps the newest 50 uploads.
 - Lost or unsaved work: the daemon keeps automatic backup copies after each commit.
 - Keep sprites small: 16x16 to 64x64 is typical pixel art.`,
 
