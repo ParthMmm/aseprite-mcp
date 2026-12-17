@@ -682,7 +682,8 @@ const turnOptions = (o: TransformOptions): Turn => {
       `flip must be "h", "v" or "hv", got ${JSON.stringify(flip)}.`
     );
   }
-  if (typeof rotate !== "number" || !Number.isFinite(rotate)) {
+  // Number.isFinite is false for anything that is not a number.
+  if (!Number.isFinite(rotate)) {
     throw new Error(
       `rotate must be an angle in degrees (clockwise), got ${shown(rotate)}.`
     );
@@ -702,7 +703,8 @@ const turnOptions = (o: TransformOptions): Turn => {
       `method must be "rotsprite" or "nearest", got ${JSON.stringify(method)}.`
     );
   }
-  return { angle: ((rotate % 360) + 360) % 360, flip, method, sx, sy };
+  const deg = rotate as number;
+  return { angle: ((deg % 360) + 360) % 360, flip, method, sx, sy };
 };
 
 /** Right angles with whole-number scales move whole pixels, with no resampling. */
@@ -744,10 +746,10 @@ const exactTransform = (cv: Canvas, { flip, angle, sx, sy }: Turn): Canvas => {
         fx = w - 1 - ry;
         fy = rx;
       }
-      const px = fh ? w - 1 - fx : fx;
-      const py = fv ? h - 1 - fy : fy;
+      const ix = fh ? w - 1 - fx : fx;
+      const iy = fv ? h - 1 - fy : fy;
       out.data.set(
-        d.subarray((py * w + px) * 4, (py * w + px) * 4 + 4),
+        d.subarray((iy * w + ix) * 4, (iy * w + ix) * 4 + 4),
         (y * ow + x) * 4
       );
     }
@@ -755,18 +757,19 @@ const exactTransform = (cv: Canvas, { flip, angle, sx, sy }: Turn): Canvas => {
   return out;
 };
 
-// cos and sin of the right angles, exact, so a 90-degree turn about a pivot moves whole pixels.
-const RIGHT: Record<number, [number, number] | undefined> = {
-  0: [1, 0],
-  90: [0, 1],
-  180: [-1, 0],
-  270: [0, -1],
-};
+// cos and sin of 0, 90, 180 and 270 degrees, exact, so a right-angle turn moves whole pixels.
+const RIGHT = [
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+  [0, -1],
+] as const;
 
 /** The forward map (scale · rotate · flip, y down so positive angles turn clockwise) and its inverse. */
 const linear = ({ angle, flip, sx, sy }: Turn): { fwd: Linear; inv: Linear } => {
   const r = (angle * Math.PI) / 180;
-  const [c, s] = RIGHT[angle] ?? [Math.cos(r), Math.sin(r)];
+  const [c, s] =
+    angle % 90 === 0 ? RIGHT[angle / 90] : [Math.cos(r), Math.sin(r)];
   const fx = flip === "h" || flip === "hv" ? -1 : 1;
   const fy = flip === "v" || flip === "hv" ? -1 : 1;
   return {
@@ -885,8 +888,8 @@ export const copy = (
   const piece = crop(src, [sx0, sy0, sx1 - sx0, sy1 - sy0]);
   let placed: Placed;
   if (pivot) {
-    const [px, py] = checkPivot(pivot);
-    placed = pivotTransform(piece, t, [px - sx0, py - sy0], [x ?? px, y ?? py]);
+    const [pvx, pvy] = checkPivot(pivot);
+    placed = pivotTransform(piece, t, [pvx - sx0, pvy - sy0], [x ?? pvx, y ?? pvy]);
   } else {
     const turned = isExact(t) ? { out: exactTransform(piece, t) } : freeTransform(piece, t);
     placed = { ...turned, ox: x ?? sx0, oy: y ?? sy0 };

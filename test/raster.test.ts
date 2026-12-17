@@ -421,15 +421,16 @@ test("free rotation and scale add no new colours and keep each pixel's alpha", (
   }
 });
 
+const rgbaAt = (cv: R.Canvas, x: number, y: number) => {
+  const k = (y * cv.width + x) * 4;
+  return [...cv.data.subarray(k, k + 4)];
+};
+
 test("right angles stay byte-identical to moving whole pixels, whatever the method", () => {
   const src = R.blank(5, 3);
   for (let i = 0; i < src.data.length; i += 1) {
     src.data[i] = (i * 37 + 11) % 256;
   }
-  const at = (cv: R.Canvas, x: number, y: number) => {
-    const k = (y * cv.width + x) * 4;
-    return [...cv.data.subarray(k, k + 4)];
-  };
   for (const method of [undefined, "rotsprite", "nearest"] as const) {
     const r90 = R.transform(src, { method, rotate: 90 });
     const r180 = R.transform(src, { method, rotate: 180 });
@@ -437,9 +438,9 @@ test("right angles stay byte-identical to moving whole pixels, whatever the meth
     assert.deepEqual([r90.width, r90.height, r270.width, r180.width], [3, 5, 3, 5]);
     for (let y = 0; y < 3; y += 1) {
       for (let x = 0; x < 5; x += 1) {
-        assert.deepEqual(at(r90, 2 - y, x), at(src, x, y));
-        assert.deepEqual(at(r180, 4 - x, 2 - y), at(src, x, y));
-        assert.deepEqual(at(r270, y, 4 - x), at(src, x, y));
+        assert.deepEqual(rgbaAt(r90, 2 - y, x), rgbaAt(src, x, y));
+        assert.deepEqual(rgbaAt(r180, 4 - x, 2 - y), rgbaAt(src, x, y));
+        assert.deepEqual(rgbaAt(r270, y, 4 - x), rgbaAt(src, x, y));
       }
     }
     assert.deepEqual(R.transform(src, { method, rotate: 450 }).data, r90.data);
@@ -519,8 +520,8 @@ test("copy with pivot at a right angle is the plain copy, moved so the pivot's b
         R.px(mark, [[5, 1, "#ff00ff"]]);
         const turned = R.transform(mark, { flip, rotate, scale });
         const k = turned.data.findIndex((v, i) => i % 4 === 3 && v !== 0);
-        const mx = (k >> 2) % turned.width;
-        const my = Math.floor((k >> 2) / turned.width);
+        const mx = Math.floor(k / 4) % turned.width;
+        const my = Math.floor(k / 4 / turned.width);
         const plain = R.blank(48, 48);
         R.copy(plain, src, { flip, rotate, scale, x: 20 - mx, y: 20 - my });
         const pivoted = R.blank(48, 48);
