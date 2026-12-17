@@ -154,16 +154,15 @@ test("sprite() rejects a name with a folder, activate without new and a non-bool
     await run(`await sprite({ new: [4, 4], name: "a/b" })`),
     /name must be a file name without a folder/u
   );
-  fail(
-    await run(`await sprite({ activate: false })`),
-    /activate.*needs new/u
-  );
+  fail(await run(`await sprite({ activate: false })`), /activate.*needs new/u);
   fail(
     await run(`await sprite({ new: [4, 4], activate: "no" })`),
     /activate.*must be true or false/u
   );
   fail(
-    await run(`const s = await sprite({ new: [4, 4] }); await s.duplicate({ nme: "x" })`),
+    await run(
+      `const s = await sprite({ new: [4, 4] }); await s.duplicate({ nme: "x" })`
+    ),
     /duplicate: unknown option 'nme'/u
   );
 });
@@ -202,7 +201,11 @@ test("close() removes a sprite this daemon made, even with unsaved changes, and 
 
 test("close() works in a later program on a sprite this daemon made", async () => {
   const { link, run } = await setup();
-  pass(await run(`(await sprite({ new: [4, 4] })).cel("Layer 1").px([[0, 0, "#f00"]])`));
+  pass(
+    await run(
+      `(await sprite({ new: [4, 4] })).cel("Layer 1").px([[0, 0, "#f00"]])`
+    )
+  );
   assert.equal(link.sprite(1).state.modified, true);
   pass(await run(`await (await sprite({ id: 1 })).close()`));
   assert.deepEqual(await openIds(link), []);
@@ -216,7 +219,9 @@ test("close() refuses an artist's sprite with unsaved changes unless discard: tr
     /'Sprite-1' has unsaved changes\. Save it first, or pass \{ discard: true \}/u
   );
   assert.deepEqual(await openIds(link), [id]);
-  pass(await run(`await (await sprite({ id: ${id} })).close({ discard: true })`));
+  pass(
+    await run(`await (await sprite({ id: ${id} })).close({ discard: true })`)
+  );
   assert.deepEqual(await openIds(link), []);
 });
 
@@ -246,7 +251,11 @@ test("close() closes a clean artist sprite, but treats this program's uncommitte
 
 test("a restarted daemon does not own the sprites the old one made", async () => {
   const { link, run } = await setup();
-  pass(await run(`(await sprite({ new: [4, 4] })).cel("Layer 1").px([[0, 0, "#f00"]])`));
+  pass(
+    await run(
+      `(await sprite({ new: [4, 4] })).cel("Layer 1").px([[0, 0, "#f00"]])`
+    )
+  );
   const restarted = await daemon(link);
   fail(
     await restarted(`await (await sprite({ id: 1 })).close()`),
