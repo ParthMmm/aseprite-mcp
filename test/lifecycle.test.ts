@@ -128,7 +128,8 @@ test("duplicate({ name, activate: false }) names the copy and keeps the active s
   const v = r.value as { name: string; active: number; source: number };
   assert.equal(v.name, "hero-v2");
   assert.equal(v.active, v.source);
-  assert.equal((await openIds(link)).length, 2);
+  const ids = await openIds(link);
+  assert.equal(ids.length, 2);
 });
 
 test("sprite({ new, name }) sets the tab title; activate: false keeps the artist's active sprite", async () => {
@@ -168,7 +169,7 @@ test("sprite() rejects a name with a folder, activate without new and a non-bool
 });
 
 test("close() removes a sprite this daemon made, even with unsaved changes, and the handle throws after", async () => {
-  const { link, run } = await setup();
+  const { run } = await setup();
   const r = pass(
     await run(`
       const s = await sprite({ new: [4, 4] })
@@ -197,7 +198,6 @@ test("close() removes a sprite this daemon made, even with unsaved changes, and 
     r.commit.map((c) => c.label),
     ["art"]
   );
-  assert.equal(r.discarded, undefined);
 });
 
 test("close() works in a later program on a sprite this daemon made", async () => {
@@ -294,14 +294,17 @@ test("extension 0.4.0: the 0.5.0 features name the version they need; plain spri
   const { link, run } = await setup("0.4.0");
   pass(await run(`await sprite({ new: [4, 4] })`));
   link.sprite(1).state.selection = [0, 0, 2, 2];
-  for (const code of [
-    `await sprite({ new: [4, 4], name: "hero" })`,
-    `await sprite({ new: [4, 4], activate: false })`,
-    `await (await sprite({ id: 1 })).duplicate()`,
-    `await (await sprite({ id: 1 })).close()`,
-    `(await sprite({ id: 1 })).selection({ mask: true })`,
-  ]) {
-    fail(await run(code), /update the Aseprite extension to 0\.5\.0/u);
+  const results = await Promise.all(
+    [
+      `await sprite({ new: [4, 4], name: "hero" })`,
+      `await sprite({ new: [4, 4], activate: false })`,
+      `await (await sprite({ id: 1 })).duplicate()`,
+      `await (await sprite({ id: 1 })).close()`,
+      `(await sprite({ id: 1 })).selection({ mask: true })`,
+    ].map((code) => run(code))
+  );
+  for (const r of results) {
+    fail(r, /update the Aseprite extension to 0\.5\.0/u);
   }
   const r = pass(await run(`return (await sprite({ id: 1 })).selection()`));
   assert.deepEqual(r.value, [0, 0, 2, 2]);

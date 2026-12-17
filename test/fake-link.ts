@@ -512,6 +512,31 @@ export const createFakeLink = ({
   };
 
   const handlers = {
+    close({
+      sprite,
+      owner,
+      pending,
+      discard,
+    }: {
+      sprite: number;
+      owner?: string;
+      pending?: boolean;
+      discard?: boolean;
+    }): Reply {
+      const { state } = need(sprite);
+      const owned = owner !== undefined && owners.get(state.id) === owner;
+      if ((state.modified || pending) && !owned && !discard) {
+        throw new Error(
+          `close: '${state.name}' has ${state.modified ? "unsaved changes" : "uncommitted edits"}. Save it first, or pass { discard: true } to lose them.`
+        );
+      }
+      sprites.delete(state.id);
+      owners.delete(state.id);
+      if (active === state.id) {
+        active = sprites.keys().next().value ?? null;
+      }
+      return { result: { closed: state.id } };
+    },
     color_mode({
       sprite,
       mode,
@@ -639,31 +664,6 @@ export const createFakeLink = ({
       entry.state = next;
       return { result: { applied: true, cels: writes.length, label } };
     },
-    close({
-      sprite,
-      owner,
-      pending,
-      discard,
-    }: {
-      sprite: number;
-      owner?: string;
-      pending?: boolean;
-      discard?: boolean;
-    }): Reply {
-      const { state } = need(sprite);
-      const owned = owner !== undefined && owners.get(state.id) === owner;
-      if ((state.modified || pending) && !owned && !discard) {
-        throw new Error(
-          `close: '${state.name}' has ${state.modified ? "unsaved changes" : "uncommitted edits"}. Save it first, or pass { discard: true } to lose them.`
-        );
-      }
-      sprites.delete(state.id);
-      owners.delete(state.id);
-      if (active === state.id) {
-        active = sprites.keys().next().value ?? null;
-      }
-      return { result: { closed: state.id } };
-    },
     duplicate({
       sprite,
       ...o
@@ -676,13 +676,14 @@ export const createFakeLink = ({
       const { state } = need(sprite);
       const id = nextId;
       nextId += 1;
-      const [, title, ext] = /^(.*?)(\.[^.]*)?$/u.exec(state.name) ?? [];
+      const { title = state.name, ext = "" } =
+        /^(?<title>.*?)(?<ext>\.[^.]*)?$/u.exec(state.name)?.groups ?? {};
       return created(
         {
           ...clone(state),
           id,
           modified: false,
-          name: `${title} Copy${ext ?? ""}`,
+          name: `${title} Copy${ext}`,
           path: null,
         },
         o

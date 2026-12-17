@@ -949,7 +949,7 @@ export const createRuntime = ({
       },
       duplicate: async (o) => {
         checkOptions("duplicate", o, DUPLICATE_OPTIONS);
-        const copy = await draft.duplicate(o ?? {});
+        const copy = await run.session.duplicate(draft.id, o ?? {});
         const handle = spriteHandle(run, copy);
         run.handles.set(copy.id, handle);
         return handle;
