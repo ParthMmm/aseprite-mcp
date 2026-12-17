@@ -1,35 +1,36 @@
 // The execute tool description (API digest + rules) and the long-form help(topic) texts.
 
-export const DESCRIPTION = `Draw pixel art live in the user's Aseprite by running a JavaScript program. Coordinates are 0-based, (0,0) top-left; frames are 0-based.
+export const DESCRIPTION = `Draw pixel art live in the user's Aseprite by running a JavaScript program. Coordinates and frames are 0-based, (0,0) top-left.
 
 Globals:
-sprite(o?: { new?: [w, h]; colorMode?: "rgb"|"indexed"|"gray"; open?: path; id?: number; name?: string }): Promise<Sprite>  // no args = the active sprite
+sprite(o?: { new?: [w, h]; colorMode?: "rgb"|"indexed"|"gray"; open?; id?; name?; activate?: false }): Promise<Sprite>  // no args = the active sprite
 sprites(): Promise<{ id, name, width, height, frames, active }[]>
-image(path): Promise<Image>  // load a PNG reference: Image { image, width, height, read(o?), colors(max = 32), downscale(factor) }
-ramp(base: string, keys: string, o?: { hueShift?: number }): Record<string, string>  // OKLCH shades, dark to light, one per key
+image(path): Promise<Image>  // a PNG reference: Image { image, width, height, read(o?), colors(max = 32), downscale(factor) }
+ramp(base, keys: string, o?: { hueShift? }): Record<string, string>  // OKLCH shades, dark to light, one per key
 palette(name, colors?): Promise<Record<string, string>>  // load, or save with colors, a named palette
 lib(name?, code?): Promise<string[] | string>  // save helper code: lib(name, code); read: lib(name); list: lib()
-use(name): void  // top-level use("style") puts a saved library's functions in scope; see help("lib")
+use(name): void  // top-level use("style") puts a saved library's functions in scope; help("lib")
 help(topic?): string  // topics: maps, animation, layers, critique, lint, view, conflicts, files, export, lib, palette
 
 Sprite { id, name, width, height, colorMode
   layers(): string[]  // paths, bottom to top; "group/child"
-  frames(): number; selection(): Rect | null
+  frames(): number; selection(o?: { mask? }): Rect | { rect, rows } | null
+  duplicate(o?: { name?, activate? }): Promise<Sprite>; close(o?: { discard? })  // help("files")
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
   layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), blend?, rename?, remove?, recursive? }): void  // unknown name = new layer; see help("layers")
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
   frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert n empty frames before i
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
-  slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // see help("export")
+  slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // help("export")
   lint(o?: { frame?, layer?, checks?, palette?, tiles? }): { total, counts, issues }  // help("lint")
   tags(); durations(); motion(o?); read(o?); diff({ frame, to })  // help("animation")
-  view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion?; tile? }): Promise<{ path, width, height }>  // help("view")
+  view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion?; tile? }): Promise<{ path, width, height }>
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
   palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // help("palette")
   setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned handle
   quantize(colors | Palette, o?: { layer?, dry? }): { pixels, cels, offColors, off }  // snap art to colors
   commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint now
-  undo(n = 1): Promise<void>; redo(n = 1): Promise<void>
+  undo(n = 1); redo(n = 1): Promise<void>
   changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // the artist's edits since you last looked
   save(nameOrPath?): Promise<string>  // save("slime") -> ~/Pictures/aseprite-mcp/slime.aseprite
   export(name, o?: { scale?, tag?, sheet? = true, gif?, columns?, json?: "aseprite" }): Promise<{ sheet?, json?, gif?, frames, width, height }> }  // sprite sheet PNG + JSON, GIF
@@ -42,7 +43,7 @@ Cel { layer, frame
   copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: deg, scale?, pivot?, method? }): number  // flip, rotate cw, scale
   dither(r, colorA, colorB, o?: { ratio?, gradient?: "h"|"v", pattern? }): number  // help("maps")
   recolor(map: { "#from": "#to" }, o?: { rect? }): number; clear(r?): number
-  bounds(): Rect | null  // [x, y, w, h] of the non-transparent pixels; null when empty
+  bounds(): Rect | null  // of the non-transparent pixels; null when empty
   read(o?: { rect?; palette? }): { palette, rows } }  // same format as map; pass your palette to keep its keys
 Rect = [x, y, w, h] | "selection". Colours are "#rgb", "#rrggbb" or "#rrggbbaa". Drawing methods return pixels changed.
 
@@ -51,10 +52,10 @@ Rules:
 - A throw or timeout commits nothing; the result lists what it discarded. await s.commit("label") is a checkpoint that survives a later throw.
 - Pixel loops belong in methods: map/rect/fill/shift run natively; a JS loop per pixel is slow.
 - Return only what you need (counts, a few rows), never whole sprites or handles.
-- view() writes a PNG and returns its path; open the file to look. Use critique: true to judge colour, values and silhouette in one image.
-- The result's warnings name each drawing call that dropped pixels outside the canvas; move the art or s.resize().
+- view() writes a PNG and returns its path; open the file to look. Use critique: true to judge colour, values and silhouette.
+- Warnings name each drawing call that dropped pixels outside the canvas; move the art or s.resize().
 - Unknown option keys throw.
-- The result's commit list reports merged and lost: if the artist drew on the same cels meanwhile, both edits are kept and the artist wins where you overlap.
+- The commit list reports merged and lost: if the artist drew on your cels meanwhile, both edits are kept and the artist wins where you overlap.
 
 Example:
 const s = await sprite({ new: [32, 32] })
@@ -129,6 +130,9 @@ const TOPICS: Record<HelpTopic, string> = {
   undo, redo, setPalette and setColorMode re-read the sprite, so changes() then misses artist edits made
   before them. Call s.changes() first if you need those edits.
 - "this part" or "here": the artist's selection is s.selection(); pass rect: "selection" to any method.
+  Both use the selection's bounding rect. s.selection({ mask: true }) returns { rect, rows } with the exact shape
+  of a lasso or magic-wand selection: one string per row of rect, "#" selected and "." not; null when nothing is
+  selected. Needs extension 0.5.0.
 - undo/redo refuse to run while you have uncommitted edits; commit first. They act on whole undo steps,
   and each of your programs is one step.`,
 
@@ -179,6 +183,15 @@ const TOPICS: Record<HelpTopic, string> = {
   files: `Files
 - sprite({ open: "/abs/path.aseprite" }) opens a file; sprite({ new: [32, 32] }) creates a sprite.
   sprite({ id }) or sprite({ name }) picks an open sprite; sprites() lists them.
+- sprite({ new: [32, 32], name: "hero" }) sets the new sprite's tab title (a file name without a folder; there is
+  no file until you save). activate: false creates it without switching the artist's active sprite.
+- const copy = await s.duplicate({ name: "hero-v2" }) copies the sprite in Aseprite: layers and groups, frames and
+  durations, tags, slices, palette, colour mode, blend modes, opacity and cel properties. Pending edits of s commit
+  first. Without name the copy is "<name> Copy". activate: false works as above. Use the returned handle.
+- await s.close() closes the sprite in Aseprite without asking. It never commits or saves: uncommitted edits and
+  unsaved changes go with it. It works when nothing is unsaved, or on a sprite this daemon made (sprite({ new }) or
+  duplicate()); otherwise it throws until you save, or pass { discard: true }. The handle and its cels throw after.
+- name, activate, duplicate() and close() need extension 0.5.0.
 - A bare name such as "slime" or "slime.png" means the sprites folder (default ~/Pictures/aseprite-mcp).
   Other paths must be absolute (or start with ~) and inside the folders the user allowed.
 - await s.save("slime") saves a new sprite there; await s.save() saves to the sprite's own file again.

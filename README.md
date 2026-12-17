@@ -212,7 +212,7 @@ The agent calls `execute` with a JavaScript program. Coordinates are 0-based, wi
 Globals:
 
 ```text
-sprite(o?: { new?: [w, h]; colorMode?: "rgb"|"indexed"|"gray"; open?: path; id?: number; name?: string }): Promise<Sprite>
+sprite(o?: { new?: [w, h]; colorMode?: "rgb"|"indexed"|"gray"; open?: path; id?: number; name?: string; activate?: boolean }): Promise<Sprite>
 sprites(): Promise<{ id, name, width, height, frames, active }[]>
 image(path): Promise<Image>
 ramp(base: string, keys: string, o?: { hueShift?: number }): Record<string, string>
@@ -222,14 +222,19 @@ use(name): void
 help(topic?): string
 ```
 
-- `sprite()` with no arguments returns the active sprite.
+- `sprite()` with no arguments returns the active sprite. With `new`, `name: "hero"` sets the new sprite's tab title (a file name without a folder) and `activate: false` keeps the artist's active sprite; without `new`, `name` picks an open sprite. Both need extension `0.5.0`.
 - `ramp` makes OKLCH shades, dark to light, one per key.
 - `palette` loads a named palette, or saves it when you pass colors.
 - `image` loads a PNG as pixels. See [Sprite sheets, GIFs and reference images](#sprite-sheets-gifs-and-reference-images).
 - `lib` saves, reads or lists helper code. See [Saved helper code](#saved-helper-code).
 - `help` has the topics `maps`, `animation`, `layers`, `critique`, `lint`, `view`, `conflicts`, `files`, `export`, `lib` and `palette`.
 
-A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `frame(index, opts)`, `tag(name, from, to, opts)`, `tags()`, `durations()`, `slice(name, opts)`, `slices()`, `motion(opts)`, `read(opts)`, `diff(opts)`, `view(opts)`, `resize(width, height, opts)`, `lint(opts)`, `palette()`, `setPalette(colors, opts)`, `setColorMode(mode, opts)`, `quantize(colors, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)` and `export(name, opts)`.
+A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `frame(index, opts)`, `tag(name, from, to, opts)`, `tags()`, `durations()`, `slice(name, opts)`, `slices()`, `motion(opts)`, `read(opts)`, `diff(opts)`, `view(opts)`, `resize(width, height, opts)`, `lint(opts)`, `palette()`, `setPalette(colors, opts)`, `setColorMode(mode, opts)`, `quantize(colors, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)`, `export(name, opts)`, `duplicate(opts)` and `close(opts)`.
+
+- `await s.duplicate({ name, activate })` copies the sprite in Aseprite with its layers and groups, frames and durations, tags, slices, palette, color mode, blend modes, opacity and cel properties, and returns a handle to the copy. Pending edits of `s` commit first. Without `name`, the copy is called `<name> Copy`.
+- `await s.close({ discard })` closes the sprite in Aseprite without a prompt. It never commits or saves, so uncommitted edits and unsaved changes are lost. It works when the sprite has nothing unsaved, or when this daemon made it with `sprite({ new })` or `duplicate()`; otherwise it throws until you save or pass `{ discard: true }`. The handle and its cels throw after `close()`.
+- `s.selection({ mask: true })` returns `{ rect, rows }` with the exact shape of a lasso or magic-wand selection: one string per row of `rect`, `"#"` selected and `"."` not. `s.selection()` and `rect: "selection"` use the bounding rect.
+- `duplicate`, `close` and `selection({ mask: true })` need extension `0.5.0`.
 
 `layer(name, { blend })` sets a layer's blend mode: one of Aseprite's modes in lowercase, such as `"multiply"`, `"screen"`, `"overlay"` or `"color_dodge"` (all 19 are in `help("layers")`). Views and exports draw each mode with Aseprite's own formulas. It needs extension `0.4.0`.
 
@@ -361,7 +366,7 @@ npm run fix          # apply safe fixes, then rerun the tests
 
 `node --test` also runs `test/aseprite.test.ts`. It runs `test/aseprite-handlers.lua` in a real Aseprite in batch mode, and it skips when it cannot find the app. Set `ASEPRITE=/path/to/aseprite` to point to the binary.
 
-`npm run build` writes `dist/aseprite-mcp.aseprite-extension` (currently extension `0.4.0`).
+`npm run build` writes `dist/aseprite-mcp.aseprite-extension` (currently extension `0.5.0`).
 
 The icon and banner in `assets/` come from `scripts/art.lua`. To draw them again, run `aseprite -b --script scripts/art.lua`. It writes the `.aseprite` sources, scaled PNGs and the animated banner GIF.
 
@@ -383,7 +388,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | `src/raster.ts`, `src/color.ts` | Native pixel drawing operations and OKLCH/hex color math |
 | `src/files.ts`, `src/library.ts` | Injectable `Workspace` storage (path sandboxing, tokens, views, backups, palettes) and saved libraries |
 | `src/tailnet.ts` | Tailscale Serve integration and LAN/tailnet address discovery |
-| `extension/` | Aseprite Lua plugin (`0.4.0`) |
+| `extension/` | Aseprite Lua plugin (`0.5.0`) |
 
 ## License
 
