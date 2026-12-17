@@ -103,7 +103,7 @@ const TOPICS: Record<HelpTopic, string> = {
   notes name frames that are identical, centre spacing that stays constant over 4+ frames (no easing), opaque area
   that changes by over 25% between neighbours, a 1-2 px change that reverts on the next frame (flicker), equal
   durations, and the loop's wrap from the last frame to the first (a pop when it is over 3x the median step;
-  pingpong tags have no wrap).
+  pingpong tags have no wrap; without tag, only a sprite with no tags gets the wrap note).
 - s.diff({ frame: 0, to: 1, layer? }) returns { pixels, rects }: the pixels that differ between two frames and the
   [x, y, w, h] bounds of the changed regions, largest first (at most 20; pixels counts them all).
   motion and diff treat all fully transparent pixels as equal.

@@ -139,19 +139,16 @@ const median = (values: readonly number[]): number => {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 };
 
-const identicalNotes = (frames: readonly MotionFrame[]): string[] => {
-  const copies = new Map<number, number[]>();
-  for (const { f, sameAs } of frames) {
-    if (sameAs !== null) {
-      copies.set(sameAs, [...(copies.get(sameAs) ?? []), f]);
+// A frame equal to the one before it is a hold; one equal to an older frame is a repeated pose.
+const identicalNotes = (frames: readonly MotionFrame[]): string[] =>
+  frames.flatMap(({ f, sameAs, changed }) => {
+    if (sameAs === null) {
+      return [];
     }
-  }
-  return [...copies].map(([first, later]) =>
-    later.length === 1
-      ? `Frame ${later[0]} is identical to frame ${first}; draw an in-between, or hold frame ${first} longer with its duration.`
-      : `Frames ${later.join(", ")} are identical to frame ${first}; draw in-betweens, or hold frame ${first} longer with its duration.`
-  );
-};
+    return changed === 0
+      ? `Frame ${f} is identical to frame ${sameAs}; remove it and hold the frame before longer with its duration.`
+      : `Frame ${f} is identical to frame ${sameAs}; the cycle returns to an earlier pose, so draw a new pose or an in-between.`;
+  });
 
 const durationNotes = (frames: readonly MotionFrame[]): string[] =>
   frames.length > 1 && frames.every(({ ms }) => ms === frames[0].ms)
@@ -421,7 +418,8 @@ export const spriteMotion = (
 ): MotionResult => {
   let from = 0;
   let to = draft.frames() - 1;
-  let loop = true;
+  // Without a tag the whole sprite loops only when it has no tags; with tags, the last-to-first wrap is not played.
+  let loop = draft.tags.length === 0;
   if (o.tag !== undefined) {
     const tag = draft.tags.find(({ name }) => name === o.tag);
     if (!tag) {

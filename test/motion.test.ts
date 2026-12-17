@@ -130,12 +130,14 @@ return {
   slide: s.motion({ tag: "slide" }).notes,
   blink: { notes: blink.notes, changed: blink.frames.map((r) => r.changed), sameAs: blink.frames.map((r) => r.sameAs) },
   rect: s.motion({ tag: "blink", rect: [0, 0, 8, 4] }).frames.map((r) => r.changed),
+  untagged: s.motion().notes.filter((n) => n.startsWith("Loop")),
   missing,
 }`)
   ) as {
     slide: string[];
     blink: { notes: string[]; changed: unknown[]; sameAs: unknown[] };
     rect: unknown[];
+    untagged: string[];
     missing: string;
   };
   hasNote(v.slide, /^Frames 0-4: the centre moves 1\.0 px every frame/u);
@@ -152,6 +154,7 @@ return {
   hasNote(v.blink.notes, /^Frame 7 is identical to frame 5/u);
   assert.ok(!v.blink.notes.some((n) => n.startsWith("Loop")), "no wrap note");
   assert.deepEqual(v.rect, [null, 0, 0], "rect leaves out the flicker pixel");
+  assert.deepEqual(v.untagged, [], "a tagged sprite without tag has no wrap");
   assert.equal(v.missing, 'motion: no tag "run". Tags: "slide", "blink".');
 });
 
