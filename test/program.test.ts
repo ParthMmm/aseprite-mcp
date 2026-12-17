@@ -973,6 +973,58 @@ test("options that are not objects, or have only known keys, still work", async 
   assert.deepEqual(pass(r).value, { colors: 0, rows: 1 });
 });
 
+test("line warns once about short end runs; slope draws equal steps", async () => {
+  const { run } = await setup();
+  const r = pass(
+    await run(`
+      const s = await sprite({ new: [16, 16] })
+      const c = s.cel("Layer 1")
+      c.line(0, 0, 6, 3, "#000")
+      c.line(0, 0, 6, 3, "#000")
+      c.line(0, 8, 7, 11, "#000")
+      return c.line(0, 12, 15, 15, "#000", { slope: [3, 1] })
+    `)
+  );
+  assert.equal(r.value, 12);
+  assert.deepEqual(r.warnings, [
+    "line (0,0)-(6,3) has runs 1,2,2,2; (0,0)-(7,3) gives 2,2,2,2",
+  ]);
+  const bad = fail(
+    await run(
+      `(await sprite({ new: [4, 4] })).cel("Layer 1").line(0, 0, 3, 3, "#000", { slop: [1, 1] })`
+    )
+  );
+  assert.match(bad.error.message, /line: unknown option 'slop'/u);
+});
+
+test("lint fix doubles stages the removal; merge reads the shown layers", async () => {
+  const { link, run } = await setup();
+  const r = pass(
+    await run(`
+      const s = await sprite({ new: [12, 8] })
+      const c = s.cel("Layer 1")
+      c.map({ k: "#000000" }, ["k...", "kk..", "..k.", "...k"])
+      const fixed = s.lint({ checks: ["doubles"], fix: ["doubles"] })
+      s.layer("arm")
+      s.cel("Layer 1").rect([4, 0, 4, 8], "#ff0000", { fill: true })
+      s.cel("arm").rect([8, 0, 2, 8], "#8a8a8a", { fill: true })
+      const merged = s.lint({ checks: ["merge"] }).issues.map((i) => [i.layer, i.at, i.count])
+      s.layer("arm", { visible: false })
+      return { fixed: fixed.fixed, merged, hidden: s.lint({ checks: ["merge"] }).total }
+    `)
+  );
+  assert.deepEqual(r.value, {
+    fixed: 1,
+    hidden: 0,
+    merged: [["arm", [8, 0], 8]],
+  });
+  const bytes = cel(link, 1);
+  assert.ok(bytes);
+  // (0, 1) was the L-corner; the rest of the diagonal stays.
+  assert.equal(bytes[(1 * 12 + 0) * 4 + 3], 0);
+  assert.equal(bytes[(1 * 12 + 1) * 4 + 3], 255);
+});
+
 test("outline on art near the canvas edge warns only for pixels it really drops", async () => {
   const { run } = await setup();
   const warnings = async (rect: string) =>

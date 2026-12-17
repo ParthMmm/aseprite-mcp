@@ -17,7 +17,7 @@ const AREA_SWING = 0.25;
 /** A change of at most this many pixels that reverts on the next frame is a flicker. */
 const FLICKER_MAX_PIXELS = 2;
 /** A loop's wrap (last frame to first) above this multiple of the median step is a pop... */
-const LOOP_POP_RATIO = 3;
+export const LOOP_POP_RATIO = 3;
 /** ...when it also changes at least this many pixels, so a loop of still frames stays quiet. */
 const LOOP_POP_MIN_PIXELS = 4;
 /** diff() keeps the rects of this many changed regions, largest first. */
@@ -259,16 +259,32 @@ const flickerNotes = (
   return notes;
 };
 
+/** Pixels changed from the last picture to the first, the median change between neighbours, and whether the wrap pops. */
+export const loopWrap = (
+  pictures: readonly Canvas[],
+  bounds: Bounds
+): { wrap: number; median: number; pop: boolean } => {
+  const steps = pictures
+    .slice(1)
+    .map((p, k) => changedIn(pictures[k], p, bounds));
+  const wrap = changedIn(pictures.at(-1) ?? pictures[0], pictures[0], bounds);
+  const mid = median(steps);
+  return {
+    median: mid,
+    pop: wrap >= LOOP_POP_MIN_PIXELS && wrap > LOOP_POP_RATIO * mid,
+    wrap,
+  };
+};
+
 const loopNotes = (
   frames: readonly MotionFrame[],
   pictures: readonly Canvas[],
   bounds: Bounds
 ): string[] => {
   const last = frames.length - 1;
-  const wrap = changedIn(pictures[last], pictures[0], bounds);
-  const steps = median(frames.slice(1).map(({ changed }) => changed ?? 0));
+  const { wrap, median: steps, pop } = loopWrap(pictures, bounds);
   const ends = `frame ${frames[last].f} -> ${frames[0].f}`;
-  if (wrap >= LOOP_POP_MIN_PIXELS && wrap > LOOP_POP_RATIO * steps) {
+  if (pop) {
     return [
       `Loop pop: ${ends} changes ${wrap} px, over ${LOOP_POP_RATIO}x the median step (${steps} px); the loop jumps where it wraps.`,
     ];

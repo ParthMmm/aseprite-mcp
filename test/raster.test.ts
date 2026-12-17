@@ -65,6 +65,61 @@ test("px and line", () => {
   assert.deepEqual(show(cv), ["r....", "...bb", ".bb..", "b...."]);
 });
 
+test("lineRuns counts pixels per row of a shallow line and per column of a steep one", () => {
+  assert.deepEqual(R.lineRuns(0, 0, 6, 3), [1, 2, 2, 2]);
+  assert.deepEqual(R.lineRuns(0, 0, 7, 3), [2, 2, 2, 2]);
+  assert.deepEqual(R.lineRuns(0, 0, 8, 3), [2, 2, 3, 2]);
+  assert.deepEqual(R.lineRuns(0, 0, 9, 3), [2, 3, 3, 2]);
+  assert.deepEqual(R.lineRuns(0, 0, 3, 7), [2, 2, 2, 2]);
+});
+
+test("lineWarning names short end runs and an end point that fixes them", () => {
+  assert.equal(
+    R.lineWarning(0, 0, 6, 3),
+    "line (0,0)-(6,3) has runs 1,2,2,2; (0,0)-(7,3) gives 2,2,2,2"
+  );
+  assert.equal(R.lineWarning(0, 0, 7, 3), null);
+  assert.equal(R.lineWarning(0, 0, 8, 3), null);
+  assert.equal(R.lineWarning(0, 0, 4, 0), null);
+  assert.equal(R.lineWarning(5, 5, 0, 0), null);
+  // Mirrored and steep lines get the same advice.
+  assert.equal(
+    R.lineWarning(6, 0, 0, 3),
+    "line (6,0)-(0,3) has runs 1,2,2,2; (6,0)-(-1,3) gives 2,2,2,2"
+  );
+  assert.equal(
+    R.lineWarning(0, 0, 3, 6),
+    "line (0,0)-(3,6) has runs 1,2,2,2; (0,0)-(3,7) gives 2,2,2,2"
+  );
+  // 3:1 and shallower: Bresenham halves both end runs whatever the end point.
+  assert.equal(
+    R.lineWarning(0, 0, 9, 3),
+    "line (0,0)-(9,3) has runs 2,3,3,2; no end point gives equal runs of 3, so pass { slope: [3, 1] }"
+  );
+});
+
+test("line with slope draws equal steps and stops at the last whole step", () => {
+  const cv = R.blank(9, 4);
+  assert.equal(R.line(cv, 0, 0, 8, 3, "#000", { slope: [3, 1] }), 9);
+  assert.deepEqual(show(cv), [
+    "kkk......",
+    "...kkk...",
+    "......kkk",
+    ".........",
+  ]);
+  const up = R.blank(3, 7);
+  assert.equal(R.line(up, 2, 6, 0, 0, "#000", { slope: [1, 2] }), 6);
+  assert.deepEqual(show(up), ["...", "k..", "k..", ".k.", ".k.", "..k", "..k"]);
+  assert.throws(
+    () => R.line(cv, 0, 0, 8, 3, "#000", { slope: [2, 2] }),
+    /slope must be \[run, rise\] with one of them 1/u
+  );
+  assert.throws(
+    () => R.line(cv, 0, 0, 0, 3, "#000", { slope: [2, 1] }),
+    /needs at least 2 px across/u
+  );
+});
+
 test("rect outline, fill and clipping", () => {
   const cv = R.blank(5, 4);
   assert.equal(R.rect(cv, [0, 0, 4, 3], "#000"), 10);

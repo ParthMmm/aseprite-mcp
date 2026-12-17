@@ -118,6 +118,7 @@ const MASKED = {
   copy: { ...R.COPY_OPTIONS, ...MASK_OPTION },
   dither: { ...R.DITHER_OPTIONS, ...MASK_OPTION },
   ellipse: { ...R.FILL_OPTIONS, ...MASK_OPTION },
+  line: { ...R.LINE_OPTIONS, ...MASK_OPTION },
   map: { ...R.MAP_OPTIONS, ...MASK_OPTION },
   outline: { ...R.OUTLINE_OPTIONS, ...MASK_OPTION },
   recolor: { ...R.RECT_OPTIONS, ...MASK_OPTION },
@@ -196,7 +197,7 @@ export interface CelHandle {
     x1: number,
     y1: number,
     color: string,
-    o?: MaskOption
+    o?: Masked<R.LineOptions>
   ) => number;
   map: (
     palette: R.Palette | undefined,
@@ -391,6 +392,8 @@ interface Run {
   images: string[];
   /** "map on \"body\"@0" -> opaque pixels dropped outside the canvas and the canvas size then. */
   clips: Map<string, { pixels: number; size: string }>;
+  /** Drawing warnings other than clipping, such as uneven line() runs; each once. */
+  notes: Set<string>;
   /** Libraries prepended to this run's program. */
   libraries: Set<string>;
 }
@@ -421,7 +424,7 @@ interface EnvelopeBase {
 export interface ExecuteSuccess extends EnvelopeBase {
   ok: true;
   value: unknown;
-  /** Runtime diagnostics, then one line per drawing call that dropped pixels outside the canvas. */
+  /** Runtime diagnostics, one line per drawing call that dropped pixels outside the canvas, then line() notes. */
   warnings?: readonly (Diagnostic | string)[];
 }
 export interface ExecuteFailure extends EnvelopeBase {
@@ -848,8 +851,13 @@ const celHandle = (
     frame,
     layer,
     line: (x0, y0, x1, y1, color, o) => {
-      checkOptions("line", o, MASK_OPTION);
-      return draw("line", (c) => R.line(c, x0, y0, x1, y1, color), o);
+      checkOptions("line", o, MASKED.line);
+      const n = draw("line", (c) => R.line(c, x0, y0, x1, y1, color, o), o);
+      const uneven = o?.slope ? null : R.lineWarning(x0, y0, x1, y1);
+      if (uneven) {
+        run.notes.add(uneven);
+      }
+      return n;
     },
     map: (palette, rows, o) => {
       checkOptions("map", o, MASKED.map);
@@ -1159,12 +1167,32 @@ export const createRuntime = ({
       layers: () => draft.layers(),
       lint: (o) => {
         checkOptions("lint", o, LINT_OPTIONS);
+        const info = draft.layerInfo();
+        const hidden = info.filter((l) => !l.visible).map((l) => l.path);
         return lint(
           {
             cel: (layer, frame) => draft.readable(layer, frame),
             durations: draft.durations,
+            erase: (layer, frame, points) => {
+              const data = draft.writable(layer, frame);
+              const { width: w, height: h } = draft;
+              R.px(
+                { data, height: h, width: w },
+                points.map(([x, y]): R.Point => [x, y, "#00000000"])
+              );
+            },
+            flatten: (frame) => draft.flatten(frame),
             height: draft.height,
             layers: draft.layers({ groups: false }),
+            shown: info
+              .filter(
+                (l) =>
+                  !l.group &&
+                  !hidden.some(
+                    (p) => l.path === p || l.path.startsWith(`${p}/`)
+                  )
+              )
+              .map((l) => l.path),
             tags: draft.tags,
             width: draft.width,
           },
@@ -1397,6 +1425,7 @@ export const createRuntime = ({
       libraries: new Set(),
       loaded: [],
       masks: [],
+      notes: new Set(),
       session: store.openSession(),
     };
     const done = <E extends object>(e: E) => ({ ...e, ms: Date.now() - t0 });
@@ -1477,7 +1506,7 @@ export const createRuntime = ({
       ([call, { pixels, size }]) =>
         `${call} dropped ${pixels} pixel${pixels === 1 ? "" : "s"} outside the ${size} canvas`
     );
-    const all = [...(r.warnings ?? []), ...clipped];
+    const all = [...(r.warnings ?? []), ...clipped, ...run.notes];
     const warnings = all.length ? { warnings: all } : {};
     return done({
       commit: [...run.session.commits],

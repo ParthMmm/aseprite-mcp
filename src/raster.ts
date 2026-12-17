@@ -312,28 +312,31 @@ export const px = (cv: Canvas, points: Point[]): number => {
   return n;
 };
 
-/** Bresenham, both ends inclusive. */
-export const line = (
-  cv: Canvas,
+export interface LineOptions {
+  /** [run, rise]: draw equal steps of run px across and rise px down (one of them 1) instead of Bresenham. */
+  slope?: [run: number, rise: number];
+}
+export const LINE_OPTIONS = { slope: true } satisfies OptionKeys<LineOptions>;
+
+/** Calls visit for each pixel of the Bresenham line, both ends inclusive. */
+const bresenham = (
   x0: number,
   y0: number,
   x1: number,
   y1: number,
-  color: string
-): number => {
-  const c = rgba(color);
+  visit: (x: number, y: number) => void
+): void => {
   const dx = Math.abs(x1 - x0);
   const dy = -Math.abs(y1 - y0);
   const sx = x0 < x1 ? 1 : -1;
   const sy = y0 < y1 ? 1 : -1;
   let err = dx + dy;
-  let n = 0;
   let x = x0;
   let y = y0;
   for (;;) {
-    n += put(cv, x, y, c);
+    visit(x, y);
     if (x === x1 && y === y1) {
-      return n;
+      return;
     }
     const e2 = 2 * err;
     if (e2 >= dy) {
@@ -345,6 +348,142 @@ export const line = (
       y += sy;
     }
   }
+};
+
+/** Pixels per row (a shallow line) or per column (a steep one) of the line line() draws, in drawing order. */
+export const lineRuns = (
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number
+): number[] => {
+  const steep = Math.abs(y1 - y0) > Math.abs(x1 - x0);
+  const runs: number[] = [];
+  let last = Number.NaN;
+  bresenham(x0, y0, x1, y1, (x, y) => {
+    const minor = steep ? x : y;
+    if (minor === last) {
+      runs[runs.length - 1] += 1;
+    } else {
+      runs.push(1);
+      last = minor;
+    }
+  });
+  return runs;
+};
+
+/** The most common value, the larger one on a tie. */
+const commonest = (values: readonly number[]): number => {
+  const counts = new Map<number, number>();
+  for (const v of values) {
+    counts.set(v, (counts.get(v) ?? 0) + 1);
+  }
+  let [best] = values;
+  for (const [v, n] of counts) {
+    const top = counts.get(best) ?? 0;
+    if (n > top || (n === top && v > best)) {
+      best = v;
+    }
+  }
+  return best;
+};
+
+/**
+ * A warning when an end run of the line is shorter than every inner run ((0,0)-(6,3) has runs 1,2,2,2), with
+ * an end point that gives equal runs, or the slope option when none does (3:1 and shallower); else null.
+ */
+export const lineWarning = (
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number
+): string | null => {
+  const runs = lineRuns(x0, y0, x1, y1);
+  const inner = runs.slice(1, -1);
+  const shortest = Math.min(...inner);
+  if (
+    inner.length === 0 ||
+    (runs[0] >= shortest && (runs.at(-1) ?? 0) >= shortest)
+  ) {
+    return null;
+  }
+  const steep = Math.abs(y1 - y0) > Math.abs(x1 - x0);
+  const step = commonest(inner);
+  const sx = x1 < x0 ? -1 : 1;
+  const sy = y1 < y0 ? -1 : 1;
+  const has = `line (${x0},${y0})-(${x1},${y1}) has runs ${runs.join(",")}`;
+  for (let d = 1; d <= step; d += 1) {
+    for (const sign of [1, -1]) {
+      const ex = steep ? x1 : x1 + sign * d * sx;
+      const ey = steep ? y1 + sign * d * sy : y1;
+      const better = lineRuns(x0, y0, ex, ey);
+      if (better.length === runs.length && better.every((r) => r === step)) {
+        return `${has}; (${x0},${y0})-(${ex},${ey}) gives ${better.join(",")}`;
+      }
+    }
+  }
+  const slope = steep ? `[1, ${step}]` : `[${step}, 1]`;
+  return `${has}; no end point gives equal runs of ${step}, so pass { slope: ${slope} }`;
+};
+
+const slopeOf = (slope: unknown): [run: number, rise: number] => {
+  if (
+    !Array.isArray(slope) ||
+    slope.length !== 2 ||
+    !slope.every((v) => Number.isInteger(v) && v >= 1) ||
+    Math.min(slope[0], slope[1]) !== 1
+  ) {
+    throw new Error(
+      `line: slope must be [run, rise] with one of them 1, such as [2, 1] or [1, 3], got ${JSON.stringify(slope)}.`
+    );
+  }
+  return [slope[0], slope[1]];
+};
+
+/**
+ * Bresenham, both ends inclusive. With slope: [run, rise], equal steps of run px across and rise px down from
+ * (x0, y0) toward (x1, y1), stopping at the last whole step inside the two ends.
+ */
+export const line = (
+  cv: Canvas,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  color: string,
+  o: LineOptions = {}
+): number => {
+  const c = rgba(color);
+  let n = 0;
+  if (o.slope === undefined) {
+    bresenham(x0, y0, x1, y1, (x, y) => {
+      n += put(cv, x, y, c);
+    });
+    return n;
+  }
+  const [run, rise] = slopeOf(o.slope);
+  const sx = x1 < x0 ? -1 : 1;
+  const sy = y1 < y0 ? -1 : 1;
+  const steps = Math.min(
+    Math.floor((Math.abs(x1 - x0) + 1) / run),
+    Math.floor((Math.abs(y1 - y0) + 1) / rise)
+  );
+  if (steps === 0) {
+    throw new Error(
+      `line: slope [${run}, ${rise}] needs at least ${run} px across and ${rise} down; (${x0},${y0})-(${x1},${y1}) is ${Math.abs(x1 - x0) + 1} by ${Math.abs(y1 - y0) + 1}.`
+    );
+  }
+  for (let k = 0; k < steps; k += 1) {
+    for (let i = 0; i < run * rise; i += 1) {
+      n += put(
+        cv,
+        x0 + sx * (k * run + (rise === 1 ? i : 0)),
+        y0 + sy * (k * rise + (rise === 1 ? 0 : i)),
+        c
+      );
+    }
+  }
+  return n;
 };
 
 export const rect = (

@@ -23,7 +23,7 @@ Sprite { id, name, width, height, colorMode
   frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert: empty frames before i
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
   slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // help("export")
-  lint(o?: { frame?, layer?, checks?, palette?, tiles? }): { total, counts, issues }  // help("lint")
+  lint(o?: { frame?, layer?, checks?, palette?, tiles?, fix? }): { total, counts, issues }  // help("lint")
   tags(); durations(); motion(o?); read(o?); diff({ frame, to })  // help("animation")
   view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion?; tile? }): Promise<{ path, width, height }>
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y); use the returned handle
@@ -37,15 +37,15 @@ Sprite { id, name, width, height, colorMode
   export(name, o?: { scale?, tag?, sheet? = true, gif?, columns?, json?: "aseprite" }): Promise<{ sheet?, json?, gif?, ... }> }
 Cel { layer, frame
   map(palette, rows, o?: { x?, y?, flip?: "h"|"v"|"hv" }): number  // one char per pixel; "." and " " skip; "#00000000" erases
-  px(points: [x, y, color][]): number; line(x0, y0, x1, y1, color): number
+  px(points: [x, y, color][]): number; line(x0, y0, x1, y1, color, o?: { slope? }): number
   rect(r, color, o?: { fill? }): number; ellipse(r, color, o?: { fill? }): number; fill(x, y, color): number
   outline(color?, o?: { mode?: "selective"|"outside"|"inside"; rect?; palette? }): number  // selective needs no colour
   shift(dx, dy, o?: { rect?, wrap? }): number
   copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: deg, scale?, pivot?, method? }): number
   dither(r, colorA, colorB, o?: { ratio?, gradient?: "h"|"v", pattern? }): number  // help("maps")
-  recolor(map: { "#from": "#to" }, o?: { rect? }): number; clear(r?): number
+  recolor(map: { "#from": "#to" }, o?: { rect? }): number; clear(r?)
   mask(o: { color?, tolerance?, at?, contiguous?, alpha?, invert? }): Mask  // { count, bounds }
-  bounds(): Rect | null  // of the opaque pixels; null when empty
+  bounds(): Rect | null  // opaque pixels; null when empty
   read(o?: { rect?; palette? }): { palette, rows } }  // map format; your palette keeps its keys
 Rect = [x, y, w, h] | "selection". Colours are "#rgb", "#rrggbb" or "#rrggbbaa". Drawing methods return pixels changed.
 o.mask on drawing methods (px/line/fill/clear: last arg): "alpha", "selection", a Cel, { layer, frame? } or a Mask. help("maps")
@@ -266,6 +266,22 @@ const TOPICS: Record<HelpTopic, string> = {
     to white; a tile under 3 px on an axis is skipped. A line along one edge (grout, mortar) is not a seam.
   edges (info, off by default): with tiles: [[x, y, w, h], ...] (one size), each variant tile's top and bottom rows
     and left and right columns must equal the first tile's. One issue per border that differs.
+- Craft checks (info, off by default; every artist breaks them on purpose sometimes, so judge each one):
+  jaggies: on the silhouette and on 1-px lines of one colour, the pixels per row (or column, when steep) must keep a
+    rhythm: one run 2+ longer or shorter than both neighbours (2,2,4,2,2), a dip in a curve (6,3,1,2,1) or the one
+    odd run among equal runs (2,2,1,2,2). 2,3,2,3 and 6,3,2,1 pass; end runs and chains under 4 runs are skipped.
+  doubles: an L-corner on a 1-px line (a pixel whose two neighbours are across and up/down, diagonal to each
+    other) makes the line look thick; a rect corner is fine. fix: ["doubles"] removes them as a normal edit and
+    adds fixed (pixels removed) to the result: s.lint({ checks: ["doubles"], fix: ["doubles"] }).
+  merge: a layer that touches a lower layer for 6+ px where the shown colours differ in OKLab lightness by under
+    0.04: an arm that disappears into the body. Issues name the upper layer; layer: narrows to pairs with it.
+  contrast: two colours on one cel that share 6+ px of border with lightness under 0.04 apart.
+  banding: runs of 2+ px of two colours side by side that start and end together read as stripes; one issue per
+    cel with the pair count and the longest pairs. An outline along a flat edge of its fill does not count.
+  near-colors: two colours on one cel under 0.03 apart in OKLab; merge them with recolor unless the difference
+    is meant.
+  loop: per forward or reverse tag (the whole sprite when it has no tags), the last frame equals the first, or
+    the change from the last frame to the first is over 3x the median change between frames.
 - Fix, then run lint again; return only the issues you need, not the whole result, when it is long.`,
 
   maps: `Pixel maps (map / read)
@@ -292,6 +308,12 @@ const TOPICS: Record<HelpTopic, string> = {
 - Clipping: pixels that map, px, line, rect, ellipse, copy, shift (without wrap) or outline put outside the canvas are dropped. The
   result's warnings list each call once with its cel and count, for example
   map on "body"@0 dropped 12 pixels outside the 48x48 canvas. Move the art, or make room with resize.
+- Lines: line() is Bresenham. A clean n:1 line has equal runs, and the end points decide them: a 2:1 line of k
+  steps spans dx = 2k - 1, so line(0, 0, 7, 3) gives runs 2,2,2,2 but line(0, 0, 6, 3) gives 1,2,2,2. A line with
+  an end run shorter than every inner run adds a warning with end points that fix it. For 3:1 and shallower no
+  end points give equal runs: pass slope: [3, 1] (run across, rise down; one of them 1, so [1, 2] is steep) to
+  draw whole equal steps from (x0, y0) toward (x1, y1); it stops at the last whole step. s.lint({ checks:
+  ["jaggies"] }) checks lines you drew with map or px.
 - s.resize(64, 64) changes the canvas size, not the art's scale. Art moves by { x, y }; the default keeps it at the
   bottom centre, so a figure standing on a baseline stays on it. resize returns the handle with the new width and
   height; the old handle keeps the old numbers. Pixels outside a smaller canvas are dropped. It commits in the same
