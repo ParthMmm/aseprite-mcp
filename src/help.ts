@@ -39,7 +39,7 @@ Cel { layer, frame
   rect(r, color, o?: { fill? }): number; ellipse(r, color, o?: { fill? }): number; fill(x, y, color): number
   outline(color?, o?: { mode?: "selective"|"outside"|"inside"; rect? }): number  // selective needs no colour
   shift(dx, dy, o?: { rect? }): number
-  copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: 90|180|270, scale? }): number  // flip, then rotate clockwise, then scale
+  copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: deg, scale?, pivot?, method? }): number  // flip, rotate cw, scale
   dither(r, colorA, colorB, o?: { ratio?, gradient?: "h"|"v", pattern? }): number  // see help("maps")
   recolor(map: { "#from": "#to" }, o?: { rect? }): number; clear(r?): number
   bounds(): Rect | null  // [x, y, w, h] of the non-transparent pixels; null when empty
@@ -264,10 +264,21 @@ const TOPICS: Record<HelpTopic, string> = {
   single undo step as your other edits, and needs extension 0.2.0.
 - c.bounds() is [x, y, w, h] of the non-transparent pixels, or null for an empty cel: use it to align or centre art.
 - copy(from, { rect, x, y, flip, rotate, scale }): the rect is cut from the source first, then flipped, then rotated
-  clockwise (90, 180 or 270), then scaled up by a whole number (nearest neighbour, no new colours). (x, y) is the
-  top-left of the result; it defaults to the rect's top-left. Rotating by 90 or 270 swaps width and height, so a
+  clockwise by rotate degrees, then scaled. (x, y) is the top-left of the result; it defaults to the rect's top-left.
+  rotate 90, 180 or 270 with a whole-number scale moves whole pixels: 90 and 270 swap width and height, so a
   [0, 0, 4, 2] rect rotated 90 and scaled 2 covers 4x8 pixels. A falsy flip, rotate or scale is "not set", so
   { flip: mirrored && "h" } works.
+- Free angles and fractional scales: rotate: 22.5, scale: 1.5 or scale: [1.2, 0.8] (x, y: squash and stretch).
+  The result fills the turned rect's bounding box, rounded up to whole pixels; box pixels outside the turned rect
+  keep the destination's pixels. method: "rotsprite" (default) upscales 8x with Scale2x, turns, and samples back,
+  which keeps lines and outlines cleaner; "nearest" samples directly. Both copy source pixels, so they add no new
+  colours or alpha values, but a lone 1-px detail can drop out at some angles. rotsprite takes up to 256x256
+  pixels of art per call.
+- pivot: [x, y] is a source pixel (same coordinates as rect) that lands on (x, y); x and y default to the pivot, so
+  the part turns in place: fx.copy(body, { rect: [8, 4, 3, 10], pivot: [9, 4], rotate: 30 }) swings an arm about
+  its shoulder onto layer fx. Copy to another layer, or clear the rect first: the unturned pixels stay. With a
+  whole-number scale above 1 the pivot pixel becomes a block; at a right angle its top-left lands on (x, y). For
+  an animation, turn a clean source each frame, not the last turned copy.
 - c.dither(rect, colorA, colorB, { ratio: 0.25 }) fills the rect with an ordered mix: ratio is the share of colorB
   (0 = all A, 1 = all B, default 0.5). gradient: "h" ramps A to B left to right, "v" top to bottom; the first column (or row)
   is all A and the last all B (pass ratio or gradient, not both). pattern: "bayer4" (default), "bayer2", "bayer8" (more steps) or "checker" (50/50 only).
