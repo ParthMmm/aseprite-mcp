@@ -85,6 +85,19 @@ test("a { layer } mask keeps a shade layer inside the body; a Cel handle works t
   });
 });
 
+test("line takes mask and slope in one options object", async () => {
+  const { run } = await setup();
+  const r = pass(
+    await run(`${BODY}
+      s.layer("shade")
+      const sh = s.cel("shade")
+      const n = sh.line(0, 1, 5, 2, P.g, { mask: c, slope: [3, 1] })
+      return { n, rows: sh.read({ palette: P }).rows }
+    `)
+  );
+  assert.deepEqual(r.value, { n: 3, rows: ["", ".gg", "....g", ""] });
+});
+
 test("a { layer } mask reads the drawing cel's frame unless frame is given", async () => {
   const { run } = await setup();
   const r = pass(
