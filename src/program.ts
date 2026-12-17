@@ -56,8 +56,9 @@ import type {
 } from "./motion.ts";
 import { BUILTIN_PALETTES, findBuiltin, keyedPalette } from "./palettes.ts";
 import * as R from "./raster.ts";
-import type { OnionGhosts, SheetOptions } from "./render.ts";
+import type { CritiquePanel, OnionGhosts, SheetOptions } from "./render.ts";
 import {
+  CRITIQUE_PANELS,
   buildSpriteExport,
   compareSheet,
   parseBackdrop,
@@ -362,7 +363,7 @@ export interface ViewOptions {
   compare?: CompareRef;
   rect?: RectArg;
   scale?: number;
-  critique?: boolean;
+  critique?: boolean | { panels: CritiquePanel[] };
   background?: string;
   grid?: boolean | number;
   rulers?: boolean;
@@ -644,6 +645,31 @@ const tileOption = (tile: unknown): [nx: number, ny: number] | null => {
   }
   const n = wholeNumber("view: tile", tile);
   return [n, n];
+};
+
+/** view critique: true = the default panels, { panels } = those panels in that order, false or absent = none. */
+const critiqueOption = (
+  critique: unknown
+): boolean | readonly CritiquePanel[] => {
+  if (critique === undefined || typeof critique === "boolean") {
+    return critique === true;
+  }
+  checkOptions("view: critique", critique, { panels: true });
+  const { panels } = critique as { panels?: unknown };
+  const valid = CRITIQUE_PANELS.join(", ");
+  if (!Array.isArray(panels) || panels.length === 0) {
+    throw new TypeError(
+      `view: critique takes true or { panels: [...] } with names from ${valid}; got ${JSON.stringify(critique)}.`
+    );
+  }
+  for (const p of panels) {
+    if (!CRITIQUE_PANELS.includes(p)) {
+      throw new Error(
+        `view: unknown critique panel ${JSON.stringify(p)}. Choose from ${valid}.`
+      );
+    }
+  }
+  return panels as CritiquePanel[];
 };
 
 /** Neighbour frames for view onion skinning, nearest first, clamped to the sprite's frames. */
@@ -1142,6 +1168,7 @@ export const createRuntime = ({
       o.scale === undefined ? undefined : wholeNumber("view: scale", o.scale);
     const r = o.rect === undefined ? null : rectOf(draft, o.rect);
     const tile = tileOption(o.tile);
+    const critique = critiqueOption(o.critique);
     if (tile && o.rulers) {
       throw new Error(
         "view: rulers label sprite coordinates, which a tiled view repeats; drop rulers or tile."
@@ -1191,7 +1218,7 @@ export const createRuntime = ({
     const out = renderSpriteView(frames.map(picture), {
       background: o.background,
       columns,
-      critique: o.critique,
+      critique,
       ghosts,
       grid: gridOption(o.grid),
       labels: o.labels

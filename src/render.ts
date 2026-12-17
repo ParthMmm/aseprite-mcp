@@ -6,7 +6,7 @@ import { blendInto, mul } from "./blend.ts";
 import type { BlendMode } from "./blend.ts";
 import { wholeNumber } from "./check.ts";
 import { encodeGif, encodePng, guardImage } from "./codecs.ts";
-import { fromLinear, parseHex, toLinear } from "./color.ts";
+import { fromLinear, parseHex, rgbToOklab, toLinear } from "./color.ts";
 import { crop as cropCanvas } from "./raster.ts";
 import type { Canvas, Rect } from "./raster.ts";
 
@@ -28,7 +28,15 @@ export interface Layer {
   /** The layer's place in Aseprite's render order; defaults to its index in the list. */
   order?: number;
 }
-export type CritiquePanel = "color" | "gray" | "silhouette" | "deutan" | "1x";
+export type CritiquePanel =
+  | "color"
+  | "gray"
+  | "values"
+  | "silhouette"
+  | "squint"
+  | "deutan"
+  | "1x"
+  | "2x";
 export interface ExportTag {
   name: string;
   from: number;
@@ -87,10 +95,22 @@ const VIEW_DEFLATE_LEVEL = 3;
 export const CRITIQUE_PANELS: readonly CritiquePanel[] = [
   "color",
   "gray",
+  "values",
   "silhouette",
+  "squint",
   "deutan",
   "1x",
+  "2x",
 ];
+/** `critique: true`: the panels a sheet shows when none are named. */
+export const DEFAULT_CRITIQUE_PANELS: readonly CritiquePanel[] = [
+  "color",
+  "gray",
+  "silhouette",
+  "1x",
+];
+/** The values panel: OKLab L below 1/3 is dark, below 2/3 is mid, the rest is light. */
+const VALUE_LEVELS: readonly number[] = [40, 128, 216];
 const SHEET_GAP = 4;
 const SHEET_BACKGROUND: readonly number[] = [96, 96, 104, 255];
 // Machado et al. 2009, deuteranopia at full severity, applied to linear light.
@@ -693,6 +713,12 @@ const deutanRgb = (r: number, g: number, b: number): Rgb => {
   ];
 };
 
+const valueRgb = (r: number, g: number, b: number): Rgb => {
+  const [L] = rgbToOklab(Math.round(r), Math.round(g), Math.round(b));
+  const v = VALUE_LEVELS[Math.min(2, Math.floor(L * 3))];
+  return [v, v, v];
+};
+
 const shadePanel = (
   kind: CritiquePanel,
   r: number,
@@ -704,13 +730,13 @@ const shadePanel = (
     const luma = 0.299 * r + 0.587 * g + 0.114 * b;
     return [luma, luma, luma];
   }
-  if (kind === "deutan") {
+  if (kind === "deutan" || kind === "values") {
     const key = (r << 16) | (g << 8) | b;
     const hit = cache?.get(key);
     if (hit) {
       return hit;
     }
-    const rgb = deutanRgb(r, g, b);
+    const rgb = kind === "deutan" ? deutanRgb(r, g, b) : valueRgb(r, g, b);
     cache?.set(key, rgb);
     return rgb;
   }
@@ -729,7 +755,8 @@ const drawPanel = (
 ): void => {
   const { width: w, height: h, data } = cv;
   const cell = Math.max(2, s >> 1);
-  const deutanCache = kind === "deutan" ? new Map<number, Rgb>() : undefined;
+  const deutanCache =
+    kind === "deutan" || kind === "values" ? new Map<number, Rgb>() : undefined;
   const ground = background
     ? shadePanel(kind, background[0], background[1], background[2], deutanCache)
     : undefined;
@@ -767,6 +794,113 @@ const drawPanel = (
   }
 };
 
+/** The squint panel's scale: half the sheet's, so it reads small. */
+const squintScale = (scale: number): number => Math.max(1, scale >> 1);
+
+/**
+ * Separable box blur on premultiplied RGBA floats, `radius` px each way, edges clamped. Premultiplied, so
+ * transparent pixels add no black at the edges.
+ */
+const boxBlur = (
+  src: Float32Array,
+  w: number,
+  h: number,
+  radius: number,
+  horizontal: boolean
+): Float32Array => {
+  const out = new Float32Array(src.length);
+  const [len, lines] = horizontal ? [w, h] : [h, w];
+  const at = (line: number, k: number) =>
+    horizontal ? (line * w + k) * 4 : (k * w + line) * 4;
+  const span = 2 * radius + 1;
+  for (let line = 0; line < lines; line += 1) {
+    for (let k = 0; k < len; k += 1) {
+      const o = at(line, k);
+      for (let j = -radius; j <= radius; j += 1) {
+        const i = at(line, Math.min(len - 1, Math.max(0, k + j)));
+        out[o] += src[i] / span;
+        out[o + 1] += src[i + 1] / span;
+        out[o + 2] += src[i + 2] / span;
+        out[o + 3] += src[i + 3] / span;
+      }
+    }
+  }
+  return out;
+};
+
+/**
+ * The sprite at scale `s`, blurred by about half a sprite pixel each way (two box passes per axis), over the
+ * checkerboard or `background`: the large clusters of light and dark stay, the detail goes.
+ */
+const drawSquint = (
+  out: Uint8Array,
+  rowBytes: number,
+  cv: Canvas,
+  s: number,
+  left: number,
+  background?: Backdrop,
+  top = SHEET_GAP
+): void => {
+  const W = cv.width * s;
+  const H = cv.height * s;
+  let buf: Float32Array = new Float32Array(W * H * 4);
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      const i = (Math.trunc(y / s) * cv.width + Math.trunc(x / s)) * 4;
+      const a = cv.data[i + 3] / 255;
+      const o = (y * W + x) * 4;
+      buf[o] = cv.data[i] * a;
+      buf[o + 1] = cv.data[i + 1] * a;
+      buf[o + 2] = cv.data[i + 2] * a;
+      buf[o + 3] = a;
+    }
+  }
+  const radius = Math.max(1, Math.round(s / 2));
+  for (const horizontal of [true, true, false, false]) {
+    buf = boxBlur(buf, W, H, radius, horizontal);
+  }
+  const cell = Math.max(2, s >> 1);
+  const target: BlockTarget = {
+    cell,
+    checker: true,
+    cols: background ? null : checkerColumns(W, cell),
+    ground: background,
+    out,
+    rowBytes,
+    size: 1,
+  };
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      const o = (y * W + x) * 4;
+      const a = buf[o + 3];
+      const alpha = Math.min(255, Math.round(a * 255));
+      const un = a > 0 ? 1 / a : 0;
+      drawScaledPixel(
+        target,
+        x,
+        y,
+        left + x,
+        top + y,
+        Math.min(255, buf[o] * un),
+        Math.min(255, buf[o + 1] * un),
+        Math.min(255, buf[o + 2] * un),
+        alpha
+      );
+    }
+  }
+};
+
+/** A panel's pixel scale on a sheet of scale `scale`. */
+const panelScale = (kind: CritiquePanel, scale: number): number => {
+  if (kind === "1x") {
+    return 1;
+  }
+  if (kind === "2x") {
+    return 2;
+  }
+  return kind === "squint" ? squintScale(scale) : scale;
+};
+
 /** A `W x H` RGBA buffer filled with the sheet background. */
 const sheetBuffer = (W: number, H: number): Uint8Array => {
   const out = new Uint8Array(W * H * 4);
@@ -781,26 +915,36 @@ const sheetBuffer = (W: number, H: number): Uint8Array => {
 };
 
 /**
- * Panels side by side for judging a sprite: colour, values (gray), silhouette, true size (1x), optionally deutan.
+ * Panels side by side for judging a sprite, by default colour, values (gray), silhouette and true size (1x).
+ * Others: values (3 lightness levels), squint (blurred, half scale), deutan (deuteranopia), 2x (twice true size).
  * Without `scale`, a panel's longer side lands near 200 px: big enough to judge, small enough to read cheaply.
  */
 export const critiqueSheet = (
   cv: Canvas,
   {
-    panels = ["color", "gray", "silhouette", "1x"],
+    panels = DEFAULT_CRITIQUE_PANELS,
     scale = defaultScale(cv.width, cv.height, 200),
     background,
-  }: { panels?: CritiquePanel[]; scale?: number; background?: Backdrop } = {}
+  }: {
+    panels?: readonly CritiquePanel[];
+    scale?: number;
+    background?: Backdrop;
+  } = {}
 ): Rendered => {
+  if (!Array.isArray(panels) || panels.length === 0) {
+    throw new Error(
+      `critique panels must be a list of names from ${CRITIQUE_PANELS.join(", ")}; got ${JSON.stringify(panels)}.`
+    );
+  }
   for (const p of panels) {
     if (!CRITIQUE_PANELS.includes(p)) {
       throw new Error(
-        `Unknown critique panel '${p}'. Choose from ${CRITIQUE_PANELS.join(", ")}.`
+        `Unknown critique panel ${JSON.stringify(p)}. Choose from ${CRITIQUE_PANELS.join(", ")}.`
       );
     }
   }
   const { width: w, height: h } = cv;
-  const scales = panels.map((p) => (p === "1x" ? 1 : scale));
+  const scales = panels.map((p) => panelScale(p, scale));
   const W = scales.reduce(
     (sum, s) => sum + w * s,
     SHEET_GAP * (panels.length + 1)
@@ -812,7 +956,11 @@ export const critiqueSheet = (
   let left = SHEET_GAP;
   for (const [n, kind] of panels.entries()) {
     const s = scales[n];
-    drawPanel(out, rowBytes, cv, kind, s, left, background);
+    if (kind === "squint") {
+      drawSquint(out, rowBytes, cv, s, left, background);
+    } else {
+      drawPanel(out, rowBytes, cv, kind, s, left, background);
+    }
     left += w * s + SHEET_GAP;
   }
   return {
@@ -1043,7 +1191,8 @@ export const renderSpriteView = (
   frames: readonly Canvas[],
   o: {
     scale?: number;
-    critique?: boolean;
+    /** true for the default panels, or the panels to show. */
+    critique?: boolean | readonly CritiquePanel[];
     background?: string;
     ghosts?: OnionGhosts;
     columns?: number;
@@ -1054,7 +1203,8 @@ export const renderSpriteView = (
   const background = parseBackdrop(o.background);
   if (o.critique) {
     const cv = several ? frameStrip(frames) : frames[0];
-    return critiqueSheet(cv, { background, scale: o.scale });
+    const panels = o.critique === true ? undefined : o.critique;
+    return critiqueSheet(cv, { background, panels, scale: o.scale });
   }
   if (several || o.labels) {
     return contactSheet(frames, {

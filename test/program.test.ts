@@ -1038,11 +1038,11 @@ test("an unknown option key throws with the method, the key and the valid keys",
     ],
     [
       'c.outline({ color: "#000" })',
-      "outline: unknown option 'color'. Valid options: mode, palette, rect, strength, mask.",
+      "outline: unknown option 'color'. Valid options: light, mode, palette, rect, strength, mask.",
     ],
     [
       'c.outline("#000", { mode: "outside", width: 2 })',
-      "outline: unknown option 'width'. Valid options: mode, palette, rect, strength, mask.",
+      "outline: unknown option 'width'. Valid options: light, mode, palette, rect, strength, mask.",
     ],
     [
       'c.rect([0, 0, 2, 2], "#000", { filled: true })',

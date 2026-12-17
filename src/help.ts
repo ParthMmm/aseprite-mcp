@@ -25,7 +25,7 @@ Sprite { id, name, width, height, colorMode
   slice(name, o?: { bounds?, center?, pivot?, color?, data?, rename?, remove? }); slices()  // help("export")
   lint(o?: { frame?, layer?, checks?, palette?, tiles?, fix? }): { total, counts, issues }  // help("lint")
   tags(); durations(); motion(o?); read(o?); diff({ frame, to })  // help("animation")
-  view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion?; tile? }): Promise<{ path, width, height }>
+  view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?: true | { panels }; background?; grid?; rulers?; onion?; tile? }): Promise<{ path, width, height }>
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y); use the returned handle
   palette(): string[]; colors(o?: { layer?, frame? }): { color, count }[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // help("palette")
   setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned one
@@ -40,7 +40,7 @@ Cel { layer, frame
   map(palette, rows, o?: { x?, y?, flip?: "h"|"v"|"hv" }): number  // one char per pixel; "." and " " skip; "#00000000" erases
   px(points: [x, y, color][]): number; line(x0, y0, x1, y1, color, o?: { slope? }): number
   rect(r, color, o?: { fill? }): number; ellipse(r, color, o?: { fill? }): number; fill(x, y, color): number
-  outline(color?, o?: { mode?: "selective"|"outside"|"inside"; rect?; palette? }): number  // selective needs no colour
+  outline(color?, o?: { mode?: "selective"|"outside"|"inside"; rect?; palette?; light? }): number  // selective: no colour
   shift(dx, dy, o?: { rect?, wrap? }): number
   copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: deg, scale?, pivot?, method? }): number
   dither(r, colorA, colorB, o?: { ratio?, gradient?: "h"|"v", pattern? }): number  // help("maps")
@@ -56,7 +56,7 @@ Rules:
 - A throw or timeout commits nothing (the result lists what it discarded); await s.commit("label") checkpoints.
 - No per-pixel JS loops (slow): use map/rect/fill/shift and mask.
 - Return only what you need (counts, a few rows).
-- view() writes a PNG and returns its path; open it to look. critique: true judges colour, values and silhouette.
+- view() returns the path of a PNG; open it to look. critique: colour, values, silhouette.
 - Warnings name drawing calls that dropped pixels off the canvas; move the art or s.resize().
 - Unknown option keys throw.
 - If the artist drew on your cels too, edits merge (artist wins overlaps); the commit reports merged and lost.
@@ -151,15 +151,22 @@ export const TOPICS: Record<HelpTopic, string> = {
 - s.view({ critique: true }) shows four panels: colour, grayscale values, silhouette and true size (1x).
   Values: the shapes must read in gray; if not, the shades are too close. Silhouette: the pose must read
   as a solid shape. True size: details smaller than a pixel cluster disappear.
+- s.view({ critique: { panels: ["values", "squint", "2x"] } }) picks the panels, in that order. Names: color, gray,
+  values, silhouette, squint, deutan, 1x, 2x. values: OKLab lightness in 3 levels (under 1/3 dark, under 2/3 mid,
+  the rest light), so the light direction, value groups and banding or pillow rings show. squint: blurred at half
+  scale; a few large clusters of light and dark should still show. deutan: as a deuteranope sees it (red-green).
+  2x: twice true size, as many games show sprites.
 - Zoom into a detail with rect: s.view({ rect: [8, 8, 16, 16] }).
 - background: "#080707" draws the app's ground colour instead of the checkerboard, in the view and in the colour and
-  gray critique panels. Use it to check that dark art still reads where it will be shown.
+  shaded critique panels. Use it to check that dark art still reads where it will be shown.
 - Grid, rulers and onion skin: see help("view").
 - Look once after the main shapes, then fix only the rows that are wrong (map with x/y). Do not view after
   every small change; each view is an image you must read.
-- Style: light from the top-left. Avoid pure black outlines on coloured areas; outline() with the default
-  selective mode derives a darker, cooler edge from each neighbour. outline({ palette: P }) keeps it on palette. Draw flat shapes first, then shading,
-  then highlights, then outline.`,
+- Style: pick one light direction, top-left by default. Avoid pure black outlines on coloured areas; outline() with
+  the default selective mode derives a darker, cooler edge from each neighbour. outline({ palette: P }) keeps it on
+  palette. outline({ light: [1, -1] }) faces the lighter edge to a light from the top-right ([dx, dy] points to the
+  light; default [-1, -1]); outside and inside ignore it. Draw flat shapes first, then shading, then highlights,
+  then outline.`,
 
   export: `Export and reference images
 - await s.export("slime", { scale: 4, gif: true }) writes slime.png (the sprite sheet), slime.json and slime.gif
@@ -483,8 +490,8 @@ export const TOPICS: Record<HelpTopic, string> = {
   background, onion and critique, and in a contact sheet each frame is tiled. compare and rulers refuse it.
   Seamless tile recipe: see help("maps").
 - A contact sheet draws the grid in each cell but ignores rulers and onion. A tag or range of one frame draws a
-  plain view unless labels is set. critique: true ignores the grid, rulers, onion and labels; with several frames
-  it puts them side by side in one critique sheet.`,
+  plain view unless labels is set. critique (true, or { panels: [...] }: see help("critique")) ignores the grid,
+  rulers, onion and labels; with several frames it puts them side by side in one critique sheet.`,
 };
 
 // Most useful first; the agent reads this list in order.

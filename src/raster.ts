@@ -64,8 +64,11 @@ export interface OutlineOptions extends RectOptions {
   strength?: number;
   /** selective: each derived colour becomes the nearest of these (OKLab). */
   palette?: readonly string[] | Palette;
+  /** selective: where the light comes from, as [dx, dy]; [-1, -1] (top-left) by default. */
+  light?: readonly [dx: number, dy: number];
 }
 export const OUTLINE_OPTIONS = {
+  light: true,
   mode: true,
   palette: true,
   rect: true,
@@ -685,22 +688,45 @@ const snapper = (
   return ([r, g, b, a]) => rgba(list[nearest(r, g, b, a)]);
 };
 
+/** outline's `light` as two finite numbers, not both 0. */
+const lightVector = (light: unknown): readonly [number, number] => {
+  if (
+    !Array.isArray(light) ||
+    light.length !== 2 ||
+    !light.every((v) => typeof v === "number" && Number.isFinite(v)) ||
+    (light[0] === 0 && light[1] === 0)
+  ) {
+    throw new Error(
+      `outline: light must be [dx, dy], the direction the light comes from, such as [-1, -1] for top-left; got ${JSON.stringify(light)}.`
+    );
+  }
+  return [light[0], light[1]];
+};
+
 /**
  * 1 px outline around everything opaque (alpha >= 128 counts as solid).
  * selective: outside the shape, each pixel derived from the fill it borders (darker and cooler on the shadow side,
- * lighter facing the top-left light); `color` is unused; with `palette`, each derived colour snaps to its nearest
- * entry. outside / inside: `color` outside or on the edge (`palette` does not change it).
+ * lighter facing the light, top-left unless `light` says otherwise); `color` is unused; with `palette`, each derived
+ * colour snaps to its nearest entry. outside / inside: `color` outside or on the edge (`palette` and `light` do not
+ * change it).
  */
 export const outline = (
   cv: Canvas,
   color: string | undefined,
-  { mode = "selective", rect: r, strength = 0.6, palette }: OutlineOptions = {}
+  {
+    mode = "selective",
+    rect: r,
+    strength = 0.6,
+    palette,
+    light = [-1, -1],
+  }: OutlineOptions = {}
 ): number => {
   if (!OUTLINE_MODES.has(mode)) {
     throw new Error(
       `outline mode must be selective, outside or inside, got ${JSON.stringify(mode)}.`
     );
   }
+  const [lx, ly] = lightVector(light);
   const { width: w, height: h, data: d } = cv;
   const alphaAt = (x: number, y: number): number =>
     x < 0 || y < 0 || x >= w || y >= h ? 0 : d[(y * w + x) * 4 + 3];
@@ -745,8 +771,8 @@ export const outline = (
     if (bestKey === -1) {
       return null;
     }
-    // The shape lies right or below, so this edge faces the top-left light.
-    const towardLight = pullX + pullY > 0;
+    // The shape lies away from the light, so this edge faces it. With [-1, -1]: the shape lies right or below.
+    const towardLight = pullX * lx + pullY * ly < 0;
     const cacheKey = bestKey * 2 + (towardLight ? 1 : 0);
     const cached = shadeCache.get(cacheKey);
     if (cached) {
