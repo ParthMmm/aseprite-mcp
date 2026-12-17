@@ -538,6 +538,36 @@ test("method picks the sampler: rotsprite and nearest give different pixels", ()
   );
 });
 
+test("rotsprite turns the sword with an unbroken outline", () => {
+  const at = (rotate: number) =>
+    R.read(R.transform(sword(), { rotate }), { palette: SWORD_PALETTE }).rows;
+  // 16x5 at 30 degrees: a 17x13 box; rows 0-1 and 11-12 are empty.
+  assert.deepEqual(at(30).slice(2, 11), [
+    "..k.kk",
+    "..kbyy",
+    "...kyk",
+    "...kkkkgkk",
+    "...k..kwwkk",
+    ".......kkwwkk",
+    ".........kkwwk",
+    "...........kkgk",
+    "..............k",
+  ]);
+  assert.deepEqual(at(45).slice(2, 13), [
+    "..kk.k",
+    "..kbyk",
+    "...yyk",
+    "..kkkkk",
+    ".....kgkk",
+    "......kwkk",
+    "......kkwkk",
+    ".......kkwkk",
+    "........kkwk",
+    ".........kkgk",
+    "...........kk",
+  ]);
+});
+
 test("copy with pivot puts the pivot pixel on (x, y) at any angle", () => {
   const src = canvas(["rrrrg", "rrrrr"]);
   for (const rotate of [0, 90, 180, 270, 45, 22.5, 200, -73]) {

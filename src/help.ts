@@ -272,7 +272,8 @@ const TOPICS: Record<HelpTopic, string> = {
   The result fills the turned rect's bounding box, rounded up to whole pixels; box pixels outside the turned rect
   keep the destination's pixels. method: "rotsprite" (default) upscales 8x with Scale2x, turns, and samples back,
   which keeps lines and outlines cleaner; "nearest" samples directly. Both copy source pixels, so they add no new
-  colours or alpha values. rotsprite takes up to 256x256 pixels of art per call.
+  colours or alpha values, but a lone 1-px detail can drop out at some angles. rotsprite takes up to 256x256
+  pixels of art per call.
 - pivot: [x, y] is a source pixel (same coordinates as rect) that lands on (x, y); x and y default to the pivot, so
   the part turns in place: fx.copy(body, { rect: [8, 4, 3, 10], pivot: [9, 4], rotate: 30 }) swings an arm about
   its shoulder onto layer fx. Copy to another layer, or clear the rect first: the unturned pixels stay. With a

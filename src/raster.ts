@@ -820,11 +820,7 @@ export const transform = (
 };
 
 const checkPivot = (p: unknown): readonly [number, number] => {
-  if (
-    !Array.isArray(p) ||
-    p.length !== 2 ||
-    !p.every((v) => typeof v === "number" && Number.isFinite(v))
-  ) {
+  if (!Array.isArray(p) || p.length !== 2 || !p.every(finite)) {
     throw new Error(
       `pivot must be [x, y], a pixel in the source (the same coordinates as rect), got ${JSON.stringify(p)}.`
     );
