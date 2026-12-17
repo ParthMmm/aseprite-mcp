@@ -19,20 +19,34 @@ export interface SheetTag {
   color?: string;
 }
 
+/** One frame entry; with mergeDuplicates several share a `frame` rect. */
+export interface SheetFrame {
+  /** The frame's number in the exported range, for its file name. */
+  n: number;
+  duration: number;
+  /** Where its image sits in the sheet. */
+  frame: Rect;
+  /** The part of the frame that image holds (all of it unless trimmed), in frame pixels. */
+  source: Rect;
+}
+
 export interface AsepriteSheetInput {
   /** The sprite's file name, such as "slime.aseprite"; frame file names derive from it. */
   title: string;
   /** Set when one tag was exported: file names then carry "#tag". */
   tag?: string;
+  /** Set when one layer was exported: file names then carry "(layer)". */
+  layer?: string;
   image: string;
   version: string | null;
   scale: number;
-  /** One frame's size in the sheet, already scaled. */
+  /** One frame's size, already scaled. */
   width: number;
   height: number;
   size: { w: number; h: number };
-  cells: readonly (readonly [x: number, y: number])[];
-  durations: readonly number[];
+  /** Frames in the exported range, ignored ones included: file names number frames only when it is above 1. */
+  count: number;
+  frames: readonly SheetFrame[];
   /** Every tag in the sprite, with sprite frame numbers: Aseprite lists them all even for a one-tag sheet. */
   tags: readonly SheetTag[];
   /** Bottom to top; a group follows its children. */
@@ -58,19 +72,22 @@ const box = ([x, y, w, h]: Rect, k: number): Box => ({
   y: y * k,
 });
 
+/** Aseprite marks a frame trimmed only when its kept rect is smaller than the frame. */
+export const isTrimmed = (rect: Rect, width: number, height: number) =>
+  rect[2] !== width || rect[3] !== height;
+
 const frameName = (
-  title: string,
-  tag: string | undefined,
-  n: number,
-  count: number
+  { title, tag, layer, count }: AsepriteSheetInput,
+  n: number
 ): string => {
   const dot = title.lastIndexOf(".");
   const stem = dot > 0 ? title.slice(0, dot) : title;
   // Aseprite's "{title} {frame}.{extension}" leaves the dot for an unsaved sprite: "Sprite 0.".
   const ext = dot > 0 ? title.slice(dot) : ".";
+  const layerPart = layer === undefined ? "" : ` (${layer})`;
   const tagPart = tag === undefined ? "" : ` #${tag}`;
   const framePart = count > 1 ? ` ${n}` : "";
-  return `${stem}${tagPart}${framePart}${ext}`;
+  return `${stem}${layerPart}${tagPart}${framePart}${ext}`;
 };
 
 /** Visible layers bottom to top as Aseprite lists them: a group before its children, hidden branches left out. */
@@ -116,14 +133,14 @@ export const asepriteSheetJson = (o: AsepriteSheetInput): object => {
   const k = o.scale;
   const whole = { h: o.height, w: o.width };
   return {
-    frames: o.cells.map(([x, y], n) => ({
-      duration: o.durations[n],
-      filename: frameName(o.title, o.tag, n, o.cells.length),
-      frame: { ...whole, x, y },
+    frames: o.frames.map((f) => ({
+      duration: f.duration,
+      filename: frameName(o, f.n),
+      frame: box(f.frame, 1),
       rotated: false,
       sourceSize: whole,
-      spriteSourceSize: { ...whole, x: 0, y: 0 },
-      trimmed: false,
+      spriteSourceSize: box(f.source, 1),
+      trimmed: isTrimmed(f.source, o.width, o.height),
     })),
     meta: {
       app: APP,

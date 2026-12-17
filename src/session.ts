@@ -222,7 +222,8 @@ export interface SpriteDraft {
   readable: (layer: string, frame: number) => Uint8Array;
   writable: (layer: string, frame: number) => Uint8Array;
   bounds: (layer: string, frame: number) => R.Rect | null;
-  flatten: (frame: number) => R.Canvas;
+  /** The frame composited; `only` limits it to those layer paths, shown even when hidden, as Aseprite's --layer. */
+  flatten: (frame: number, only?: readonly string[]) => R.Canvas;
   layer: (name: string, o?: LayerOptions) => void;
   setFrames: (count: number, duration?: unknown) => void;
   frame: (index: number, o?: FrameOptions) => void;
@@ -1601,22 +1602,29 @@ const checkPaletteChange = (change: PaletteChange): void => {
  * below it, as if the group were not there: a group has no opacity or blend mode of its own. A hidden group
  * hides every layer inside it.
  */
-const visibleLayers = (d: DraftState): Layer[] => {
+const visibleLayers = (d: DraftState, only?: readonly string[]): Layer[] => {
   const byPath = new Map(d.structure.layers.map((l) => [l.path, l]));
   const shown = (path: string): boolean => {
     for (let p = path; p; p = parentOf(p)) {
+      if (only?.includes(p)) {
+        return true;
+      }
       if (!byPath.get(p)?.visible) {
         return false;
       }
     }
-    return true;
+    return only === undefined;
   };
   return d.structure.layers.filter((l) => !l.group && shown(l.path));
 };
 
-const flattenDraft = (d: DraftState, frame: number): R.Canvas =>
+const flattenDraft = (
+  d: DraftState,
+  frame: number,
+  only?: readonly string[]
+): R.Canvas =>
   composite(
-    visibleLayers(d).map((l) => ({
+    visibleLayers(d, only).map((l) => ({
       blend: l.blend,
       data: readableOf(d, l.path, frame),
       opacity: l.opacity,
@@ -2009,7 +2017,7 @@ export const createSpriteStore = ({
       get durations() {
         return st.d.structure.durations;
       },
-      flatten: (frame) => flattenDraft(st.d, frame),
+      flatten: (frame, only) => flattenDraft(st.d, frame, only),
       frame: (index, o = {}) => {
         if (
           o.insert !== undefined ||

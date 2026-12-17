@@ -56,7 +56,7 @@ import type {
 } from "./motion.ts";
 import { BUILTIN_PALETTES, findBuiltin, keyedPalette } from "./palettes.ts";
 import * as R from "./raster.ts";
-import type { OnionGhosts } from "./render.ts";
+import type { OnionGhosts, SheetOptions } from "./render.ts";
 import {
   buildSpriteExport,
   compareSheet,
@@ -147,25 +147,42 @@ export interface ImageHandle {
   read: (o?: R.ReadOptions) => R.PixelRows;
 }
 
-export interface ExportOptions {
+export type ExportSplit = "tags" | "layers" | "slices";
+export interface ExportOptions extends SheetOptions {
   scale?: number;
   tag?: string;
   sheet?: boolean;
   gif?: boolean;
   columns?: number;
   json?: "default" | "aseprite";
+  /** One sheet (and JSON and GIF) per tag, visible layer or slice. */
+  split?: ExportSplit;
+  /** Only these layer paths; a group brings its children. */
+  layers?: string[];
 }
 const EXPORT_OPTIONS = {
   columns: true,
+  extrude: true,
   gif: true,
+  ignoreEmpty: true,
   json: true,
+  layers: true,
+  mergeDuplicates: true,
+  padding: true,
   scale: true,
   sheet: true,
+  split: true,
   tag: true,
+  trim: true,
 } satisfies OptionKeys<ExportOptions>;
+const EXPORT_SPLITS: ReadonlySet<unknown> = new Set([
+  "tags",
+  "layers",
+  "slices",
+]);
 
 /** Absolute paths of the files written; width and height are one frame's size in them. */
-export interface ExportResult {
+export interface ExportFiles {
   sheet?: string;
   json?: string;
   gif?: string;
@@ -173,6 +190,90 @@ export interface ExportResult {
   width: number;
   height: number;
 }
+/** With split, the files are in parts, and frames, width and height cover them all. */
+export interface ExportResult extends ExportFiles {
+  parts?: (ExportFiles & { name: string })[];
+}
+
+/** One output of export: the whole sprite, or one tag, layer or slice of it. */
+interface ExportPart {
+  name?: string;
+  tag?: unknown;
+  /** Layer paths to composite; undefined means the visible layers. */
+  only?: readonly string[];
+  slice?: Slice;
+}
+
+const exportLayers = (draft: SpriteDraft, layers: unknown): string[] => {
+  const all = draft.layers();
+  if (
+    !Array.isArray(layers) ||
+    layers.length === 0 ||
+    layers.some((l) => typeof l !== "string" || !all.includes(l))
+  ) {
+    throw new Error(
+      `export: layers must be layer paths from s.layers(), got ${JSON.stringify(layers)}. Layers: ${all.join(", ")}.`
+    );
+  }
+  return layers as string[];
+};
+
+const under = (path: string, root: string): boolean =>
+  path === root || path.startsWith(`${root}/`);
+
+/** The parts to export: one, or one per tag, layer (pixel layers that show, or of `only`) or slice. */
+const exportParts = (
+  draft: SpriteDraft,
+  split: unknown,
+  tag: unknown,
+  only: readonly string[] | undefined
+): ExportPart[] => {
+  if (split === undefined) {
+    return [{ only, tag }];
+  }
+  if (!EXPORT_SPLITS.has(split)) {
+    throw new Error(
+      `export: split must be "tags", "layers" or "slices", got ${JSON.stringify(split)}.`
+    );
+  }
+  if (tag !== undefined) {
+    throw new Error(
+      'export: pass tag or split, not both; split: "tags" writes one sheet per tag.'
+    );
+  }
+  let parts: ExportPart[];
+  if (split === "tags") {
+    parts = draft.tags.map((t) => ({ name: t.name, only, tag: t.name }));
+  } else if (split === "slices") {
+    parts = draft
+      .slices('export({ split: "slices" })')
+      .map((slice) => ({ name: slice.name, only, slice }));
+  } else {
+    // As in flatten: a named layer shows; below a named group, each layer and group keeps its visibility.
+    const info = draft.layerInfo();
+    const visible = new Map(info.map((l) => [l.path, l.visible]));
+    const shown = (path: string): boolean => {
+      for (let p = path; p; p = p.slice(0, Math.max(0, p.lastIndexOf("/")))) {
+        if (only?.includes(p)) {
+          return true;
+        }
+        if (!visible.get(p)) {
+          return false;
+        }
+      }
+      return only === undefined;
+    };
+    parts = info
+      .filter((l) => !l.group && shown(l.path))
+      .map((l) => ({ name: l.path, only: [l.path] }));
+  }
+  if (parts.length === 0) {
+    throw new Error(
+      `export: split: "${split}" found no ${split === "layers" ? "pixel layers" : split} to export.`
+    );
+  }
+  return parts;
+};
 
 export interface CelHandle {
   layer: string;
@@ -1038,7 +1139,10 @@ export const createRuntime = ({
     return { height: out.height, path, width: out.width };
   };
 
-  /** Writes <name>.png + <name>.json (the sheet) and/or <name>.gif, only after every part encoded. */
+  /**
+   * Writes <name>.png + <name>.json (the sheet) and/or <name>.gif, or <name>-<part>.* per split part, only after
+   * every part encoded.
+   */
   const exportSprite = async (
     draft: SpriteDraft,
     nameOrPath: unknown,
@@ -1056,58 +1160,137 @@ export const createRuntime = ({
         `export: json must be "default" or "aseprite", got ${JSON.stringify(json)}.`
       );
     }
-    const aseprite =
-      json === "aseprite"
-        ? {
-            layers: draft.layerInfo(),
-            slices: draft.slices('export({ json: "aseprite" })'),
-            title: draft.name,
-            version: draft.asepriteVersion,
-          }
-        : undefined;
+    const selected =
+      o.layers === undefined ? undefined : exportLayers(draft, o.layers);
+    const parts = exportParts(draft, o.split, o.tag, selected);
+    const slices =
+      json === "aseprite" ? draft.slices('export({ json: "aseprite" })') : [];
     const base = nameOrPath.slice(
       0,
       nameOrPath.length - nodePath.extname(nameOrPath).length
     );
-    const pathFor = (ext: string) => workspace.resolvePath(`${base}${ext}`);
-    const [jsonPath, pngPath, gifPath] = await Promise.all([
-      sheet ? pathFor(".json") : null,
-      sheet ? pathFor(".png") : null,
-      gif ? pathFor(".gif") : null,
-    ]);
-    await draft.commit("program");
-    const frames = Array.from({ length: draft.frames() }, (_, f) =>
-      draft.flatten(f)
+    const stems = parts.map((p) =>
+      p.name === undefined
+        ? base
+        : `${base}-${p.name.replaceAll(/[^\w.-]+/gu, "_")}`
     );
-    const built = buildSpriteExport({
-      aseprite,
-      columns: o.columns,
-      durations: draft.durations,
-      frames,
-      gif,
-      scale: o.scale,
-      sheet,
-      sheetImageName: pngPath ? nodePath.basename(pngPath) : undefined,
-      tag: o.tag,
-      tags: draft.tags,
-    });
-    const files: [string, Buffer | string][] = [];
-    const out: ExportResult = {
-      frames: built.frames,
-      height: built.height,
-      width: built.width,
-    };
-    if (pngPath && jsonPath && built.sheetPng && built.sheetJson) {
-      out.sheet = pngPath;
-      out.json = jsonPath;
-      files.push([pngPath, built.sheetPng], [jsonPath, built.sheetJson]);
+    const clash = stems.find((stem, i) => stems.indexOf(stem) !== i);
+    if (clash !== undefined) {
+      throw new Error(
+        `export: two ${String(o.split)} share the file name ${nodePath.basename(clash)}; rename one.`
+      );
     }
-    if (gifPath && built.gif) {
-      out.gif = gifPath;
-      files.push([gifPath, built.gif]);
+    const paths = await Promise.all(
+      stems.map(async (stem) => {
+        const pathFor = (ext: string) => workspace.resolvePath(`${stem}${ext}`);
+        const [jsonPath, pngPath, gifPath] = await Promise.all([
+          sheet ? pathFor(".json") : null,
+          sheet ? pathFor(".png") : null,
+          gif ? pathFor(".gif") : null,
+        ]);
+        return { gifPath, jsonPath, pngPath };
+      })
+    );
+    await draft.commit("program");
+    const flattened = new Map<string, R.Canvas[]>();
+    const framesOf = (only: readonly string[] | undefined): R.Canvas[] => {
+      const key = JSON.stringify(only ?? null);
+      let frames = flattened.get(key);
+      if (!frames) {
+        frames = Array.from({ length: draft.frames() }, (_, f) =>
+          draft.flatten(f, only)
+        );
+        flattened.set(key, frames);
+      }
+      return frames;
+    };
+    const files: [string, Buffer | string][] = [];
+    const results = parts.map((part, i) => {
+      const { jsonPath, pngPath, gifPath } = paths[i];
+      const { only, slice } = part;
+      const aseprite =
+        json === "aseprite"
+          ? {
+              layers: draft.layerInfo().map((l) => ({
+                ...l,
+                // A named layer shows even when hidden, and so do the groups above it.
+                visible: only
+                  ? only.some((root) => under(root, l.path))
+                  : l.visible,
+              })),
+              slices: slice
+                ? [
+                    {
+                      ...slice,
+                      bounds: [
+                        0,
+                        0,
+                        slice.bounds[2],
+                        slice.bounds[3],
+                      ] as R.Rect,
+                    },
+                  ]
+                : slices,
+              title: draft.name,
+              version: draft.asepriteVersion,
+              ...(only?.length === 1 && {
+                layer: only[0].slice(only[0].lastIndexOf("/") + 1),
+              }),
+            }
+          : undefined;
+      const built = buildSpriteExport({
+        aseprite,
+        columns: o.columns,
+        crop: slice?.bounds,
+        durations: draft.durations,
+        extrude: o.extrude,
+        frames: framesOf(only),
+        gif,
+        ignoreEmpty: o.ignoreEmpty,
+        mergeDuplicates: o.mergeDuplicates,
+        padding: o.padding,
+        scale: o.scale,
+        sheet,
+        sheetImageName: pngPath ? nodePath.basename(pngPath) : undefined,
+        tag: part.tag,
+        tags: draft.tags,
+        trim: o.trim,
+      });
+      const out: ExportFiles = {
+        frames: built.frames,
+        height: built.height,
+        width: built.width,
+      };
+      if (pngPath && jsonPath && built.sheetPng && built.sheetJson) {
+        out.sheet = pngPath;
+        out.json = jsonPath;
+        files.push([pngPath, built.sheetPng], [jsonPath, built.sheetJson]);
+      }
+      if (gifPath && built.gif) {
+        out.gif = gifPath;
+        files.push([gifPath, built.gif]);
+      }
+      return out;
+    });
+    // ignoreEmpty can leave a part with no frames: split skips it, and fails only when every part is empty.
+    const written = results.flatMap((r, i) =>
+      r.frames > 0 ? [{ name: parts[i].name ?? "", ...r }] : []
+    );
+    if (written.length === 0) {
+      throw new Error(
+        "export: every frame is empty, so ignoreEmpty left nothing to write."
+      );
     }
     await Promise.all(files.map(([abs, body]) => writeFile(abs, body)));
-    return out;
+    if (o.split === undefined) {
+      return results[0];
+    }
+    return {
+      frames: written.reduce((sum, r) => sum + r.frames, 0),
+      height: Math.max(...written.map((r) => r.height)),
+      parts: written,
+      width: Math.max(...written.map((r) => r.width)),
+    };
   };
 
   const spriteHandle = (run: Run, draft: SpriteDraft): SpriteHandle => {

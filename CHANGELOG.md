@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Sheet export options for game engines without an Aseprite importer: `s.export(name, { split: "tags" | "layers" | "slices", layers, trim, padding, extrude, mergeDuplicates, ignoreEmpty })`. `split` writes one sheet, JSON and GIF per tag, visible pixel layer or slice (cropped to the slice) and lists them in the result's `parts`. `layers` limits the export to the named layer paths. `trim`, `padding`, `extrude`, `mergeDuplicates` and `ignoreEmpty` place frames and fill `frame`, `spriteSourceSize`, `sourceSize` and `trimmed` exactly as Aseprite 1.3.18's CLI does for `--trim`, `--shape-padding`/`--border-padding`, `--extrude`, `--merge-duplicates` and `--ignore-empty`; `test/aseprite-sheet.test.ts` compares the rects and pixels with real Aseprite.
+
 ## 0.4.0 - 2026-12-17
 
 - Masked drawing. Every Cel drawing method (`map`, `px`, `line`, `rect`, `ellipse`, `fill`, `dither`, `copy`, `recolor`, `shift`, `outline`, `clear`) takes a `mask` option and changes only the pixels inside it: `"alpha"` (this cel's opaque pixels, Aseprite's lock alpha), `"selection"` (the artist's real lasso or magic-wand shape), a `Cel` or `{ layer, frame? }` (that cel's opaque pixels, so a multiply shading layer stays inside the body), or a `Mask`. `px`, `line`, `fill` and `clear` take a new options object as their last argument; `clear({ mask })` also works. Pixels outside the mask keep their value and do not count as changed. Shading, texture and highlight passes no longer spill past the silhouette, and need no per-pixel loop.

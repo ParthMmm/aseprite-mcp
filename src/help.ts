@@ -34,7 +34,7 @@ Sprite { id, name, width, height, colorMode
   undo(n = 1); redo(n = 1)
   changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // artist edits since last call
   save(nameOrPath?): Promise<string>  // "slime" -> the sprites folder; help("files")
-  export(name, o?: { scale?, tag?, sheet? = true, gif?, columns?, json?: "aseprite" }): Promise<{ sheet?, json?, gif?, ... }> }
+  export(name, o?: { scale?, tag?, gif?, json?: "aseprite", split?, trim?, ... }): Promise<{ sheet?, json?, gif?, parts? }> }
 Cel { layer, frame
   map(palette, rows, o?: { x?, y?, flip?: "h"|"v"|"hv" }): number  // one char per pixel; "." and " " skip; "#00000000" erases
   px(points: [x, y, color][]): number; line(x0, y0, x1, y1, color, o?: { slope? }): number
@@ -163,6 +163,19 @@ const TOPICS: Record<HelpTopic, string> = {
 - Each frame is the visible layers composited in their blend mode at their opacity, scaled up by scale (whole number, nearest
   neighbour). The sheet puts frames left to right in one row; columns: 4 wraps it into a grid.
 - tag: "idle" exports only that tag's frames. sheet: false skips the PNG and JSON.
+- split: "tags" | "layers" | "slices" writes one set of files per tag, visible pixel layer or slice, named
+  <name>-<part> ("slime-walk.png"; characters other than letters, digits, . - _ become _). It returns
+  { parts: [{ name, sheet, json, gif, frames, width, height }], frames, width, height }. A slice sheet crops each
+  frame to the slice. split and tag do not combine.
+- layers: ["body", "fx/glow"] exports only those layer paths (s.layers()). As with Aseprite's --layer, a named
+  layer shows even when hidden, and a named group brings its children that are not hidden.
+- Game-engine options, placed as Aseprite's CLI places them: trim: true crops each frame to its opaque pixels
+  (an empty frame becomes 1x1) and records spriteSourceSize, sourceSize and trimmed in the JSON. padding: 2 puts
+  2 px between frames and at the border; extrude: true repeats each frame's edge pixels 1 px outward (both stop
+  texture bleeding). mergeDuplicates: true stores identical frames once; their JSON entries share one rect.
+  ignoreEmpty: true leaves out frames with no opaque pixel; the default JSON then gives each entry's frame number
+  (frame) so tags still map to frames; with split, a part with only empty frames is skipped. GIFs keep every
+  frame, whole.
 - The JSON lists frames ({ x, y, w, h, duration } in ms), tags ({ name, from, to, direction }), size and scale.
 - json: "aseprite" writes Aseprite's own json-array data instead, for game engines: frames ({ filename, frame,
   sourceSize, duration, ... }) and meta { frameTags, layers, slices, size, scale: "1" }. Slice bounds, center and
