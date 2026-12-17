@@ -236,19 +236,37 @@ test("masked shift, copy, px, map, dither, outline and recolor count only pixels
 test("errors: no selection, unknown layer, bad value, a mask from before resize, bad c.mask options", async () => {
   const { run } = await setup();
   const cases: [string, RegExp][] = [
-    [`c.rect([0, 0, 2, 2], "#f00", { mask: "selection" })`, /mask: "selection": nothing is selected/u],
+    [
+      `c.rect([0, 0, 2, 2], "#f00", { mask: "selection" })`,
+      /mask: "selection": nothing is selected/u,
+    ],
     [`c.px([[0, 0, "#f00"]], { mask: { layer: "nope" } })`, /mask: .*nope/u],
-    [`c.line(0, 0, 1, 1, "#f00", { mask: 3 })`, /mask takes "alpha", "selection", a Cel/u],
+    [
+      `c.line(0, 0, 1, 1, "#f00", { mask: 3 })`,
+      /mask takes "alpha", "selection", a Cel/u,
+    ],
     [`c.fill(0, 0, "#f00", { mask: { mask: 7 } })`, /mask takes "alpha"/u],
-    [`const m = c.mask({ alpha: true }); const t = s.resize(8, 8); t.cel("Layer 1").rect([0, 0, 1, 1], "#f00", { mask: m })`, /mask is 6x4, but the canvas is 8x8/u],
+    [
+      `const m = c.mask({ alpha: true }); const t = s.resize(8, 8); t.cel("Layer 1").rect([0, 0, 1, 1], "#f00", { mask: m })`,
+      /mask is 6x4, but the canvas is 8x8/u,
+    ],
     [`c.mask()`, /mask: pass color/u],
     [`c.mask({ colour: "#f00" })`, /mask: unknown option 'colour'/u],
     [`c.mask({ color: "#f00", contiguous: false })`, /contiguous needs at/u],
     [`c.mask({ at: [9, 0] })`, /at \[9, 0\] is outside the 6x4 canvas/u],
     [`c.mask({ alpha: true, color: "#f00" })`, /alpha: true on its own/u],
-    [`c.mask({ color: "#f00", tolerance: -1 })`, /tolerance must be a number >= 0/u],
-    [`c.rect([0, 0, 1, 1], "#f00", { maks: "alpha" })`, /rect: unknown option 'maks'/u],
-    [`c.clear([0, 0, 1, 1], { rect: [0, 0, 1, 1] })`, /clear: unknown option 'rect'/u],
+    [
+      `c.mask({ color: "#f00", tolerance: -1 })`,
+      /tolerance must be a number >= 0/u,
+    ],
+    [
+      `c.rect([0, 0, 1, 1], "#f00", { maks: "alpha" })`,
+      /rect: unknown option 'maks'/u,
+    ],
+    [
+      `c.clear([0, 0, 1, 1], { rect: [0, 0, 1, 1] })`,
+      /clear: unknown option 'rect'/u,
+    ],
   ];
   const results = await Promise.all(
     cases.map(([code]) => run(`${BODY}\n${code}`))

@@ -17,6 +17,8 @@ import { help } from "./help.ts";
 import { listLibs, mapError, prepare, readLib, saveLib } from "./library.ts";
 import type { MappedError, Prepared } from "./library.ts";
 import type { Link } from "./link.ts";
+import { LINT_OPTIONS, lint } from "./lint.ts";
+import type { LintOptions, LintResult } from "./lint.ts";
 import {
   clipTo,
   intersect,
@@ -28,8 +30,6 @@ import {
   summary,
 } from "./mask.ts";
 import type { Bits, MaskHandle, MaskOption, SelectOptions } from "./mask.ts";
-import { LINT_OPTIONS, lint } from "./lint.ts";
-import type { LintOptions, LintResult } from "./lint.ts";
 import {
   DIFF_OPTIONS,
   frameArg,
@@ -683,12 +683,7 @@ const celHandle = (
           `mask: "selection": nothing is selected in '${draft.name}'. Select an area in Aseprite, or pass another mask.`
         );
       }
-      return selectionBits(
-        draft.width,
-        draft.height,
-        sel,
-        draft.selectionRows
-      );
+      return selectionBits(draft.width, draft.height, sel, draft.selectionRows);
     }
     const ref = (m && typeof m === "object" ? m : {}) as CelRef & {
       mask?: unknown;
@@ -759,7 +754,9 @@ const celHandle = (
     clear: (r, o) => {
       // clear({ mask }) is clear(undefined, { mask }).
       const [area, opts] =
-        r && typeof r === "object" && !Array.isArray(r) ? [undefined, r] : [r, o];
+        r && typeof r === "object" && !Array.isArray(r)
+          ? [undefined, r]
+          : [r, o];
       checkOptions("clear", opts, MASK_OPTION);
       return draw(
         "clear",
@@ -788,12 +785,14 @@ const celHandle = (
         );
       }
       const data = src.readable(from.layer, from.frame ?? 0);
-      return draw("copy", (c) =>
-        R.copy(
-          c,
-          { data, height: src.height, width: src.width },
-          { ...o, rect: rectIn(src, o) }
-        ),
+      return draw(
+        "copy",
+        (c) =>
+          R.copy(
+            c,
+            { data, height: src.height, width: src.width },
+            { ...o, rect: rectIn(src, o) }
+          ),
         o
       );
     },
