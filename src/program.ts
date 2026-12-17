@@ -455,6 +455,8 @@ export const createRuntime = ({
 } => {
   const lim: Limits = { ...DEFAULT_LIMITS, ...limits };
   const store = createSpriteStore({ draftBytes: lim.draftBytes, link });
+  // Once per process: without it, a long-lived Bun daemon runs later programs up to 4x slower.
+  const warm = Runtime.warmup();
 
   const view = async (
     run: Run,
@@ -733,6 +735,7 @@ export const createRuntime = ({
     code: string,
     options?: { signal?: AbortSignal }
   ): Promise<ExecuteResult> => {
+    await warm;
     const t0 = Date.now();
     const run: Run = {
       clips: new Map(),
