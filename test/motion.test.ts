@@ -48,7 +48,13 @@ const mid = { tags: s.tags(), durations: s.durations() }
 s.frame(2, { insert: 1, duration: 50 })
 return { before, mid, after: { tags: s.tags(), durations: s.durations() } }`)
   );
-  const walk = { color: null, direction: "pingpong", from: 0, name: "walk" };
+  const walk = {
+    color: null,
+    direction: "pingpong",
+    from: 0,
+    name: "walk",
+    repeats: 0,
+  };
   assert.deepEqual(v, {
     after: { durations: [100, 80, 50, 200], tags: [{ ...walk, to: 3 }] },
     before: { durations: [100], tags: [] },

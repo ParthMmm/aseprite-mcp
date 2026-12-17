@@ -981,6 +981,7 @@ case("snapshot reports layer kinds and flags, layer and cel user data, cel opaci
   check(c0.opacity == 128 and c0.z == 2 and c0.data == "event:Hit" and c0.color == "#0000ffff", "cel props")
   check(c1.opacity == nil and c1.z == nil and c1.data == nil and c1.color == nil, "default props are left out")
   check(s.tags[1].repeats == 3, "tag repeats")
+  app.activeLayer = body
   app.command.BackgroundFromLayer()
   local bg = false
   for _, l in ipairs(snap(id).result.layers) do bg = bg or l.background == true end
@@ -1013,7 +1014,8 @@ case("commit sets tag colour, repeats, rename and remove, layer lock and user da
   local l1
   for _, l in ipairs(s.layers) do if l.path == "Layer 1" then l1 = l end end
   check(l1.locked == true and l1.color == "#112233ff" and l1.data == "body", "layer set")
-  local c = s.cels[1]
+  local c
+  for _, x in ipairs(s.cels) do if x.layer == "top" then c = x end end
   check(c.layer == "top" and c.opacity == 100 and c.z == -1 and c.data == "event:Step" and c.color == "#00ff00ff", "cel props")
   call("history", { action = "undo", steps = 1 })
   same(snap(id), before, "one undo restores everything")
@@ -1054,7 +1056,9 @@ local function zorderFixture()
     if spec.group then
       local g = sprite:newGroup()
       g.name = "G"
-      L[2].parent, L[3].parent = g, g
+      -- One at a time: each goes on top inside the group, so L2 stays below L3.
+      L[2].parent = g
+      L[3].parent = g
       g.stackIndex = 2
       g.isVisible = not spec.hideGroup
     end
