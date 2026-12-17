@@ -16,6 +16,7 @@ MCP server that lets an AI agent draw pixel art live in Aseprite. The agent send
 - `src/aseprite-json.ts` - Aseprite's own JSON-array sheet data (`export({ json: "aseprite" })`)
 - `src/raster.ts`, `src/color.ts` - per-pixel ops (dither, lossless copy transforms) and OKLCH/hex color math
 - `src/lint.ts` - `s.lint()` checks: stray and semi-alpha pixels, off-palette colours, frame durations and tags
+- `src/motion.ts` - `s.motion()` and `s.diff()`: per-frame bbox, centre, area and change counts, animation notes, changed regions
 - `src/files.ts`, `src/library.ts` - Workspace storage (path sandboxing, tokens, views, backups, palettes) and saved libraries
 - `src/tailnet.ts` - Tailscale Serve and address discovery
 - `extension/` - Aseprite Lua plugin (`plugin.lua` client, `handlers.lua` commands)

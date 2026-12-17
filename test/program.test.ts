@@ -343,9 +343,9 @@ return { layers: s.layers(), frames: s.frames(), view: (await s.view({ frame: 2,
   assert.equal(st.layers[2].visible, false);
 });
 
-test("DESCRIPTION stays under 5,500 characters and help topics resolve", () => {
+test("DESCRIPTION stays under 5,600 characters and help topics resolve", () => {
   assert.ok(
-    DESCRIPTION.length < 5500,
+    DESCRIPTION.length < 5600,
     `DESCRIPTION is ${DESCRIPTION.length} characters`
   );
   for (const t of [

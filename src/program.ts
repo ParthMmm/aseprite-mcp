@@ -19,6 +19,19 @@ import type { MappedError, Prepared } from "./library.ts";
 import type { Link } from "./link.ts";
 import { LINT_OPTIONS, lint } from "./lint.ts";
 import type { LintOptions, LintResult } from "./lint.ts";
+import {
+  DIFF_OPTIONS,
+  frameArg,
+  MOTION_OPTIONS,
+  spriteDiff,
+  spriteMotion,
+} from "./motion.ts";
+import type {
+  DiffOptions,
+  DiffResult,
+  MotionOptions,
+  MotionResult,
+} from "./motion.ts";
 import * as R from "./raster.ts";
 import type { OnionGhosts } from "./render.ts";
 import {
@@ -45,6 +58,7 @@ import type {
   SpriteDraft,
   SpriteSession,
   SpriteSummary,
+  Tag,
   TagDirection,
 } from "./session.ts";
 import { SLICE_OPTIONS } from "./slices.ts";
@@ -239,6 +253,19 @@ export interface ViewResult {
   changed?: number;
 }
 
+/** s.read(): the composite of one frame. */
+export interface SpriteReadOptions extends R.ReadOptions {
+  frame?: number;
+}
+const SPRITE_READ_OPTIONS = {
+  frame: true,
+  palette: true,
+  rect: true,
+} satisfies OptionKeys<SpriteReadOptions>;
+
+/** A tag as s.tags() lists it; color is null until Aseprite reports one. */
+export type TagInfo = Omit<Tag, "color"> & { color: string | null };
+
 export interface SpriteHandle {
   id: number;
   name: string;
@@ -249,17 +276,22 @@ export interface SpriteHandle {
   cels: (layer: string) => CelHandle[];
   changes: () => Promise<ArtistChange[]>;
   commit: (label?: unknown) => Promise<CommitInfo>;
+  diff: (o: DiffOptions) => DiffResult;
+  durations: () => number[];
   export: (nameOrPath: unknown, o?: ExportOptions) => Promise<ExportResult>;
   frame: (index: number, o?: FrameOptions) => void;
   frames: () => number;
   layer: (name: string, o?: LayerOptions) => void;
   layers: () => string[];
   lint: (o?: LintOptions) => LintResult;
+  motion: (o?: WithRect<MotionOptions>) => MotionResult;
   palette: () => string[];
   quantize: (
     colors: readonly string[] | R.Palette,
     o?: QuantizeOptions
   ) => QuantizeResult;
+  /** The composite of the visible layers on one frame, in the map format. */
+  read: (o?: WithRect<SpriteReadOptions>) => R.PixelRows;
   slice: (name: string, o?: SliceOptions) => void;
   slices: () => Slice[];
   redo: (n?: number) => Promise<void>;
@@ -276,6 +308,7 @@ export interface SpriteHandle {
     o?: SetPaletteOptions
   ) => Promise<string[]>;
   tag: (name: string, from: number, to: number, o?: TagOptions) => void;
+  tags: () => TagInfo[];
   undo: (n?: number) => Promise<void>;
   view: (o?: ViewOptions) => Promise<ViewResult>;
 }
@@ -855,6 +888,11 @@ export const createRuntime = ({
       changes: () => draft.changes(),
       colorMode,
       commit: (label = "checkpoint") => draft.commit(String(label)),
+      diff: (o) => {
+        checkOptions("diff", o, DIFF_OPTIONS);
+        return spriteDiff(draft, o);
+      },
+      durations: () => [...draft.durations],
       export: (nameOrPath, o) => exportSprite(draft, nameOrPath, o),
       frame: (index, o) => {
         checkOptions("frame", o, FRAME_OPTIONS);
@@ -882,6 +920,10 @@ export const createRuntime = ({
           o
         );
       },
+      motion: (o) => {
+        checkOptions("motion", o, MOTION_OPTIONS);
+        return spriteMotion(draft, { ...o, rect: rectIn(draft, o) });
+      },
       name,
       palette: () => draft.palette(),
       quantize: (colors, o) => {
@@ -889,6 +931,13 @@ export const createRuntime = ({
         return draft.quantize(
           Array.isArray(colors) ? colors : Object.values(colors ?? {}),
           o
+        );
+      },
+      read: (o) => {
+        checkOptions("read", o, SPRITE_READ_OPTIONS);
+        return R.read(
+          draft.flatten(frameArg(draft, "read: frame", o?.frame ?? 0)),
+          { palette: o?.palette, rect: rectIn(draft, o) }
         );
       },
       redo: (n) => draft.redo(n),
@@ -941,6 +990,14 @@ export const createRuntime = ({
         checkOptions("tag", o, TAG_OPTIONS);
         draft.tag(tagName, from, to, o ?? {});
       },
+      tags: () =>
+        draft.tags.map(({ name: tagName, from, to, direction, color }) => ({
+          color: color ?? null,
+          direction,
+          from,
+          name: tagName,
+          to,
+        })),
       undo: (n) => draft.undo(n),
       view: (o) => view(run, draft, o),
       width,

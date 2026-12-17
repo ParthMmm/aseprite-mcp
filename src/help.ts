@@ -22,6 +22,7 @@ Sprite { id, name, width, height, colorMode
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
   slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // see help("export")
   lint(o?: { frame?, layer?, checks?, palette? }): { total, counts, issues }  // see help("lint")
+  tags(); durations(); motion(o?); read(o?: { frame?, rect?, palette? }); diff({ frame, to })  // help("animation")
   view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion? }): Promise<{ path, width, height }>  // help("view")
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
   palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // see help("palette")
@@ -90,7 +91,23 @@ const TOPICS: Record<HelpTopic, string> = {
   s.frame(1, { duration: 200 }) sets one frame's duration. With insert, duration applies to the new frames.
 - Tags follow Aseprite's rules: a frame inserted right after a tag's last frame joins that tag, and a tag whose
   frames are all removed is deleted. moveTo is a remove then an insert, so a moved cel loses its links to other
-  frames. Check s.tags and fix with s.tag().
+  frames. Check s.tags() and fix with s.tag().
+- Check your work as text. These include edits staged earlier in the same program:
+  s.tags() lists { name, from, to, direction, color } (color is null until Aseprite reports one);
+  s.durations() lists each frame's duration in ms.
+- s.motion({ tag?, layer?, rect? }) returns { frames, notes }: one row per frame of the tag (default all frames) with
+  f, ms, bbox ([x, y, w, h] of the opaque pixels, or null), center (their mean position), area (opaque pixel count),
+  changed (pixels that differ from the previous frame; null on the first) and sameAs (the first earlier identical
+  frame, or null). It reads the visible layers composited as view() draws them, or one layer with layer.
+  rect (or "selection") limits it to an area; bbox and center stay in sprite coordinates.
+  notes name frames that are identical, centre spacing that stays constant over 4+ frames (no easing), opaque area
+  that changes by over 25% between neighbours, a 1-2 px change that reverts on the next frame (flicker), equal
+  durations, and the loop's wrap from the last frame to the first (a pop when it is over 3x the median step;
+  pingpong tags have no wrap).
+- s.diff({ frame: 0, to: 1, layer? }) returns { pixels, rects }: the pixels that differ between two frames and the
+  [x, y, w, h] bounds of the changed regions, largest first (at most 20; pixels counts them all).
+  motion and diff treat all fully transparent pixels as equal.
+- s.read({ frame, rect, palette }) reads the composite in the map format, like c.read().
 - Check motion with s.view({ frame: "all", labels: true }) (or a tag name, or [from, to]): every frame in one grid
   with its number and duration. A GIF shows you only its first frame. s.view({ frame: 1, compare: { frame: 0 } })
   shows which pixels changed between two frames.
@@ -233,6 +250,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - Repeated parts: keep their rows in a const and map them at several x/y offsets (or flip them).
 - read({ rect, palette }) returns the same format. Pass your palette so known colours keep their keys;
   new colours get fresh keys. Edit the rows in JS and map them back: read -> change -> map is lossless.
+  s.read({ frame, rect, palette }) reads what the visible layers show together, blended as view() draws them.
 - Big generated art: compute the rows in the program instead of writing them out by hand.
 - Palette: pick 4-16 colours first: a dark outline, 2-3 shades per material, 1 highlight.
   ramp("#b13e53", "rstu") gives hue-shifted shades, dark to light (cool shadows, warm lights).
