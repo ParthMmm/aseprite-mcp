@@ -372,7 +372,8 @@ function handlers.snapshot(args)
   return result, blobs
 end
 
--- Commands such as ChangePixelFormat act on the active sprite; the artist's active sprite comes back after.
+-- Commands such as ChangePixelFormat, and app.transaction's undo step, act on the active sprite; the artist's
+-- active sprite comes back after.
 local function withActive(sprite, fn)
   local active = app.activeSprite
   app.activeSprite = sprite
@@ -423,11 +424,13 @@ function handlers.palette(args)
     if not ok then fail("Bad colour '" .. tostring(hex) .. "'.") end
     parsed[i] = c
   end
-  app.transaction("MCP: palette", function()
-    local p = Palette(#parsed)
-    for i, c in ipairs(parsed) do p:setColor(i - 1, c) end
-    sprite:setPalette(p)
-    if type(args.remap) == "table" and sprite.colorMode == ColorMode.INDEXED then remapCels(sprite, args.remap) end
+  withActive(sprite, function()
+    app.transaction("MCP: palette", function()
+      local p = Palette(#parsed)
+      for i, c in ipairs(parsed) do p:setColor(i - 1, c) end
+      sprite:setPalette(p)
+      if type(args.remap) == "table" and sprite.colorMode == ColorMode.INDEXED then remapCels(sprite, args.remap) end
+    end)
   end)
   return { palette = paletteOf(sprite) }
 end
@@ -746,7 +749,11 @@ function handlers.commit(args, blobs)
     end
   end
 
-  local ok, err = pcall(app.transaction, "MCP: " .. tostring(args.label), function()
+  local ok, err
+  local function transaction(fn)
+    withActive(sprite, function() ok, err = pcall(app.transaction, "MCP: " .. tostring(args.label), fn) end)
+  end
+  transaction(function()
     for _, op in ipairs(args.ops or {}) do
       local apply = ops[op.op] or structure("unknown op '" .. tostring(op.op) .. "'")
       checkDrops(op)
