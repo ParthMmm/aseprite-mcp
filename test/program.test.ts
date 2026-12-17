@@ -446,6 +446,15 @@ test("a syntax error in the second library numbers its excerpt in that library",
     first.error.message,
     /at <library 'tint'>:1:7\n\n> 1 \| const ink = 2\n {4}\| {7}\^$/u
   );
+
+  // A blank line before the error keeps its number.
+  pass(await run('await lib("gap", "const q = 1\\n\\nconst size = 8\\n")'));
+  const gap = fail(await run('use("base")\nuse("gap")\nreturn q'));
+  assert.equal(gap.error.library, "gap");
+  assert.match(
+    gap.error.message,
+    /at <library 'gap'>:3:7\n\n {2}2 \| ?\n> 3 \| const size = 8\n {4}\| {7}\^$/u
+  );
 });
 
 test("aborting a program stops execution and discards uncommitted edits", async () => {

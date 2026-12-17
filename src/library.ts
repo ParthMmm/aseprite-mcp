@@ -215,8 +215,8 @@ const describe = (at: { line: number; library?: string }, col: string) =>
     ? `(library '${at.library}', line ${at.line}, col ${col})`
     : `(line ${at.line}, col ${col})`;
 
-const EXCERPT_LINE = /^(?<mark>[> ]) +(?<n>\d+) \| (?<src>.*)$/u;
-const CARET_LINE = /^ +\| (?<src>.*)$/u;
+const EXCERPT_LINE = /^(?<mark>[> ]) +(?<n>\d+) \|(?<rest>.*)$/u;
+const CARET_LINE = /^ +\|(?<rest>.*)$/u;
 
 /**
  * Renumbers the source excerpt psychoscript ends a syntax error with ("  1 | code", "> 2 | code", "    |   ^") to the
@@ -224,31 +224,34 @@ const CARET_LINE = /^ +\| (?<src>.*)$/u;
  */
 const mapExcerpt = (p: Prepared, message: string): string => {
   const cut = message.lastIndexOf("\n\n");
-  if (cut === -1) {
-    return message;
-  }
   const rows = message.slice(cut + 2).split("\n");
   const caret = CARET_LINE.exec(rows.at(-1) ?? "");
-  const numbered = rows.slice(0, -1).map((row) => EXCERPT_LINE.exec(row));
-  if (!numbered.length || !numbered.every(Boolean)) {
+  if (cut === -1 || !caret) {
     return message;
   }
-  const lines = numbered.map((m) => ({
-    at: place(p, Number(m?.groups?.n)),
-    marked: m?.groups?.mark === ">",
-    src: m?.groups?.src ?? "",
-  }));
-  const target = lines.find((l) => l.marked);
-  if (!(caret && target)) {
+  const lines = rows.slice(0, -1).map((row) => {
+    const m = EXCERPT_LINE.exec(row);
+    return m?.groups
+      ? {
+          at: place(p, Number(m.groups.n)),
+          marked: m.groups.mark === ">",
+          rest: m.groups.rest,
+        }
+      : null;
+  });
+  const target = lines.find((l) => l?.marked);
+  if (!target || lines.includes(null)) {
     return message.slice(0, cut);
   }
-  const kept = lines.filter((l) => l.at.library === target.at.library);
+  const kept = lines.filter(
+    (l): l is NonNullable<typeof l> => l?.at.library === target.at.library
+  );
   const width = Math.max(...kept.map((l) => String(l.at.line).length));
   const out = kept.map(
     (l) =>
-      `${l.marked ? ">" : " "} ${String(l.at.line).padStart(width)} | ${l.src}`
+      `${l.marked ? ">" : " "} ${String(l.at.line).padStart(width)} |${l.rest}`
   );
-  out.push(`  ${" ".repeat(width)} | ${caret.groups?.src ?? ""}`);
+  out.push(`  ${" ".repeat(width)} |${caret.groups?.rest ?? ""}`);
   return `${message.slice(0, cut)}\n\n${out.join("\n")}`;
 };
 

@@ -3,6 +3,7 @@
 ## 0.3.1 - 2026-12-17
 
 - psychoscript `0.16.0` to `0.20.0`. A syntax error's `error.message` now names the unexpected token (`Unexpected token ';'`) and ends with the source there: the line before and the error's line, numbered, with a `^` under the column. For a syntax error in a saved library, the excerpt numbers the library's own lines and leaves out lines from another library or the program.
+- Programs get the other standard typed arrays (`Int8Array`, `Uint8ClampedArray`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float32Array`, `Float64Array` and the BigInt ones) next to `Uint8Array`, from psychoscript `0.19.0`.
 - The daemon warms up the psychoscript VM once before its first program. psychoscript `0.18.0` and later no longer do this on their own; without it, a long-running Bun daemon can run later programs up to about 4x slower.
 
 ## 0.3.0 - 2026-12-17
