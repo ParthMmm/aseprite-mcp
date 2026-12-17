@@ -35,7 +35,11 @@ export interface MapOptions {
   y?: number;
   flip?: Flip;
 }
-export const MAP_OPTIONS = { flip: true, x: true, y: true } satisfies OptionKeys<MapOptions>;
+export const MAP_OPTIONS = {
+  flip: true,
+  x: true,
+  y: true,
+} satisfies OptionKeys<MapOptions>;
 export interface FillOptions {
   fill?: boolean;
 }

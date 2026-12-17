@@ -639,8 +639,8 @@ test("an unknown option key throws with the method, the key and the valid keys",
       "layer: unknown option 'hidden'. Valid options: below, blend, group, opacity, parent, recursive, remove, rename, visible.",
     ],
     [
-      'c.map({ a: "#fff" }, ["a"], { dx: 1, flipped: "h" })',
-      "map: unknown options 'dx', 'flipped'. Valid options: flip, x, y. Did you mean 'x' for 'dx'? Did you mean 'flip' for 'flipped'?",
+      'c.map({ a: "#fff" }, ["a"], { dx: 1, flp: "h" })',
+      "map: unknown options 'dx', 'flp'. Valid options: flip, x, y. Did you mean 'x' for 'dx'? Did you mean 'flip' for 'flp'?",
     ],
     [
       "c.copy(c, { rotation: 90 })",
