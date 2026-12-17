@@ -22,7 +22,7 @@ Sprite { id, name, width, height, colorMode
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
   slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // see help("export")
   lint(o?: { frame?, layer?, checks?, palette? }): { total, counts, issues }  // see help("lint")
-  view(o?: { frame?: number | "all"; rect?; scale?; critique?; background?: "#080707"; grid?; rulers?; onion? }): Promise<{ path, width, height }>  // see help("view")
+  view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion? }): Promise<{ path, width, height }>  // see help("view")
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
   palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // see help("palette")
   setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned handle
@@ -91,7 +91,9 @@ const TOPICS: Record<HelpTopic, string> = {
 - Tags follow Aseprite's rules: a frame inserted right after a tag's last frame joins that tag, and a tag whose
   frames are all removed is deleted. moveTo is a remove then an insert, so a moved cel loses its links to other
   frames. Check s.tags and fix with s.tag().
-- Check motion with s.view({ frame: "all" }): every frame side by side in one image.
+- Check motion with s.view({ frame: "all", labels: true }) (or a tag name, or [from, to]): every frame in one grid
+  with its number and duration. A GIF shows you only its first frame. s.view({ frame: 1, compare: { frame: 0 } })
+  shows which pixels changed between two frames.
 - Linked cels (made in Aseprite with Link Cels) share one image: drawing on one draws on every frame linked to it,
   and clearing all its pixels clears every linked frame, as Aseprite's pencil and eraser do. Programs cannot link cels.
 - The whole animation still commits as one undo step when the program returns.`,
@@ -281,7 +283,19 @@ const TOPICS: Record<HelpTopic, string> = {
 - On a gray sprite, quantize first turns each palette colour into the gray Aseprite would store, and off
   reports those grays.`,
 
-  view: `View aids (grid, rulers, onion skin)
+  view: `Views: contact sheet, compare, grid, rulers, onion skin
+- Contact sheet: frame: "all", a tag name (s.view({ frame: "walk" })) or an inclusive range [from, to] draws those
+  frames in a grid that wraps. Without columns the grid is near square; without scale each cell is up to 256 px
+  and the image stays within about 1,500 px, never below 1x. columns: 4 sets the column count.
+- labels: true writes each cell's frame number and duration in ms above it ("3 120"). The number is the one
+  s.cel(layer, n) takes, not the position in the tag. columns and labels need a contact sheet.
+- compare draws three panels side by side: this frame, the other, and the difference (changed pixels magenta,
+  the rest dimmed). The result adds changed, the number of pixels that differ. compare takes:
+  { frame: 3 }: frame 3 of this sprite, e.g. s.view({ frame: 4, compare: { frame: 3 } }).
+  { sprite: id, frame? } or a Sprite: another sprite open in this program, at the same frame unless you pass frame.
+  an Image from image(path): a reference PNG. One scaled up by a whole factor is shrunk first; other sizes fail.
+  With rect both sides are cropped to it; an Image the size of the rect is used as it is. compare takes one frame
+  number and works with rect, scale, background and grid, not with critique, rulers or onion.
 - grid: true draws a 1-px line on every pixel boundary and a stronger line every 8 sprite pixels; grid: 16 sets
   that step. Lines darken light pixels and lighten dark ones, so they read on the checkerboard and on a dark
   background. The grid needs scale 4 or more; at smaller scales it is skipped without an error.
@@ -292,7 +306,9 @@ const TOPICS: Record<HelpTopic, string> = {
 - onion: 2 (or [before, after], e.g. [1, 0]) draws neighbouring frames as faded ghosts under the frame: earlier
   frames tinted red, later frames blue. The nearest ghost is at half opacity and each further one at half the
   one before. Ghosts stop at frame 0 and the last frame; they do not wrap and do not follow tags.
-- frame: "all" (the filmstrip) keeps the grid but ignores rulers and onion. critique: true ignores all three.`,
+- A contact sheet draws the grid in each cell but ignores rulers and onion. A tag or range of one frame draws a
+  plain view unless labels is set. critique: true ignores the grid, rulers, onion and labels; with several frames
+  it puts them side by side in one critique sheet.`,
 };
 
 // Most useful first; the agent reads this list in order.
