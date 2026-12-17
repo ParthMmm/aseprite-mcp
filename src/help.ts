@@ -167,14 +167,15 @@ const TOPICS: Record<HelpTopic, string> = {
   <name>-<part> ("slime-walk.png"; characters other than letters, digits, . - _ become _). It returns
   { parts: [{ name, sheet, json, gif, frames, width, height }], frames, width, height }. A slice sheet crops each
   frame to the slice. split and tag do not combine.
-- layers: ["body", "fx/glow"] exports only those layer paths (s.layers()); a group brings its children, and a
-  hidden layer named here shows, as with Aseprite's --layer.
+- layers: ["body", "fx/glow"] exports only those layer paths (s.layers()). As with Aseprite's --layer, a named
+  layer shows even when hidden, and a named group brings its children that are not hidden.
 - Game-engine options, placed as Aseprite's CLI places them: trim: true crops each frame to its opaque pixels
   (an empty frame becomes 1x1) and records spriteSourceSize, sourceSize and trimmed in the JSON. padding: 2 puts
   2 px between frames and at the border; extrude: true repeats each frame's edge pixels 1 px outward (both stop
   texture bleeding). mergeDuplicates: true stores identical frames once; their JSON entries share one rect.
   ignoreEmpty: true leaves out frames with no opaque pixel; the default JSON then gives each entry's frame number
-  (frame) so tags still map to frames. GIFs keep whole frames.
+  (frame) so tags still map to frames; with split, a part with only empty frames is skipped. GIFs keep every
+  frame, whole.
 - The JSON lists frames ({ x, y, w, h, duration } in ms), tags ({ name, from, to, direction }), size and scale.
 - json: "aseprite" writes Aseprite's own json-array data instead, for game engines: frames ({ filename, frame,
   sourceSize, duration, ... }) and meta { frameTags, layers, slices, size, scale: "1" }. Slice bounds, center and

@@ -47,6 +47,7 @@ CI runs typecheck, check, and every test except `test/aseprite.test.ts`. Run `np
 <important if="you are writing or running tests">
 
 - `test/aseprite.test.ts` runs `test/aseprite-handlers.lua` in real Aseprite (`aseprite -b`) and skips when the app is missing. Set `ASEPRITE=/path/to/aseprite` to point to it.
+- `test/aseprite-sheet.test.ts` compares `export` sheets with Aseprite's own CLI sheets in the same way.
 - Use `test/fake-link.ts` for anything behind the Link instead of a real extension.
 - Daemon and e2e tests use `test/fixtures/daemon-env.ts` (free ports, isolated env) and `ASEPRITE_MCP_PROGRAM=test/fixtures/fake-program.ts`.
 </important>

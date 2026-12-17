@@ -565,6 +565,68 @@ test("trim, padding, extrude, mergeDuplicates and ignoreEmpty match Aseprite's C
   assert.deepEqual(padded.data.meta.size, { h: 10, w: 37 });
 });
 
+test("mergeDuplicates merges shifted and empty duplicates, and merged or ignored frames take no column", () => {
+  // Expected values are from Aseprite 1.3.18's CLI on a 5-frame sprite: 0 and 4 share a shape that frame 1 has
+  // shifted, frame 0 also has two more pixels, frames 2 and 3 are empty.
+  const R = [255, 0, 0, 255];
+  const shape = (x: number, y: number): [number, number, number[]][] => [
+    [x, y, R],
+    [x + 1, y, R],
+    [x, y + 1, R],
+  ];
+  const frames = [
+    frame8([
+      ...shape(1, 1),
+      [0, 7, [0, 255, 0, 128]],
+      [7, 7, [255, 255, 0, 255]],
+    ]),
+    frame8(shape(4, 4)),
+    frame8([]),
+    frame8([]),
+    frame8(shape(1, 1)),
+  ];
+  const base = {
+    aseprite: { layers: [], slices: [], title: "t2.aseprite", version: null },
+    durations: [100, 100, 100, 100, 100],
+    frames,
+    tags: [],
+  };
+  // --trim --merge-duplicates: frames 1 and 4 share a rect with their own offsets; 2 and 3 share the 1x1.
+  const trimmed = sheetJson({ ...base, mergeDuplicates: true, trim: true });
+  assert.deepEqual(
+    trimmed.data.frames.map((f: Record<string, unknown>) => [
+      f.frame,
+      f.spriteSourceSize,
+    ]),
+    [
+      [box(0, 0, 8, 7), box(0, 1, 8, 7)],
+      [box(8, 0, 2, 2), box(4, 4, 2, 2)],
+      [box(10, 0, 1, 1), box(0, 0, 1, 1)],
+      [box(10, 0, 1, 1), box(0, 0, 1, 1)],
+      [box(8, 0, 2, 2), box(1, 1, 2, 2)],
+    ]
+  );
+  assert.deepEqual(trimmed.data.meta.size, { h: 7, w: 11 });
+  const at = (o: object) =>
+    sheetJson({ ...base, columns: 2, ...o }).data.frames.map(
+      (f: { frame: { x: number; y: number } }) => [f.frame.x, f.frame.y]
+    );
+  // --merge-duplicates --sheet-columns 2
+  assert.deepEqual(at({ mergeDuplicates: true }), [
+    [0, 0],
+    [8, 0],
+    [0, 8],
+    [0, 8],
+    [8, 8],
+  ]);
+  // --ignore-empty --sheet-columns 2
+  assert.deepEqual(at({ ignoreEmpty: true }), [
+    [0, 0],
+    [8, 0],
+    [0, 8],
+  ]);
+});
+
 test("the default sheet JSON records trim offsets and source frames", () => {
   const { data } = sheetJson({
     durations: [100, 200, 300, 400],
@@ -592,10 +654,9 @@ test("the default sheet JSON records trim offsets and source frames", () => {
     { direction: "forward", from: 0, name: "jump", to: 1 },
   ]);
   const one = { durations: [100], frames: [sheetFrames()[2]], tags: [] };
-  assert.throws(
-    () => buildSpriteExport({ ...one, ignoreEmpty: true }),
-    /every frame is empty/u
-  );
+  // Nothing left: no files, and the caller decides whether that is an error.
+  const none = buildSpriteExport({ ...one, gif: true, ignoreEmpty: true });
+  assert.deepEqual(none, { frames: 0, height: 8, width: 8 });
   assert.throws(
     () => buildSpriteExport({ ...one, trim: "yes" as unknown as boolean }),
     /export: trim must be true or false, got "yes"/u

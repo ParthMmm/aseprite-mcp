@@ -1193,21 +1193,21 @@ export const buildSpriteExport = ({
   const kept = range.flatMap((cv, n) =>
     ignoreEmpty && isEmpty(cv) ? [] : [n]
   );
+  const width = range[0].width * scale;
+  const height = range[0].height * scale;
+  const out: BuiltExport = { frames: kept.length, height, width };
+  // ignoreEmpty left nothing: the caller decides whether that is an error.
   if (kept.length === 0) {
-    throw new Error(
-      "export: every frame is empty, so ignoreEmpty left nothing to write."
-    );
+    return out;
   }
-  const [{ width: baseW, height: baseH }] = range;
   // Every scaled frame is held at once, so the limit applies to all of them together.
   guardImage(
-    `${kept.length} frames at ${scale}x`,
-    baseW * scale,
-    baseH * scale * kept.length
+    `${range.length} frames at ${scale}x`,
+    width,
+    height * range.length
   );
-  const scaled = kept.map((n) => upscale(range[n], scale));
-  const [{ width, height }] = scaled;
-  const out: BuiltExport = { frames: scaled.length, height, width };
+  const all = range.map((cv) => upscale(cv, scale));
+  const scaled = kept.map((n) => all[n]);
   if (sheet) {
     const sources = scaled.map((cv): Rect =>
       trim ? opaqueRect(cv) : [0, 0, width, height]
@@ -1285,11 +1285,12 @@ export const buildSpriteExport = ({
     out.sheetPng = encodePng(cv.width, cv.height, cv.data);
     out.sheetJson = `${JSON.stringify(data, null, 2)}\n`;
   }
+  // The GIF keeps every frame, so ignoreEmpty does not change an animation's timing.
   if (gif) {
-    const delays = kept.map((n) =>
+    const delays = all.map((_, n) =>
       Math.max(2, Math.round(durations[from + n] / 10))
     );
-    out.gif = encodeGif(scaled, delays);
+    out.gif = encodeGif(all, delays);
   }
   return out;
 };

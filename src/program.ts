@@ -249,14 +249,22 @@ const exportParts = (
       .slices('export({ split: "slices" })')
       .map((slice) => ({ name: slice.name, only, slice }));
   } else {
+    // As in flatten: a named layer shows; below a named group, each layer and group keeps its visibility.
     const info = draft.layerInfo();
-    const hidden = info.filter((l) => !l.visible).map((l) => l.path);
+    const visible = new Map(info.map((l) => [l.path, l.visible]));
+    const shown = (path: string): boolean => {
+      for (let p = path; p; p = p.slice(0, Math.max(0, p.lastIndexOf("/")))) {
+        if (only?.includes(p)) {
+          return true;
+        }
+        if (!visible.get(p)) {
+          return false;
+        }
+      }
+      return only === undefined;
+    };
     parts = info
-      .filter((l) =>
-        only
-          ? !l.group && only.some((root) => under(l.path, root))
-          : !(l.group || hidden.some((h) => under(l.path, h)))
-      )
+      .filter((l) => !l.group && shown(l.path))
       .map((l) => ({ name: l.path, only: [l.path] }));
   }
   if (parts.length === 0) {
@@ -1264,15 +1272,24 @@ export const createRuntime = ({
       }
       return out;
     });
+    // ignoreEmpty can leave a part with no frames: split skips it, and fails only when every part is empty.
+    const written = results.flatMap((r, i) =>
+      r.frames > 0 ? [{ name: parts[i].name ?? "", ...r }] : []
+    );
+    if (written.length === 0) {
+      throw new Error(
+        "export: every frame is empty, so ignoreEmpty left nothing to write."
+      );
+    }
     await Promise.all(files.map(([abs, body]) => writeFile(abs, body)));
     if (o.split === undefined) {
       return results[0];
     }
     return {
-      frames: results.reduce((sum, r) => sum + r.frames, 0),
-      height: Math.max(...results.map((r) => r.height)),
-      parts: results.map((r, i) => ({ name: parts[i].name ?? "", ...r })),
-      width: Math.max(...results.map((r) => r.width)),
+      frames: written.reduce((sum, r) => sum + r.frames, 0),
+      height: Math.max(...written.map((r) => r.height)),
+      parts: written,
+      width: Math.max(...written.map((r) => r.width)),
     };
   };
 

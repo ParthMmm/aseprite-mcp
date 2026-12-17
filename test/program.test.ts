@@ -823,29 +823,37 @@ const s = await sprite({ new: [8, 8] })
 s.setFrames(2)
 s.layer("g", { group: true })
 s.layer("arm", { parent: "g" })
+s.layer("sleeve", { parent: "g", visible: false })
 s.layer("ghost", { visible: false })
+s.layer("blank")
 s.cel("Layer 1").px([[0, 0, "#ff0000"]])
 s.cel("g/arm", 1).px([[7, 7, "#00ff00"]])
 s.cel("ghost").px([[3, 3, "#0000ff"]])
+s.cel("g/sleeve").px([[5, 5, "#ffffff"]])
 s.tag("idle", 0, 0)
 s.tag("wave/1", 1, 1)
 s.slice("head", { bounds: [0, 0, 2, 2] })
 const tags = await s.export(${JSON.stringify(out)}, { split: "tags", json: "aseprite", trim: true })
-const layers = await s.export(${JSON.stringify(out)}, { split: "layers", json: "aseprite", ignoreEmpty: true })
+const layers = await s.export(${JSON.stringify(out)}, { split: "layers", json: "aseprite", ignoreEmpty: true, gif: true })
 const slices = await s.export(${JSON.stringify(out)}, { split: "slices", json: "aseprite", scale: 2 })
 const only = await s.export(${JSON.stringify(nodePath.join(dir, "only"))}, { layers: ["ghost"], json: "aseprite" })
+const group = await s.export(${JSON.stringify(nodePath.join(dir, "group"))}, { layers: ["g"] })
 const errors = []
-for (const o of [{ split: "frames" }, { split: "tags", tag: "idle" }, { layers: ["nope"] }]) {
-  try { await s.export("x", o) } catch (e) { errors.push(String(e)) }
+for (const o of [{ split: "frames" }, { split: "tags", tag: "idle" }, { layers: ["nope"] }, { layers: ["blank"], ignoreEmpty: true }]) {
+  try { await s.export(${JSON.stringify(out)}, o) } catch (e) { errors.push(String(e)) }
 }
-return { tags, layers, slices, only, errors }`)
+return { tags, layers, slices, only, group, errors }`)
   );
   const v = r.value as Record<
     string,
     {
       parts: { name: string; sheet: string; json: string; frames: number }[];
     }
-  > & { only: { json: string; sheet: string }; errors: string[] };
+  > & {
+    only: { json: string; sheet: string };
+    group: { sheet: string };
+    errors: string[];
+  };
   const names = (k: string) =>
     v[k].parts.map((p) => [p.name, nodePath.basename(p.sheet), p.frames]);
   assert.deepEqual(names("tags"), [
@@ -862,7 +870,7 @@ return { tags, layers, slices, only, errors }`)
   );
   assert.equal(idle.meta.image, "hero-idle.png");
 
-  // Hidden layers and groups make no sheet; ignoreEmpty drops each layer's empty frame.
+  // Hidden layers, groups and the empty layer make no sheet; ignoreEmpty drops each layer's empty frame.
   assert.deepEqual(names("layers"), [
     ["Layer 1", "hero-Layer_1.png", 1],
     ["g/arm", "hero-g_arm.png", 1],
@@ -875,6 +883,14 @@ return { tags, layers, slices, only, errors }`)
   assert.deepEqual(
     arm.meta.layers.map((l: { name: string }) => l.name),
     ["g", "arm"]
+  );
+  // The GIF keeps both frames, so ignoreEmpty does not change the animation's timing.
+  const armGif = await readFile(
+    v.layers.parts[1].sheet.replace(/png$/u, "gif")
+  );
+  assert.equal(
+    armGif.toString("latin1").split("\u0021\u00F9\u0004").length - 1,
+    2
   );
   const armPng = decodePng(await readFile(v.layers.parts[1].sheet));
   assert.deepEqual(pixel(armPng.data, 8, 7, 7), [0, 255, 0, 255]);
@@ -904,9 +920,19 @@ return { tags, layers, slices, only, errors }`)
   assert.deepEqual(pixel(onlyPng.data, 16, 3, 3), [0, 0, 255, 255]);
   assert.deepEqual(pixel(onlyPng.data, 16, 0, 0), [0, 0, 0, 0]);
 
+  // A named group brings its shown children only, as Aseprite's --layer does.
+  const groupPng = decodePng(await readFile(v.group.sheet));
+  assert.deepEqual(pixel(groupPng.data, 16, 8 + 7, 7), [0, 255, 0, 255]);
+  assert.deepEqual(
+    pixel(groupPng.data, 16, 5, 5),
+    [0, 0, 0, 0],
+    "sleeve hidden"
+  );
+
   assert.match(v.errors[0], /split must be "tags", "layers" or "slices"/u);
   assert.match(v.errors[1], /pass tag or split, not both/u);
   assert.match(v.errors[2], /layers must be layer paths from s\.layers\(\)/u);
+  assert.match(v.errors[3], /every frame is empty/u);
 });
 
 test("lint, dither and rotated copy run in a program", async () => {
