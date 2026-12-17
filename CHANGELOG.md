@@ -16,6 +16,7 @@
 - `sprite({ new, name, activate })`: `name` sets the new sprite's tab title instead of "Sprite", and `activate: false` leaves the artist's active sprite as it was. `activate` defaults to `true`, as before.
 - `s.selection({ mask: true })` returns `{ rect, rows }`, the exact shape of a lasso or magic-wand selection as `"#"` and `"."` rows. The extension sends the shape with the snapshot only when the selection is not a plain rectangle. `s.selection()` and `rect: "selection"` still use the bounding rect.
 - These need extension `0.5.0`; older extensions get an error that names the version. The wire protocol is unchanged.
+- Extension `0.5.0` fix: a commit or `setPalette` on a sprite that is not the active tab recorded its undo step on the active sprite and marked it modified. Both now act on their own sprite and give the artist's active sprite back.
 
 ## 0.3.1 - 2026-12-17
 
