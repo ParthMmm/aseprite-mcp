@@ -240,18 +240,36 @@ test("transform scales by a whole factor with nearest neighbour, after rotating"
 test("transform and copy reject bad rotate, scale, flip, method and pivot", () => {
   const src = canvas(["r"]);
   const bad: [R.CopyOptions, RegExp][] = [
-    [{ rotate: "45" as unknown as number }, /^Error: rotate must be an angle in degrees \(clockwise\), got "45"\.$/u],
-    [{ rotate: Infinity }, /^Error: rotate must be an angle in degrees \(clockwise\), got Infinity\.$/u],
-    [{ scale: -2 }, /^Error: scale must be a number > 0 or \[sx, sy\] of numbers > 0, got -2\.$/u],
+    [
+      { rotate: "45" as unknown as number },
+      /^Error: rotate must be an angle in degrees \(clockwise\), got "45"\.$/u,
+    ],
+    [
+      { rotate: Infinity },
+      /^Error: rotate must be an angle in degrees \(clockwise\), got Infinity\.$/u,
+    ],
+    [
+      { scale: -2 },
+      /^Error: scale must be a number > 0 or \[sx, sy\] of numbers > 0, got -2\.$/u,
+    ],
     [{ scale: [2, 0] }, /^Error: scale must be .*, got \[2,0\]\.$/u],
-    [{ scale: [2] as unknown as number }, /^Error: scale must be .*, got \[2\]\.$/u],
+    [
+      { scale: [2] as unknown as number },
+      /^Error: scale must be .*, got \[2\]\.$/u,
+    ],
     [{ flip: "x" as R.Flip }, /^Error: flip must be/u],
     [
       { method: "bilinear" as R.CopyOptions["method"], rotate: 30 },
       /^Error: method must be "rotsprite" or "nearest", got "bilinear"\.$/u,
     ],
-    [{ method: "smooth" as R.CopyOptions["method"] }, /^Error: method must be/u],
-    [{ scale: 5000 }, /^Error: rotate and scale would make the part 5000x5000 pixels, over the 4096 limit per side\.$/u],
+    [
+      { method: "smooth" as R.CopyOptions["method"] },
+      /^Error: method must be/u,
+    ],
+    [
+      { scale: 5000 },
+      /^Error: rotate and scale would make the part 5000x5000 pixels, over the 4096 limit per side\.$/u,
+    ],
     [{ scale: 4096.5 }, /would make the part 4097x4097 pixels/u],
   ];
   for (const [o, message] of bad) {
@@ -260,7 +278,11 @@ test("transform and copy reject bad rotate, scale, flip, method and pivot", () =
   }
   for (const pivot of [[1], "0,0", [0, Number.NaN]]) {
     assert.throws(
-      () => R.copy(R.blank(1, 1), src, { pivot, rotate: 30 } as unknown as R.CopyOptions),
+      () =>
+        R.copy(R.blank(1, 1), src, {
+          pivot,
+          rotate: 30,
+        } as unknown as R.CopyOptions),
       /^Error: pivot must be \[x, y\], a pixel in the source \(the same coordinates as rect\), got /u
     );
   }
@@ -387,11 +409,19 @@ test("dither rejects a bad ratio, pattern, or ratio with gradient", () => {
 const rgbaSet = (cv: R.Canvas) => {
   const out = new Set<string>();
   for (let i = 0; i < cv.data.length; i += 4) {
-    out.add(cv.data[i + 3] === 0 ? "clear" : String([...cv.data.subarray(i, i + 4)]));
+    out.add(
+      cv.data[i + 3] === 0 ? "clear" : String([...cv.data.subarray(i, i + 4)])
+    );
   }
   return out;
 };
-const SWORD_PALETTE = { b: "#6b4a2b", g: "#c0c8d0", k: "#000000", w: "#ffffff", y: "#e0b030" };
+const SWORD_PALETTE = {
+  b: "#6b4a2b",
+  g: "#c0c8d0",
+  k: "#000000",
+  w: "#ffffff",
+  y: "#e0b030",
+};
 /** A 16x5 sword pointing right: black outline, white and grey blade, gold guard, brown grip. */
 const SWORD = [
   "...k............",
@@ -435,7 +465,10 @@ test("right angles stay byte-identical to moving whole pixels, whatever the meth
     const r90 = R.transform(src, { method, rotate: 90 });
     const r180 = R.transform(src, { method, rotate: 180 });
     const r270 = R.transform(src, { method, rotate: -90 });
-    assert.deepEqual([r90.width, r90.height, r270.width, r180.width], [3, 5, 3, 5]);
+    assert.deepEqual(
+      [r90.width, r90.height, r270.width, r180.width],
+      [3, 5, 3, 5]
+    );
     for (let y = 0; y < 3; y += 1) {
       for (let x = 0; x < 5; x += 1) {
         assert.deepEqual(rgbaAt(r90, 2 - y, x), rgbaAt(src, x, y));
@@ -462,10 +495,18 @@ test("fractional and per-axis scale give the rounded-up sizes; ties read the top
   // A 4x2 rect at 45 degrees spans (4 + 2) / sqrt(2) = 4.24 pixels each way.
   assert.deepEqual(size({ rotate: 45 }), [5, 5]);
   // 1 pixel at 1.5x is centred in a 2-pixel box: both rows read the source row.
-  assert.deepEqual(show(R.transform(canvas(["rg"]), { method: "nearest", scale: 1.5 })), ["rrg", "rrg"]);
+  assert.deepEqual(
+    show(R.transform(canvas(["rg"]), { method: "nearest", scale: 1.5 })),
+    ["rrg", "rrg"]
+  );
   // Halving reads the top row.
-  assert.deepEqual(show(R.transform(src, { method: "nearest", scale: [2, 0.5] })), ["rrggbbkk"]);
-  assert.deepEqual(show(R.transform(src, { method: "nearest", scale: 0.5 })), ["rb"]);
+  assert.deepEqual(
+    show(R.transform(src, { method: "nearest", scale: [2, 0.5] })),
+    ["rrggbbkk"]
+  );
+  assert.deepEqual(show(R.transform(src, { method: "nearest", scale: 0.5 })), [
+    "rb",
+  ]);
 });
 
 test("positive angles turn clockwise: a bar's right end goes down", () => {
@@ -474,8 +515,14 @@ test("positive angles turn clockwise: a bar's right end goes down", () => {
     for (const rotate of [30, -330]) {
       const rows = show(R.transform(bar, { method, rotate }));
       const half = rows[0].length / 2;
-      assert.ok(rows[0].includes("r") && rows[0].lastIndexOf("r") < half, `${method}: ${rows.join("|")}`);
-      assert.ok((rows.at(-1) ?? "").indexOf("r") >= half, `${method}: ${rows.join("|")}`);
+      assert.ok(
+        rows[0].includes("r") && rows[0].lastIndexOf("r") < half,
+        `${method}: ${rows.join("|")}`
+      );
+      assert.ok(
+        (rows.at(-1) ?? "").indexOf("r") >= half,
+        `${method}: ${rows.join("|")}`
+      );
     }
   }
 });
@@ -485,7 +532,10 @@ test("method picks the sampler: rotsprite and nearest give different pixels", ()
   const nn = R.transform(sword(), { method: "nearest", rotate: 30 });
   assert.deepEqual([rs.width, rs.height], [nn.width, nn.height]);
   assert.notDeepEqual(rs.data, nn.data);
-  assert.deepEqual(R.transform(sword(), { method: "rotsprite", rotate: 30 }).data, rs.data);
+  assert.deepEqual(
+    R.transform(sword(), { method: "rotsprite", rotate: 30 }).data,
+    rs.data
+  );
 });
 
 test("copy with pivot puts the pivot pixel on (x, y) at any angle", () => {
@@ -504,9 +554,21 @@ test("copy with pivot puts the pivot pixel on (x, y) at any angle", () => {
   // The pivot is in source coordinates, as rect is: this rect starts at x = 1. Turned 90 clockwise about the
   // green pixel, the arm to its left goes up.
   const dst = R.blank(10, 8);
-  const n = R.copy(dst, canvas(["krrg", "krrr"]), { pivot: [3, 0], rect: [1, 0, 3, 2], rotate: 90, x: 5, y: 5 });
+  const n = R.copy(dst, canvas(["krrg", "krrr"]), {
+    pivot: [3, 0],
+    rect: [1, 0, 3, 2],
+    rotate: 90,
+    x: 5,
+    y: 5,
+  });
   assert.equal(n, 6);
-  assert.deepEqual(show(dst).slice(2, 7), ["..........", "....rr....", "....rr....", "....rg....", ".........."]);
+  assert.deepEqual(show(dst).slice(2, 7), [
+    "..........",
+    "....rr....",
+    "....rr....",
+    "....rg....",
+    "..........",
+  ]);
 });
 
 test("copy with pivot at a right angle is the plain copy, moved so the pivot's block lands on (x, y)", () => {
@@ -525,7 +587,14 @@ test("copy with pivot at a right angle is the plain copy, moved so the pivot's b
         const plain = R.blank(48, 48);
         R.copy(plain, src, { flip, rotate, scale, x: 20 - mx, y: 20 - my });
         const pivoted = R.blank(48, 48);
-        R.copy(pivoted, src, { flip, pivot: [5, 1], rotate, scale, x: 20, y: 20 });
+        R.copy(pivoted, src, {
+          flip,
+          pivot: [5, 1],
+          rotate,
+          scale,
+          x: 20,
+          y: 20,
+        });
         assert.deepEqual(pivoted.data, plain.data, label);
       }
     }
@@ -535,9 +604,15 @@ test("copy with pivot at a right angle is the plain copy, moved so the pivot's b
 test("copy at a free angle leaves the destination alone outside the turned rect", () => {
   const dst = canvas(Array.from({ length: 12 }, () => "bbbbbbbbbbbb"));
   // An 8x2 bar at 45 degrees fits an 8x8 box at (2, 2); the box's corners are outside the bar.
-  assert.ok(R.copy(dst, canvas(["rrrrrrrr", "rrrrrrrr"]), { rotate: 45, x: 2, y: 2 }) > 0);
+  assert.ok(
+    R.copy(dst, canvas(["rrrrrrrr", "rrrrrrrr"]), { rotate: 45, x: 2, y: 2 }) >
+      0
+  );
   const rows = show(dst);
-  assert.deepEqual([rows[2][2], rows[2][9], rows[9][2], rows[9][9]], ["b", "b", "b", "b"]);
+  assert.deepEqual(
+    [rows[2][2], rows[2][9], rows[9][2], rows[9][9]],
+    ["b", "b", "b", "b"]
+  );
   assert.equal(rows[5][5], "r");
   // Transparent pixels inside the rect still overwrite, as with a right-angle copy. Output column 4 samples the
   // edge between source pixels 2 and 3 and reads the left one.

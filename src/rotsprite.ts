@@ -47,10 +47,7 @@ const scale2x = (src: Uint32Array, w: number, h: number): Uint32Array => {
 };
 
 /** The source as keys, over a window: [x0, y0, w, h]. */
-const keysOf = (
-  cv: Canvas,
-  [x0, y0, w, h]: readonly number[]
-): Uint32Array => {
+const keysOf = (cv: Canvas, [x0, y0, w, h]: readonly number[]): Uint32Array => {
   const out = new Uint32Array(w * h);
   for (let y = 0; y < h; y += 1) {
     for (let x = 0; x < w; x += 1) {
@@ -61,7 +58,9 @@ const keysOf = (
 };
 
 /** The non-transparent pixels' bounds grown by 1 and clipped to the canvas, or undefined when all are clear. */
-const contentBox = (cv: Canvas): [number, number, number, number] | undefined => {
+const contentBox = (
+  cv: Canvas
+): [number, number, number, number] | undefined => {
   let x0 = cv.width;
   let y0 = cv.height;
   let x1 = -1;
@@ -154,10 +153,7 @@ export const resample = (
     const dy = y0 + j + 0.5 - to[1];
     for (let i = 0; i < w; i += 1) {
       const dx = x0 + i + 0.5 - to[0];
-      const key = sample(
-        from[0] + a * dx + b * dy,
-        from[1] + c * dx + d * dy
-      );
+      const key = sample(from[0] + a * dx + b * dy, from[1] + c * dx + d * dy);
       if (key < 0) {
         continue;
       }

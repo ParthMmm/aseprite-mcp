@@ -781,7 +781,10 @@ test("copy turns a part about a pivot by a free angle in a program", async () =>
       'const s = await sprite({ new: [8, 8] }); s.cel("Layer 1").copy(s.cel("Layer 1"), { rotate: 30, method: "smooth" })'
     )
   );
-  assert.match(bad.error.message, /method must be "rotsprite" or "nearest", got "smooth"\./u);
+  assert.match(
+    bad.error.message,
+    /method must be "rotsprite" or "nearest", got "smooth"\./u
+  );
 });
 
 test("an unknown option key throws with the method, the key and the valid keys", async () => {
