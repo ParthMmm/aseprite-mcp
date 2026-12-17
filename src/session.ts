@@ -222,7 +222,8 @@ export interface SpriteDraft {
   readable: (layer: string, frame: number) => Uint8Array;
   writable: (layer: string, frame: number) => Uint8Array;
   bounds: (layer: string, frame: number) => R.Rect | null;
-  flatten: (frame: number) => R.Canvas;
+  /** The frame composited; `only` limits it to those layer paths (a group brings its children), shown or not. */
+  flatten: (frame: number, only?: readonly string[]) => R.Canvas;
   layer: (name: string, o?: LayerOptions) => void;
   setFrames: (count: number, duration?: unknown) => void;
   frame: (index: number, o?: FrameOptions) => void;
@@ -1614,9 +1615,18 @@ const visibleLayers = (d: DraftState): Layer[] => {
   return d.structure.layers.filter((l) => !l.group && shown(l.path));
 };
 
-const flattenDraft = (d: DraftState, frame: number): R.Canvas =>
+const flattenDraft = (
+  d: DraftState,
+  frame: number,
+  only?: readonly string[]
+): R.Canvas =>
   composite(
-    visibleLayers(d).map((l) => ({
+    (only
+      ? d.structure.layers.filter(
+          (l) => !l.group && only.some((root) => within(l.path, root))
+        )
+      : visibleLayers(d)
+    ).map((l) => ({
       blend: l.blend,
       data: readableOf(d, l.path, frame),
       opacity: l.opacity,
@@ -2009,7 +2019,7 @@ export const createSpriteStore = ({
       get durations() {
         return st.d.structure.durations;
       },
-      flatten: (frame) => flattenDraft(st.d, frame),
+      flatten: (frame, only) => flattenDraft(st.d, frame, only),
       frame: (index, o = {}) => {
         if (
           o.insert !== undefined ||

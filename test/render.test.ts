@@ -461,6 +461,151 @@ test("json: aseprite matches the Aseprite CLI's json-array data field for field"
   assert.deepEqual(build({ tag: "run" }), cli.tagRun);
 });
 
+// The frames of test/fixtures/sheet-sprite.lua: 0 and 1 identical, 2 empty, 3 blue in two corners.
+const frame8 = (pts: [number, number, number[]][]) => {
+  const data = new Uint8Array(8 * 8 * 4);
+  for (const [x, y, c] of pts) {
+    data.set(c, (y * 8 + x) * 4);
+  }
+  return { data, height: 8, width: 8 };
+};
+const box = (x: number, y: number, w: number, h: number) => ({ h, w, x, y });
+const sheetFrames = () => {
+  const [R, G, B] = [
+    [255, 0, 0, 255],
+    [0, 255, 0, 255],
+    [0, 0, 255, 255],
+  ];
+  const walk = (): [number, number, number[]][] => [
+    [2, 2, R],
+    [3, 2, R],
+    [4, 2, R],
+    [2, 3, R],
+    [6, 5, G],
+  ];
+  return [
+    frame8(walk()),
+    frame8(walk()),
+    frame8([]),
+    frame8([
+      [0, 0, B],
+      [7, 7, B],
+    ]),
+  ];
+};
+const SHEET_TAGS = [
+  { direction: "forward", from: 0, name: "walk", to: 1 },
+  { direction: "forward", from: 2, name: "jump", to: 3 },
+];
+const sheetJson = (o: Parameters<typeof buildSpriteExport>[0]) => {
+  const built = buildSpriteExport(o);
+  return {
+    data: JSON.parse(built.sheetJson ?? ""),
+    png: decodePng(built.sheetPng ?? Buffer.alloc(0)),
+  };
+};
+const rects = (frames: Record<string, unknown>[]) =>
+  frames.map((f) => [f.filename, f.frame, f.spriteSourceSize, f.trimmed]);
+
+test("trim, padding, extrude, mergeDuplicates and ignoreEmpty match Aseprite's CLI sheets", () => {
+  // Expected values are from `aseprite -b t.aseprite <flags> --sheet --data --format json-array` (1.3.18) on
+  // test/fixtures/sheet-sprite.lua; test/aseprite-sheet.test.ts reruns the comparison where Aseprite exists.
+  const base = {
+    aseprite: { layers: [], slices: [], title: "t.aseprite", version: null },
+    durations: [100, 200, 300, 400],
+    frames: sheetFrames(),
+    tags: SHEET_TAGS,
+  };
+  // --scale 2 --trim --extrude
+  const scaled = sheetJson({ ...base, extrude: true, scale: 2, trim: true });
+  assert.deepEqual(rects(scaled.data.frames), [
+    ["t 0.aseprite", box(1, 1, 10, 8), box(4, 4, 10, 8), true],
+    ["t 1.aseprite", box(13, 1, 10, 8), box(4, 4, 10, 8), true],
+    ["t 2.aseprite", box(25, 1, 1, 1), box(0, 0, 1, 1), true],
+    ["t 3.aseprite", box(28, 1, 16, 16), box(0, 0, 16, 16), false],
+  ]);
+  assert.deepEqual(scaled.data.frames[0].sourceSize, { h: 16, w: 16 });
+  assert.deepEqual(scaled.data.meta.size, { h: 18, w: 45 });
+  // Extrude copies the edge outward: the blue corner of frame 3 at (28, 1) fills (27, 0) to (28, 1).
+  for (const [x, y] of [
+    [27, 0],
+    [28, 0],
+    [27, 1],
+    [28, 1],
+  ]) {
+    assert.deepEqual(pixel(scaled.png, x, y), [0, 0, 255, 255]);
+  }
+  assert.deepEqual(pixel(scaled.png, 26, 0), [0, 0, 0, 0], "1 px only");
+  // --trim --sheet-columns 2: rows as tall as their tallest frame.
+  const grid = sheetJson({ ...base, columns: 2, trim: true });
+  assert.deepEqual(
+    grid.data.frames.map((f: { frame: unknown }) => f.frame),
+    [box(0, 0, 5, 4), box(5, 0, 5, 4), box(0, 4, 1, 1), box(1, 4, 8, 8)]
+  );
+  assert.deepEqual(grid.data.meta.size, { h: 12, w: 10 });
+  // --merge-duplicates --ignore-empty --trim: frame 1 points at frame 0's rect; frame 2 is gone.
+  const merged = sheetJson({
+    ...base,
+    ignoreEmpty: true,
+    mergeDuplicates: true,
+    trim: true,
+  });
+  assert.deepEqual(rects(merged.data.frames), [
+    ["t 0.aseprite", box(0, 0, 5, 4), box(2, 2, 5, 4), true],
+    ["t 1.aseprite", box(0, 0, 5, 4), box(2, 2, 5, 4), true],
+    ["t 3.aseprite", box(5, 0, 8, 8), box(0, 0, 8, 8), false],
+  ]);
+  assert.deepEqual(merged.data.meta.size, { h: 8, w: 13 });
+  // --shape-padding 1 --border-padding 1
+  const padded = sheetJson({ ...base, padding: 1 });
+  assert.deepEqual(
+    padded.data.frames.map((f: { frame: { x: number } }) => f.frame.x),
+    [1, 10, 19, 28]
+  );
+  assert.deepEqual(padded.data.meta.size, { h: 10, w: 37 });
+});
+
+test("the default sheet JSON records trim offsets and source frames", () => {
+  const { data } = sheetJson({
+    durations: [100, 200, 300, 400],
+    frames: sheetFrames(),
+    ignoreEmpty: true,
+    tag: "jump",
+    tags: SHEET_TAGS,
+    trim: true,
+  });
+  // Frame 2 (the empty one) is gone; frame tells which frame of the tag each entry is, for the tags list.
+  assert.deepEqual(data.frames, [
+    {
+      duration: 400,
+      frame: 1,
+      h: 8,
+      sourceSize: { h: 8, w: 8 },
+      spriteSourceSize: { h: 8, w: 8, x: 0, y: 0 },
+      trimmed: false,
+      w: 8,
+      x: 0,
+      y: 0,
+    },
+  ]);
+  assert.deepEqual(data.tags, [
+    { direction: "forward", from: 0, name: "jump", to: 1 },
+  ]);
+  const one = { durations: [100], frames: [sheetFrames()[2]], tags: [] };
+  assert.throws(
+    () => buildSpriteExport({ ...one, ignoreEmpty: true }),
+    /every frame is empty/u
+  );
+  assert.throws(
+    () => buildSpriteExport({ ...one, trim: "yes" as unknown as boolean }),
+    /export: trim must be true or false, got "yes"/u
+  );
+  assert.throws(
+    () => buildSpriteExport({ ...one, padding: -1 }),
+    /export: padding must be a whole number >= 0, got -1/u
+  );
+});
+
 test("contactSheet wraps frames near square at a readable scale and keeps the long edge in bounds", () => {
   const frames = Array.from({ length: 8 }, () => solid(32, 32, [0, 0, 0, 255]));
   const sheet = contactSheet(frames);

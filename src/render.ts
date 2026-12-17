@@ -1,13 +1,14 @@
 // Deep Sprite Rendering & Export module: layer compositing, upscaled views, critique sheets,
 // sprite-sheet layouts, and export artifact assembly. Binary PNG/GIF encoding lives in codecs.ts.
-import { asepriteSheetJson } from "./aseprite-json.ts";
-import type { AsepriteSheetInput } from "./aseprite-json.ts";
+import { asepriteSheetJson, isTrimmed } from "./aseprite-json.ts";
+import type { AsepriteSheetInput, SheetFrame } from "./aseprite-json.ts";
 import { blendInto } from "./blend.ts";
 import type { BlendMode } from "./blend.ts";
 import { wholeNumber } from "./check.ts";
 import { encodeGif, encodePng, guardImage } from "./codecs.ts";
 import { fromLinear, parseHex, toLinear } from "./color.ts";
-import type { Canvas } from "./raster.ts";
+import { crop as cropCanvas } from "./raster.ts";
+import type { Canvas, Rect } from "./raster.ts";
 
 export interface Rendered {
   png: Buffer;
@@ -32,9 +33,22 @@ export interface ExportTag {
 /** What Aseprite's own sheet JSON needs beyond the frames; given, the sheet JSON takes Aseprite's shape. */
 export type AsepriteSheetMeta = Pick<
   AsepriteSheetInput,
-  "title" | "version" | "layers" | "slices"
+  "title" | "version" | "layers" | "slices" | "layer"
 >;
-export interface ExportInput {
+/** Aseprite's sheet options against texture bleeding and wasted space. */
+export interface SheetOptions {
+  /** Crop each frame to its opaque pixels. */
+  trim?: boolean;
+  /** Pixels between frames and at the sheet border. */
+  padding?: number;
+  /** Repeat each frame's edge pixels 1 px outward. */
+  extrude?: boolean;
+  /** Store identical frames once. */
+  mergeDuplicates?: boolean;
+  /** Leave out frames with no opaque pixel. */
+  ignoreEmpty?: boolean;
+}
+export interface ExportInput extends SheetOptions {
   frames: readonly Canvas[];
   durations: readonly number[];
   tags: readonly ExportTag[];
@@ -45,6 +59,8 @@ export interface ExportInput {
   gif?: boolean;
   columns?: number;
   aseprite?: AsepriteSheetMeta;
+  /** Crops every frame to this rect, in sprite pixels, before scaling. */
+  crop?: Rect;
 }
 export interface BuiltExport {
   frames: number;
@@ -993,30 +1009,6 @@ const upscale = (cv: Canvas, scale: number): Canvas => {
   return { data, height: H, width: W };
 };
 
-const gridSheet = (
-  frames: Canvas[],
-  columns: number
-): { sheet: Canvas; cells: [x: number, y: number][] } => {
-  const [{ width: fw, height: fh }] = frames;
-  const cols = Math.min(columns, frames.length);
-  const width = cols * fw;
-  const height = Math.ceil(frames.length / cols) * fh;
-  guardImage("The sheet", width, height);
-  const data = new Uint8Array(width * height * 4);
-  const cells = frames.map((f, n): [number, number] => {
-    const left = (n % cols) * fw;
-    const top = Math.trunc(n / cols) * fh;
-    for (let y = 0; y < fh; y += 1) {
-      data.set(
-        f.data.subarray(y * fw * 4, (y + 1) * fw * 4),
-        ((top + y) * width + left) * 4
-      );
-    }
-    return [left, top];
-  });
-  return { cells, sheet: { data, height, width } };
-};
-
 /** A view's `background` option as a backdrop colour. */
 export const parseBackdrop = (
   hex: string | undefined
@@ -1088,7 +1080,87 @@ const exportRange = (
   return found;
 };
 
-/** Builds pure sprite-sheet (PNG + JSON) and/or looping GIF89a buffers from flattened frames. */
+const flagOption = (name: string, value: unknown): boolean => {
+  if (value !== undefined && typeof value !== "boolean") {
+    throw new Error(
+      `export: ${name} must be true or false, got ${JSON.stringify(value)}.`
+    );
+  }
+  return value === true;
+};
+
+const isEmpty = (cv: Canvas): boolean => {
+  for (let i = 3; i < cv.data.length; i += 4) {
+    if (cv.data[i] !== 0) {
+      return false;
+    }
+  }
+  return true;
+};
+
+/** The opaque bounds, or Aseprite's 1x1 rect at 0,0 for an empty frame. */
+const opaqueRect = (cv: Canvas): Rect => {
+  let [x0, y0, x1, y1] = [cv.width, cv.height, -1, -1];
+  for (let y = 0; y < cv.height; y += 1) {
+    for (let x = 0; x < cv.width; x += 1) {
+      if (cv.data[(y * cv.width + x) * 4 + 3] !== 0) {
+        x0 = Math.min(x0, x);
+        x1 = Math.max(x1, x);
+        y0 = Math.min(y0, y);
+        y1 = Math.max(y1, y);
+      }
+    }
+  }
+  return x1 < 0 ? [0, 0, 1, 1] : [x0, y0, x1 - x0 + 1, y1 - y0 + 1];
+};
+
+/**
+ * Aseprite's "rows" sheet: images left to right, `columns` to a row, each row as tall as its tallest image.
+ * `padding` goes at the border and between images; `extrude` repeats each image's edge 1 px outward.
+ */
+const packSheet = (
+  images: readonly Canvas[],
+  columns: number,
+  padding: number,
+  extrude: number
+): { sheet: Canvas; cells: [x: number, y: number][] } => {
+  const cells: [number, number][] = [];
+  let [x, y, rowH, width] = [padding + extrude, padding + extrude, 0, 0];
+  for (const [n, im] of images.entries()) {
+    if (n > 0 && n % columns === 0) {
+      y += rowH + 2 * extrude + padding;
+      [x, rowH] = [padding + extrude, 0];
+    }
+    cells.push([x, y]);
+    width = Math.max(width, x + im.width + extrude + padding);
+    rowH = Math.max(rowH, im.height);
+    x += im.width + 2 * extrude + padding;
+  }
+  const height = y + rowH + extrude + padding;
+  guardImage("The sheet", width, height);
+  const data = new Uint8Array(width * height * 4);
+  for (const [n, im] of images.entries()) {
+    const [left, top] = cells[n];
+    for (let dy = -extrude; dy < im.height + extrude; dy += 1) {
+      const sy = Math.min(Math.max(dy, 0), im.height - 1);
+      for (let dx = -extrude; dx < im.width + extrude; dx += 1) {
+        const sx = Math.min(Math.max(dx, 0), im.width - 1);
+        const s = (sy * im.width + sx) * 4;
+        data.set(
+          im.data.subarray(s, s + 4),
+          ((top + dy) * width + left + dx) * 4
+        );
+      }
+    }
+  }
+  return { cells, sheet: { data, height, width } };
+};
+
+/**
+ * Builds pure sprite-sheet (PNG + JSON) and/or looping GIF89a buffers from flattened frames. Sheet frames are
+ * placed as Aseprite's CLI places them for the same --trim, --shape-padding, --border-padding, --extrude,
+ * --merge-duplicates and --ignore-empty options.
+ */
 export const buildSpriteExport = ({
   frames: allFrames,
   durations,
@@ -1100,50 +1172,107 @@ export const buildSpriteExport = ({
   gif = false,
   columns: rawColumns,
   aseprite,
+  crop,
+  ...o
 }: ExportInput): BuiltExport => {
   if (!sheet && !gif) {
     throw new Error("export: sheet and gif are both false; nothing to write.");
   }
   const scale = wholeOption("scale", rawScale, 1);
+  const padding =
+    o.padding === undefined ? 0 : wholeNumber("export: padding", o.padding, 0);
+  const trim = flagOption("trim", o.trim);
+  const extrude = flagOption("extrude", o.extrude) ? 1 : 0;
+  const merge = flagOption("mergeDuplicates", o.mergeDuplicates);
+  const ignoreEmpty = flagOption("ignoreEmpty", o.ignoreEmpty);
   const { from, to } = exportRange(allFrames.length, tags, tag);
-  const indices = Array.from({ length: to - from + 1 }, (_, n) => from + n);
-  const [{ width: baseW, height: baseH }] = allFrames;
+  const range = Array.from({ length: to - from + 1 }, (_, n) => {
+    const f = allFrames[from + n];
+    return crop ? cropCanvas(f, crop) : f;
+  });
+  const kept = range.flatMap((cv, n) =>
+    ignoreEmpty && isEmpty(cv) ? [] : [n]
+  );
+  if (kept.length === 0) {
+    throw new Error(
+      "export: every frame is empty, so ignoreEmpty left nothing to write."
+    );
+  }
+  const [{ width: baseW, height: baseH }] = range;
   // Every scaled frame is held at once, so the limit applies to all of them together.
   guardImage(
-    `${indices.length} frames at ${scale}x`,
+    `${kept.length} frames at ${scale}x`,
     baseW * scale,
-    baseH * scale * indices.length
+    baseH * scale * kept.length
   );
-  const scaled = indices.map((f) => upscale(allFrames[f], scale));
+  const scaled = kept.map((n) => upscale(range[n], scale));
   const [{ width, height }] = scaled;
   const out: BuiltExport = { frames: scaled.length, height, width };
   if (sheet) {
-    const columns = wholeOption("columns", rawColumns, scaled.length);
-    const { sheet: cv, cells } = gridSheet(scaled, columns);
+    const sources = scaled.map((cv): Rect =>
+      trim ? opaqueRect(cv) : [0, 0, width, height]
+    );
+    const images: Canvas[] = [];
+    const imageOf = new Map<string, number>();
+    const slot = scaled.map((cv, i) => {
+      const im = trim ? cropCanvas(cv, sources[i]) : cv;
+      const key = merge
+        ? `${im.width}x${im.height}:${Buffer.from(im.data.buffer, im.data.byteOffset, im.data.byteLength).toString("base64")}`
+        : String(i);
+      let at = imageOf.get(key);
+      if (at === undefined) {
+        at = images.push(im) - 1;
+        imageOf.set(key, at);
+      }
+      return at;
+    });
+    const columns = wholeOption("columns", rawColumns, images.length);
+    const { sheet: cv, cells } = packSheet(images, columns, padding, extrude);
+    const entries: SheetFrame[] = kept.map((n, i) => {
+      const im = images[slot[i]];
+      return {
+        duration: durations[from + n],
+        frame: [...cells[slot[i]], im.width, im.height],
+        n,
+        source: sources[i],
+      };
+    });
+    const size = { h: cv.height, w: cv.width };
     const data = aseprite
       ? asepriteSheetJson({
           ...aseprite,
-          cells,
-          durations: indices.map((f) => durations[f]),
+          count: range.length,
+          frames: entries,
           height,
           image: sheetImageName,
           scale,
-          size: { h: cv.height, w: cv.width },
+          size,
           tags,
           width,
           ...(typeof tag === "string" && { tag }),
         })
       : {
-          frames: cells.map(([x, y], n) => ({
-            duration: durations[indices[n]],
-            h: height,
-            w: width,
+          frames: entries.map(({ frame: [x, y, w, h], ...e }) => ({
+            duration: e.duration,
+            h,
+            w,
             x,
             y,
+            ...(ignoreEmpty && { frame: e.n }),
+            ...(trim && {
+              sourceSize: { h: height, w: width },
+              spriteSourceSize: {
+                h: e.source[3],
+                w: e.source[2],
+                x: e.source[0],
+                y: e.source[1],
+              },
+              trimmed: isTrimmed(e.source, width, height),
+            }),
           })),
           image: sheetImageName,
           scale,
-          size: { h: cv.height, w: cv.width },
+          size,
           tags: tags
             .filter((t) => t.from >= from && t.to <= to)
             .map((t) => ({
@@ -1157,8 +1286,8 @@ export const buildSpriteExport = ({
     out.sheetJson = `${JSON.stringify(data, null, 2)}\n`;
   }
   if (gif) {
-    const delays = indices.map((f) =>
-      Math.max(2, Math.round(durations[f] / 10))
+    const delays = kept.map((n) =>
+      Math.max(2, Math.round(durations[from + n] / 10))
     );
     out.gif = encodeGif(scaled, delays);
   }

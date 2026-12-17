@@ -811,6 +811,104 @@ return { list, json: e.json }`)
   );
 });
 
+const readJson = async (path: string) =>
+  JSON.parse(await readFile(path, "utf-8"));
+
+test("export split writes one sheet per tag, layer or slice, and layers limits the layers", async () => {
+  const { dir, run } = await setup();
+  const out = nodePath.join(dir, "hero");
+  const r = pass(
+    await run(`
+const s = await sprite({ new: [8, 8] })
+s.setFrames(2)
+s.layer("g", { group: true })
+s.layer("arm", { parent: "g" })
+s.layer("ghost", { visible: false })
+s.cel("Layer 1").px([[0, 0, "#ff0000"]])
+s.cel("g/arm", 1).px([[7, 7, "#00ff00"]])
+s.cel("ghost").px([[3, 3, "#0000ff"]])
+s.tag("idle", 0, 0)
+s.tag("wave/1", 1, 1)
+s.slice("head", { bounds: [0, 0, 2, 2] })
+const tags = await s.export(${JSON.stringify(out)}, { split: "tags", json: "aseprite", trim: true })
+const layers = await s.export(${JSON.stringify(out)}, { split: "layers", json: "aseprite", ignoreEmpty: true })
+const slices = await s.export(${JSON.stringify(out)}, { split: "slices", json: "aseprite", scale: 2 })
+const only = await s.export(${JSON.stringify(nodePath.join(dir, "only"))}, { layers: ["ghost"], json: "aseprite" })
+const errors = []
+for (const o of [{ split: "frames" }, { split: "tags", tag: "idle" }, { layers: ["nope"] }]) {
+  try { await s.export("x", o) } catch (e) { errors.push(String(e)) }
+}
+return { tags, layers, slices, only, errors }`)
+  );
+  const v = r.value as Record<
+    string,
+    {
+      parts: { name: string; sheet: string; json: string; frames: number }[];
+    }
+  > & { only: { json: string; sheet: string }; errors: string[] };
+  const names = (k: string) =>
+    v[k].parts.map((p) => [p.name, nodePath.basename(p.sheet), p.frames]);
+  assert.deepEqual(names("tags"), [
+    ["idle", "hero-idle.png", 1],
+    ["wave/1", "hero-wave_1.png", 1],
+  ]);
+  const idle = await readJson(v.tags.parts[0].json);
+  assert.deepEqual(
+    idle.frames.map((f: Record<string, unknown>) => [
+      f.filename,
+      f.spriteSourceSize,
+    ]),
+    [["Sprite-1 #idle.", { h: 1, w: 1, x: 0, y: 0 }]]
+  );
+  assert.equal(idle.meta.image, "hero-idle.png");
+
+  // Hidden layers and groups make no sheet; ignoreEmpty drops each layer's empty frame.
+  assert.deepEqual(names("layers"), [
+    ["Layer 1", "hero-Layer_1.png", 1],
+    ["g/arm", "hero-g_arm.png", 1],
+  ]);
+  const arm = await readJson(v.layers.parts[1].json);
+  assert.deepEqual(
+    arm.frames.map((f: { filename: string }) => f.filename),
+    ["Sprite-1 (arm) 1."]
+  );
+  assert.deepEqual(
+    arm.meta.layers.map((l: { name: string }) => l.name),
+    ["g", "arm"]
+  );
+  const armPng = decodePng(await readFile(v.layers.parts[1].sheet));
+  assert.deepEqual(pixel(armPng.data, 8, 7, 7), [0, 255, 0, 255]);
+  assert.deepEqual(pixel(armPng.data, 8, 0, 0), [0, 0, 0, 0], "arm alone");
+
+  // A slice sheet crops each frame to the slice; its slice starts at 0,0.
+  assert.deepEqual(names("slices"), [["head", "hero-head.png", 2]]);
+  const head = await readJson(v.slices.parts[0].json);
+  assert.deepEqual(head.meta.size, { h: 4, w: 8 });
+  assert.deepEqual(head.meta.slices[0].keys[0].bounds, {
+    h: 4,
+    w: 4,
+    x: 0,
+    y: 0,
+  });
+  const headPng = decodePng(await readFile(v.slices.parts[0].sheet));
+  assert.deepEqual(pixel(headPng.data, 8, 1, 1), [255, 0, 0, 255]);
+
+  // A named hidden layer is exported alone, as Aseprite's --layer does.
+  const only = await readJson(v.only.json);
+  assert.equal(only.frames[0].filename, "Sprite-1 (ghost) 0.");
+  assert.deepEqual(
+    only.meta.layers.map((l: { name: string }) => l.name),
+    ["ghost"]
+  );
+  const onlyPng = decodePng(await readFile(v.only.sheet));
+  assert.deepEqual(pixel(onlyPng.data, 16, 3, 3), [0, 0, 255, 255]);
+  assert.deepEqual(pixel(onlyPng.data, 16, 0, 0), [0, 0, 0, 0]);
+
+  assert.match(v.errors[0], /split must be "tags", "layers" or "slices"/u);
+  assert.match(v.errors[1], /pass tag or split, not both/u);
+  assert.match(v.errors[2], /layers must be layer paths from s\.layers\(\)/u);
+});
+
 test("lint, dither and rotated copy run in a program", async () => {
   const { link, run } = await setup();
   const r = await run(`
@@ -898,7 +996,7 @@ test("an unknown option key throws with the method, the key and the valid keys",
   const cases: [code: string, expected: string][] = [
     [
       'await s.export("x", { sheets: false })',
-      "export: unknown option 'sheets'. Valid options: columns, gif, json, scale, sheet, tag. Did you mean 'sheet'?",
+      "export: unknown option 'sheets'. Valid options: columns, extrude, gif, ignoreEmpty, json, layers, mergeDuplicates, padding, scale, sheet, split, tag, trim. Did you mean 'sheet'?",
     ],
     [
       's.layer("fx", { hidden: true })',
