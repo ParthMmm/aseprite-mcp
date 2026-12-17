@@ -270,8 +270,6 @@ export interface ViewAids {
   rulers?: boolean;
   /** Sprite coordinates of the canvas's top-left pixel, for major grid lines and ruler labels. */
   origin?: readonly [x: number, y: number];
-  /** Filmstrip column period (frame width + gap): sprite x restarts at `origin[0]` every `stride` columns. */
-  stride?: number;
 }
 
 /** Per-row or per-column grid alpha: 0 off a boundary, else minor or major by the sprite coordinate. */
@@ -279,12 +277,11 @@ const gridWeights = (
   count: number,
   scale: number,
   start: number,
-  major: number,
-  stride: number
+  major: number
 ): Uint8Array => {
   const weights = new Uint8Array(count * scale);
   for (let i = 1; i < count; i += 1) {
-    const coord = start + (i % stride);
+    const coord = start + i;
     weights[i * scale] =
       coord % major === 0 ? GRID_MAJOR_ALPHA : GRID_MINOR_ALPHA;
   }
@@ -308,12 +305,11 @@ const drawGrid = (
   top: number,
   size: readonly [w: number, h: number, scale: number],
   major: number,
-  origin: readonly [number, number],
-  stride: number
+  origin: readonly [number, number]
 ): void => {
   const [w, h, scale] = size;
-  const cols = gridWeights(w, scale, origin[0], major, stride);
-  const rows = gridWeights(h, scale, origin[1], major, h);
+  const cols = gridWeights(w, scale, origin[0], major);
+  const rows = gridWeights(h, scale, origin[1], major);
   const lineCols: number[] = [];
   for (const [x, alpha] of cols.entries()) {
     if (alpha > 0) {
@@ -334,8 +330,9 @@ const drawGrid = (
   }
 };
 
-// A 3x5 bitmap font for ruler labels: five rows of three bits each, top row first.
+// A 3x5 bitmap font for ruler and frame labels: five rows of three bits each, top row first.
 const GLYPHS: Record<string, string> = {
+  " ": "000000000000000",
   "-": "000000111000000",
   "0": "111101101101111",
   "1": "010110010010111",
@@ -508,7 +505,6 @@ export const renderView = (
     grid = 0,
     rulers = false,
     origin = [0, 0],
-    stride,
   }: {
     scale?: number;
     checker?: boolean;
@@ -555,7 +551,7 @@ export const renderView = (
   }
   const size = [w, h, scale] as const;
   if (grid > 0 && scale >= GRID_MIN_SCALE) {
-    drawGrid(out, rowBytes, left, top, size, grid, origin, stride ?? w);
+    drawGrid(out, rowBytes, left, top, size, grid, origin);
   }
   if (rulers) {
     drawRulers(out, rowBytes, [outW, outH], left, size, origin);
@@ -670,7 +666,8 @@ const drawPanel = (
   kind: CritiquePanel,
   s: number,
   left: number,
-  background?: Backdrop
+  background?: Backdrop,
+  top = SHEET_GAP
 ): void => {
   const { width: w, height: h, data } = cv;
   const cell = Math.max(2, s >> 1);
@@ -689,7 +686,7 @@ const drawPanel = (
   };
   for (let sy = 0; sy < h; sy += 1) {
     const py = sy * s;
-    const dstTop = SHEET_GAP + py;
+    const dstTop = top + py;
     for (let sx = 0; sx < w; sx += 1) {
       const i = (sy * w + sx) * 4;
       const a = data[i + 3];
@@ -710,6 +707,19 @@ const drawPanel = (
       drawScaledPixel(target, px, py, dstLeft, dstTop, pr, pg, pb, a);
     }
   }
+};
+
+/** A `W x H` RGBA buffer filled with the sheet background. */
+const sheetBuffer = (W: number, H: number): Uint8Array => {
+  const out = new Uint8Array(W * H * 4);
+  const rowBytes = W * 4;
+  for (let o = 0; o < rowBytes; o += 4) {
+    out.set(SHEET_BACKGROUND, o);
+  }
+  for (let y = 1; y < H; y += 1) {
+    out.copyWithin(y * rowBytes, 0, rowBytes);
+  }
+  return out;
 };
 
 /**
@@ -739,19 +749,8 @@ export const critiqueSheet = (
   );
   const H = h * Math.max(...scales) + 2 * SHEET_GAP;
   guardSize(W, H, scale);
-  const out = new Uint8Array(W * H * 4);
+  const out = sheetBuffer(W, H);
   const rowBytes = W * 4;
-  const [bgR, bgG, bgB, bgA] = SHEET_BACKGROUND;
-  for (let o = 0; o < rowBytes; o += 4) {
-    out[o] = bgR;
-    out[o + 1] = bgG;
-    out[o + 2] = bgB;
-    out[o + 3] = bgA;
-  }
-  for (let y = 1; y < H; y += 1) {
-    out.copyWithin(y * rowBytes, 0, rowBytes);
-  }
-
   let left = SHEET_GAP;
   for (const [n, kind] of panels.entries()) {
     const s = scales[n];
@@ -764,6 +763,163 @@ export const critiqueSheet = (
     scale,
     width: W,
   };
+};
+
+const CELL_TARGET = 256;
+const SHEET_MAX = 1500;
+const LABEL_H = TEXT_H + 2 * RULER_PAD;
+const DIFF_MARK: readonly number[] = [255, 0, 255, 255];
+const DIFF_DIM = 0.3;
+
+/** The column count whose grid has the shortest long edge in frame pixels; a tie goes to more columns. */
+const squareColumns = (count: number, w: number, h: number): number => {
+  let best = 1;
+  let bestEdge = Number.POSITIVE_INFINITY;
+  for (let c = 1; c <= count; c += 1) {
+    const edge = Math.max(c * w, Math.ceil(count / c) * h);
+    if (edge <= bestEdge) {
+      best = c;
+      bestEdge = edge;
+    }
+  }
+  return best;
+};
+
+export interface ContactSheetOptions {
+  scale?: number;
+  columns?: number;
+  /** One label per frame, drawn in a bar above its cell. */
+  labels?: readonly string[];
+  background?: Backdrop;
+  grid?: number;
+  origin?: readonly [x: number, y: number];
+}
+
+/**
+ * Frames in a grid that wraps, each in its own cell on the sheet background, with an optional label bar per cell.
+ * Without `columns` the grid is near square; without `scale` each cell is up to 256 px and the sheet's long edge
+ * stays within 1,500 px, never below 1x. `grid` draws in each cell.
+ */
+export const contactSheet = (
+  frames: readonly Canvas[],
+  o: ContactSheetOptions = {}
+): Rendered => {
+  const [{ width: w, height: h }] = frames;
+  const columns = Math.min(
+    o.columns ?? squareColumns(frames.length, w, h),
+    frames.length
+  );
+  const rows = Math.ceil(frames.length / columns);
+  const labelH = o.labels ? LABEL_H : 0;
+  const labelW = o.labels
+    ? Math.max(...o.labels.map((label) => textWidth(label))) + 2 * RULER_PAD
+    : 0;
+  const layout = (s: number) => {
+    const cw = Math.max(w * s, labelW);
+    const ch = h * s + labelH;
+    return {
+      H: rows * (ch + SHEET_GAP) + SHEET_GAP,
+      W: columns * (cw + SHEET_GAP) + SHEET_GAP,
+      ch,
+      cw,
+    };
+  };
+  const fits = (s: number) => {
+    const { W, H } = layout(s);
+    return Math.max(W, H) <= SHEET_MAX;
+  };
+  let scale = o.scale ?? defaultScale(w, h, CELL_TARGET);
+  while (o.scale === undefined && scale > 1 && !fits(scale)) {
+    scale -= 1;
+  }
+  const { ch, cw, H, W } = layout(scale);
+  guardSize(W, H, scale);
+  const out = sheetBuffer(W, H);
+  const rowBytes = W * 4;
+  for (const [n, frame] of frames.entries()) {
+    const left = SHEET_GAP + (n % columns) * (cw + SHEET_GAP);
+    const top = SHEET_GAP + Math.trunc(n / columns) * (ch + SHEET_GAP);
+    if (o.labels) {
+      fillRect(out, rowBytes, [left, top, cw, labelH], RULER_BG);
+      drawText(out, rowBytes, left + RULER_PAD, top + RULER_PAD, o.labels[n]);
+    }
+    drawPanel(
+      out,
+      rowBytes,
+      frame,
+      "color",
+      scale,
+      left,
+      o.background,
+      top + labelH
+    );
+    if (o.grid && scale >= GRID_MIN_SCALE) {
+      const size = [w, h, scale] as const;
+      drawGrid(
+        out,
+        rowBytes,
+        left,
+        top + labelH,
+        size,
+        o.grid,
+        o.origin ?? [0, 0]
+      );
+    }
+  }
+  return {
+    height: H,
+    png: encodePng(W, H, out, VIEW_DEFLATE_LEVEL),
+    scale,
+    width: W,
+  };
+};
+
+/**
+ * Pixels that differ between two same-size canvases, as a canvas: changed pixels in magenta, unchanged ones as faint
+ * gray. Two fully transparent pixels are equal whatever their RGB.
+ */
+const diffCanvas = (a: Canvas, b: Canvas): { cv: Canvas; changed: number } => {
+  const data = new Uint8Array(a.data.length);
+  let changed = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const alpha = a.data[i + 3];
+    const clear = alpha === 0 && b.data[i + 3] === 0;
+    const same =
+      clear ||
+      (a.data[i] === b.data[i] &&
+        a.data[i + 1] === b.data[i + 1] &&
+        a.data[i + 2] === b.data[i + 2] &&
+        alpha === b.data[i + 3]);
+    if (!same) {
+      changed += 1;
+      data.set(DIFF_MARK, i);
+    } else if (!clear) {
+      const luma = Math.round(
+        0.299 * a.data[i] + 0.587 * a.data[i + 1] + 0.114 * a.data[i + 2]
+      );
+      data.fill(luma, i, i + 3);
+      data[i + 3] = Math.round(alpha * DIFF_DIM);
+    }
+  }
+  return { changed, cv: { data, height: a.height, width: a.width } };
+};
+
+/**
+ * Three panels side by side: `a`, `b`, and their difference (changed pixels magenta, the rest dimmed).
+ * `changed` counts the pixels that differ. Throws when the sizes differ.
+ */
+export const compareSheet = (
+  a: Canvas,
+  b: Canvas,
+  o: Omit<ContactSheetOptions, "columns" | "labels"> = {}
+): Rendered & { changed: number } => {
+  if (a.width !== b.width || a.height !== b.height) {
+    throw new Error(
+      `view: compare needs the same size; this is ${a.width}x${a.height}, the other is ${b.width}x${b.height}.`
+    );
+  }
+  const { changed, cv } = diffCanvas(a, b);
+  return { ...contactSheet([a, b, cv], { ...o, columns: 3 }), changed };
 };
 
 const frameStrip = (frames: readonly Canvas[], gap = 1): Canvas => {
@@ -836,9 +992,18 @@ const gridSheet = (
   return { cells, sheet: { data, height, width } };
 };
 
+/** A view's `background` option as a backdrop colour. */
+export const parseBackdrop = (
+  hex: string | undefined
+): Backdrop | undefined => {
+  const rgb = hex === undefined ? undefined : parseHex(hex);
+  return rgb && ([rgb[0], rgb[1], rgb[2]] as const);
+};
+
 /**
- * Renders one or more flattened frames as a single PNG view or critique sheet. A critique sheet ignores the
- * preview aids and ghosts; a filmstrip (several frames) keeps the grid but ignores rulers and ghosts.
+ * Renders one or more flattened frames as a single PNG view, contact sheet or critique sheet. A critique sheet
+ * ignores the preview aids, ghosts and labels, and puts several frames side by side in one strip. A contact sheet
+ * (several frames, or `labels`) keeps the grid but ignores rulers and ghosts.
  */
 export const renderSpriteView = (
   frames: readonly Canvas[],
@@ -847,22 +1012,24 @@ export const renderSpriteView = (
     critique?: boolean;
     background?: string;
     ghosts?: OnionGhosts;
-  } & Omit<ViewAids, "stride"> = {}
+    columns?: number;
+    labels?: readonly string[];
+  } & ViewAids = {}
 ): Rendered => {
-  const strip = frames.length > 1;
-  const rgb = o.background === undefined ? undefined : parseHex(o.background);
-  const background = rgb && ([rgb[0], rgb[1], rgb[2]] as const);
+  const several = frames.length > 1;
+  const background = parseBackdrop(o.background);
   if (o.critique) {
-    const cv = strip ? frameStrip(frames) : frames[0];
+    const cv = several ? frameStrip(frames) : frames[0];
     return critiqueSheet(cv, { background, scale: o.scale });
   }
-  if (strip) {
-    return renderView(frameStrip(frames), {
+  if (several || o.labels) {
+    return contactSheet(frames, {
       background,
+      columns: o.columns,
       grid: o.grid,
+      labels: o.labels,
       origin: o.origin,
       scale: o.scale,
-      stride: frames[0].width + 1,
     });
   }
   const cv = o.ghosts ? withOnion(frames[0], o.ghosts) : frames[0];

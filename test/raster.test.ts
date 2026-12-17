@@ -237,24 +237,55 @@ test("transform scales by a whole factor with nearest neighbour, after rotating"
   assert.deepEqual(show(turned), ["rr", "rr", "gg", "gg"]);
 });
 
-test("transform rejects bad rotate, scale and flip", () => {
+test("transform and copy reject bad rotate, scale, flip, method and pivot", () => {
   const src = canvas(["r"]);
-  assert.throws(
-    () => R.transform(src, { rotate: 45 as R.Rotation }),
-    /rotate must be 90, 180 or 270/u
-  );
-  assert.throws(
-    () => R.transform(src, { scale: 1.5 }),
-    /scale must be a whole number/u
-  );
-  assert.throws(
-    () => R.transform(src, { scale: -2 }),
-    /scale must be a whole number/u
-  );
-  assert.throws(
-    () => R.transform(src, { flip: "x" as R.Flip }),
-    /flip must be/u
-  );
+  const bad: [R.CopyOptions, RegExp][] = [
+    [
+      { rotate: "45" as unknown as number },
+      /^Error: rotate must be an angle in degrees \(clockwise\), got "45"\.$/u,
+    ],
+    [
+      { rotate: Infinity },
+      /^Error: rotate must be an angle in degrees \(clockwise\), got Infinity\.$/u,
+    ],
+    [
+      { scale: -2 },
+      /^Error: scale must be a number > 0 or \[sx, sy\] of numbers > 0, got -2\.$/u,
+    ],
+    [{ scale: [2, 0] }, /^Error: scale must be .*, got \[2,0\]\.$/u],
+    [
+      { scale: [2] as unknown as number },
+      /^Error: scale must be .*, got \[2\]\.$/u,
+    ],
+    [{ flip: "x" as R.Flip }, /^Error: flip must be/u],
+    [
+      { method: "bilinear" as R.CopyOptions["method"], rotate: 30 },
+      /^Error: method must be "rotsprite" or "nearest", got "bilinear"\.$/u,
+    ],
+    [
+      { method: "smooth" as R.CopyOptions["method"] },
+      /^Error: method must be/u,
+    ],
+    [
+      { scale: 5000 },
+      /^Error: rotate and scale would make the part 5000x5000 pixels, over the 4096 limit per side\.$/u,
+    ],
+    [{ scale: 4096.5 }, /would make the part 4097x4097 pixels/u],
+  ];
+  for (const [o, message] of bad) {
+    assert.throws(() => R.transform(src, o), message, JSON.stringify(o));
+    assert.throws(() => R.copy(R.blank(1, 1), src, o), message);
+  }
+  for (const pivot of [[1], "0,0", [0, Number.NaN]]) {
+    assert.throws(
+      () =>
+        R.copy(R.blank(1, 1), src, {
+          pivot,
+          rotate: 30,
+        } as unknown as R.CopyOptions),
+      /^Error: pivot must be \[x, y\], a pixel in the source \(the same coordinates as rect\), got /u
+    );
+  }
 });
 
 test("transform and copy treat falsy flip, rotate and scale as not set", () => {
@@ -372,4 +403,277 @@ test("dither rejects a bad ratio, pattern, or ratio with gradient", () => {
     () => R.dither(cv, r, P.r, P.b, { gradient: "h", ratio: 0.5 }),
     /not both/u
   );
+});
+
+/** Every distinct RGBA value in a canvas, as "r,g,b,a"; all transparent pixels count as one. */
+const rgbaSet = (cv: R.Canvas) => {
+  const out = new Set<string>();
+  for (let i = 0; i < cv.data.length; i += 4) {
+    out.add(
+      cv.data[i + 3] === 0 ? "clear" : String([...cv.data.subarray(i, i + 4)])
+    );
+  }
+  return out;
+};
+const SWORD_PALETTE = {
+  b: "#6b4a2b",
+  g: "#c0c8d0",
+  k: "#000000",
+  w: "#ffffff",
+  y: "#e0b030",
+};
+/** A 16x5 sword pointing right: black outline, white and grey blade, gold guard, brown grip. */
+const SWORD = [
+  "...k............",
+  "..kyk.kkkkkkkk..",
+  "kkbykkgwwwwwwgkk",
+  "..kyk.kkkkkkkk..",
+  "...k............",
+];
+const sword = () => canvas(SWORD, SWORD_PALETTE);
+
+test("free rotation and scale add no new colours and keep each pixel's alpha", () => {
+  const src = sword();
+  R.px(src, [[0, 2, "#ff000080"]]);
+  const colors = rgbaSet(src);
+  for (const method of ["rotsprite", "nearest"] as const) {
+    for (const rotate of [45, 22.5, 30, -10, 137]) {
+      for (const scale of [1, 1.5, [1.2, 0.8] as const]) {
+        const label = `${method} ${rotate} ${String(scale)}`;
+        const out = R.transform(src, { method, rotate, scale });
+        const got = rgbaSet(out);
+        for (const c of got) {
+          assert.ok(colors.has(c), `${label}: new colour ${c}`);
+        }
+        assert.ok(got.has("0,0,0,255") && got.size > 3, label);
+      }
+    }
+  }
+});
+
+const rgbaAt = (cv: R.Canvas, x: number, y: number) => {
+  const k = (y * cv.width + x) * 4;
+  return [...cv.data.subarray(k, k + 4)];
+};
+
+test("right angles stay byte-identical to moving whole pixels, whatever the method", () => {
+  const src = R.blank(5, 3);
+  for (let i = 0; i < src.data.length; i += 1) {
+    src.data[i] = (i * 37 + 11) % 256;
+  }
+  for (const method of [undefined, "rotsprite", "nearest"] as const) {
+    const r90 = R.transform(src, { method, rotate: 90 });
+    const r180 = R.transform(src, { method, rotate: 180 });
+    const r270 = R.transform(src, { method, rotate: -90 });
+    assert.deepEqual(
+      [r90.width, r90.height, r270.width, r180.width],
+      [3, 5, 3, 5]
+    );
+    for (let y = 0; y < 3; y += 1) {
+      for (let x = 0; x < 5; x += 1) {
+        assert.deepEqual(rgbaAt(r90, 2 - y, x), rgbaAt(src, x, y));
+        assert.deepEqual(rgbaAt(r180, 4 - x, 2 - y), rgbaAt(src, x, y));
+        assert.deepEqual(rgbaAt(r270, y, 4 - x), rgbaAt(src, x, y));
+      }
+    }
+    assert.deepEqual(R.transform(src, { method, rotate: 450 }).data, r90.data);
+    assert.deepEqual(R.transform(src, { method, rotate: 360 }).data, src.data);
+  }
+});
+
+test("fractional and per-axis scale give the rounded-up sizes; ties read the top or left pixel", () => {
+  const src = canvas(["rgbk", "kbgr"]);
+  const size = (o: R.TransformOptions) => {
+    const out = R.transform(src, o);
+    return [out.width, out.height];
+  };
+  assert.deepEqual(size({ scale: 1.5 }), [6, 3]);
+  assert.deepEqual(size({ scale: [2, 0.5] }), [8, 1]);
+  assert.deepEqual(size({ scale: [1.2, 1] }), [5, 2]);
+  assert.equal(R.transform(canvas(["rrrrr"]), { scale: 1.2 }).width, 6);
+  assert.deepEqual(size({ rotate: 90, scale: [1.5, 1] }), [3, 4]);
+  // A 4x2 rect at 45 degrees spans (4 + 2) / sqrt(2) = 4.24 pixels each way.
+  assert.deepEqual(size({ rotate: 45 }), [5, 5]);
+  // 1 pixel at 1.5x is centred in a 2-pixel box: both rows read the source row.
+  assert.deepEqual(
+    show(R.transform(canvas(["rg"]), { method: "nearest", scale: 1.5 })),
+    ["rrg", "rrg"]
+  );
+  // Halving reads the top row.
+  assert.deepEqual(
+    show(R.transform(src, { method: "nearest", scale: [2, 0.5] })),
+    ["rrggbbkk"]
+  );
+  assert.deepEqual(show(R.transform(src, { method: "nearest", scale: 0.5 })), [
+    "rb",
+  ]);
+});
+
+test("positive angles turn clockwise: a bar's right end goes down", () => {
+  const bar = canvas(["rrrrrrrrrr"]);
+  for (const method of ["rotsprite", "nearest"] as const) {
+    for (const rotate of [30, -330]) {
+      const rows = show(R.transform(bar, { method, rotate }));
+      const half = rows[0].length / 2;
+      assert.ok(
+        rows[0].includes("r") && rows[0].lastIndexOf("r") < half,
+        `${method}: ${rows.join("|")}`
+      );
+      assert.ok(
+        (rows.at(-1) ?? "").indexOf("r") >= half,
+        `${method}: ${rows.join("|")}`
+      );
+    }
+  }
+});
+
+test("method picks the sampler: rotsprite and nearest give different pixels", () => {
+  const rs = R.transform(sword(), { rotate: 30 });
+  const nn = R.transform(sword(), { method: "nearest", rotate: 30 });
+  assert.deepEqual([rs.width, rs.height], [nn.width, nn.height]);
+  assert.notDeepEqual(rs.data, nn.data);
+  assert.deepEqual(
+    R.transform(sword(), { method: "rotsprite", rotate: 30 }).data,
+    rs.data
+  );
+});
+
+const turnedSword = (rotate: number) =>
+  R.read(R.transform(sword(), { rotate }), { palette: SWORD_PALETTE }).rows;
+
+test("rotsprite turns the sword with an unbroken outline", () => {
+  // 16x5 at 30 degrees: a 17x13 box; rows 0-1 and 11-12 are empty.
+  assert.deepEqual(turnedSword(30).slice(2, 11), [
+    "..k.kk",
+    "..kbyy",
+    "...kyk",
+    "...kkkkgkk",
+    "...k..kwwkk",
+    ".......kkwwkk",
+    ".........kkwwk",
+    "...........kkgk",
+    "..............k",
+  ]);
+  assert.deepEqual(turnedSword(45).slice(2, 13), [
+    "..kk.k",
+    "..kbyk",
+    "...yyk",
+    "..kkkkk",
+    ".....kgkk",
+    "......kwkk",
+    "......kkwkk",
+    ".......kkwkk",
+    "........kkwk",
+    ".........kkgk",
+    "...........kk",
+  ]);
+});
+
+test("copy with pivot puts the pivot pixel on (x, y) at any angle", () => {
+  const src = canvas(["rrrrg", "rrrrr"]);
+  for (const rotate of [0, 90, 180, 270, 45, 22.5, 200, -73]) {
+    for (const method of ["rotsprite", "nearest"] as const) {
+      const dst = R.blank(20, 20);
+      R.copy(dst, src, { method, pivot: [4, 0], rotate, x: 10, y: 9 });
+      assert.equal(show(dst)[9][10], "g", `${method} ${rotate}`);
+      // x and y default to the pivot, so the part turns in place.
+      const inPlace = R.blank(5, 5);
+      R.copy(inPlace, src, { method, pivot: [4, 0], rotate });
+      assert.equal(show(inPlace)[0][4], "g", `in place ${method} ${rotate}`);
+    }
+  }
+  // The pivot is in source coordinates, as rect is: this rect starts at x = 1. Turned 90 clockwise about the
+  // green pixel, the arm to its left goes up.
+  const dst = R.blank(10, 8);
+  const n = R.copy(dst, canvas(["krrg", "krrr"]), {
+    pivot: [3, 0],
+    rect: [1, 0, 3, 2],
+    rotate: 90,
+    x: 5,
+    y: 5,
+  });
+  assert.equal(n, 6);
+  assert.deepEqual(show(dst).slice(2, 7), [
+    "..........",
+    "....rr....",
+    "....rr....",
+    "....rg....",
+    "..........",
+  ]);
+});
+
+test("copy with pivot at a right angle is the plain copy, moved so the pivot's block lands on (x, y)", () => {
+  const src = sword();
+  for (const rotate of [0, 90, 180, 270]) {
+    for (const flip of [undefined, "h", "v"] as const) {
+      for (const scale of [1, 2]) {
+        const label = `${rotate} ${flip} ${scale}`;
+        // Mark the pivot (5, 1) to find where the plain copy puts its block.
+        const mark = R.blank(src.width, src.height);
+        R.px(mark, [[5, 1, "#ff00ff"]]);
+        const turned = R.transform(mark, { flip, rotate, scale });
+        const k = turned.data.findIndex((v, i) => i % 4 === 3 && v !== 0);
+        const mx = Math.floor(k / 4) % turned.width;
+        const my = Math.floor(k / 4 / turned.width);
+        const plain = R.blank(48, 48);
+        R.copy(plain, src, { flip, rotate, scale, x: 20 - mx, y: 20 - my });
+        const pivoted = R.blank(48, 48);
+        R.copy(pivoted, src, {
+          flip,
+          pivot: [5, 1],
+          rotate,
+          scale,
+          x: 20,
+          y: 20,
+        });
+        assert.deepEqual(pivoted.data, plain.data, label);
+      }
+    }
+  }
+});
+
+test("copy at a free angle leaves the destination alone outside the turned rect", () => {
+  const dst = canvas(Array.from({ length: 12 }, () => "bbbbbbbbbbbb"));
+  // An 8x2 bar at 45 degrees fits an 8x8 box at (2, 2); the box's corners are outside the bar.
+  assert.ok(
+    R.copy(dst, canvas(["rrrrrrrr", "rrrrrrrr"]), { rotate: 45, x: 2, y: 2 }) >
+      0
+  );
+  const rows = show(dst);
+  assert.deepEqual(
+    [rows[2][2], rows[2][9], rows[9][2], rows[9][9]],
+    ["b", "b", "b", "b"]
+  );
+  assert.equal(rows[5][5], "r");
+  // Transparent pixels inside the rect still overwrite, as with a right-angle copy. Output column 4 samples the
+  // edge between source pixels 2 and 3 and reads the left one.
+  const over = canvas(["bbbbbb", "bbbbbb", "bbbbbb"]);
+  R.copy(over, canvas(["r..r"]), { method: "nearest", scale: 1.5, x: 0, y: 0 });
+  assert.deepEqual(show(over), ["rr...r", "rr...r", "bbbbbb"]);
+});
+
+test("rotsprite refuses parts over 256x256 of art and names the way out", () => {
+  const big = R.blank(300, 300);
+  R.rect(big, [0, 0, 300, 300], "#ff0000", { fill: true });
+  assert.throws(
+    () => R.transform(big, { rotate: 30 }),
+    /^Error: method "rotsprite" turns parts of up to 65536 pixels \(256x256\); this part's art covers 300x300\. Pass a smaller rect, or method: "nearest"\.$/u
+  );
+  assert.equal(R.transform(big, { method: "nearest", rotate: 30 }).width, 410);
+});
+
+test("rotsprite 64x64 at 30 degrees runs in a few milliseconds", (t) => {
+  const src = R.blank(64, 64);
+  R.ellipse(src, [4, 4, 56, 56], "#336699", { fill: true });
+  R.ellipse(src, [4, 4, 56, 56], "#000000");
+  R.line(src, 8, 50, 50, 12, "#ffffff");
+  R.transform(src, { rotate: 1 });
+  const runs = 10;
+  const start = performance.now();
+  for (let i = 0; i < runs; i += 1) {
+    R.transform(src, { rotate: 30 + i });
+  }
+  const ms = (performance.now() - start) / runs;
+  t.diagnostic(`rotsprite 64x64: ${ms.toFixed(1)} ms per rotate`);
+  assert.ok(ms < 250, `${ms} ms`);
 });

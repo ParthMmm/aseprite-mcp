@@ -1,6 +1,6 @@
 // Every per-pixel loop. A Canvas is one full-canvas RGBA cel; ops overwrite (no blending) and return the
 // number of pixels whose visible value changed. All alpha-0 pixels count as the same colour.
-import { wholeNumber } from "./check.ts";
+import { MAX_CANVAS, wholeNumber } from "./check.ts";
 import type { OptionKeys } from "./check.ts";
 import {
   normHex,
@@ -12,6 +12,8 @@ import {
   nearestColor,
   SHADOW_HUE,
 } from "./color.ts";
+import { resample } from "./rotsprite.ts";
+import type { Linear, Method } from "./rotsprite.ts";
 
 /** One full-canvas RGBA cel, row-major. */
 export interface Canvas {
@@ -57,19 +59,26 @@ export const OUTLINE_OPTIONS = {
   rect: true,
   strength: true,
 } satisfies OptionKeys<OutlineOptions>;
-export type Rotation = 90 | 180 | 270;
-/** Lossless transforms, applied in this order: flip, then rotate (clockwise), then scale (nearest neighbour). */
+/**
+ * Transforms, applied in this order: flip, then rotate (degrees, clockwise), then scale. Right angles with
+ * whole-number scales are exact; any other angle or scale resamples with `method` (default "rotsprite").
+ */
 export interface TransformOptions {
   flip?: Flip;
-  rotate?: Rotation;
-  scale?: number;
+  rotate?: number;
+  scale?: number | readonly [sx: number, sy: number];
+  method?: Method;
 }
 export interface CopyOptions extends RectOptions, TransformOptions {
   x?: number;
   y?: number;
+  /** A source pixel (sprite or image coordinates, like rect) to turn about; it lands on (x, y). */
+  pivot?: readonly [x: number, y: number];
 }
 export const COPY_OPTIONS = {
   flip: true,
+  method: true,
+  pivot: true,
   rect: true,
   rotate: true,
   scale: true,
@@ -643,64 +652,103 @@ export const crop = (cv: Canvas, r: Rect): Canvas => {
   return out;
 };
 
-const ROTATIONS = new Set<unknown>([90, 180, 270]);
 const FLIPS = new Set<unknown>(["h", "v", "hv"]);
+const METHODS = new Set<unknown>(["rotsprite", "nearest"]);
+// Keeps a size such as 5 * 1.2 (6.000000000000001) from rounding up to 7.
+const SNUG = 1e-6;
 
-/**
- * A new canvas: `cv` flipped, then rotated clockwise, then scaled up by a whole factor (nearest neighbour).
- * Rotating by 90 or 270 swaps width and height. A falsy option means "not set", so `flip: cond && "h"` works.
- */
-const transformOptions = (o: TransformOptions): Required<TransformOptions> => {
+interface Turn {
+  flip: Flip | undefined;
+  /** Degrees clockwise, 0 <= angle < 360. */
+  angle: number;
+  sx: number;
+  sy: number;
+  method: Method;
+}
+
+const shown = (v: unknown): string =>
+  typeof v === "number" ? String(v) : JSON.stringify(v);
+const finite = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v);
+const positive = (v: unknown): v is number => finite(v) && v > 0;
+
+/** A falsy option means "not set", so `flip: cond && "h"` and `rotate: swinging && 30` work. */
+const turnOptions = (o: TransformOptions): Turn => {
   const flip = o.flip || undefined;
-  const rotate = o.rotate || undefined;
-  const scale = o.scale || 1;
+  const rotate: unknown = o.rotate || 0;
+  const scale: unknown = o.scale || 1;
+  const method = o.method || "rotsprite";
   if (flip !== undefined && !FLIPS.has(flip)) {
     throw new Error(
       `flip must be "h", "v" or "hv", got ${JSON.stringify(flip)}.`
     );
   }
-  if (rotate !== undefined && !ROTATIONS.has(rotate)) {
+  if (!finite(rotate)) {
     throw new Error(
-      `rotate must be 90, 180 or 270 (clockwise), got ${JSON.stringify(rotate)}.`
+      `rotate must be an angle in degrees (clockwise), got ${shown(rotate)}.`
     );
   }
-  wholeNumber("scale", scale);
-  return { flip, rotate, scale } as Required<TransformOptions>;
+  const [sx, sy]: unknown[] = Array.isArray(scale) ? scale : [scale, scale];
+  if (
+    (Array.isArray(scale) && scale.length !== 2) ||
+    !positive(sx) ||
+    !positive(sy)
+  ) {
+    throw new Error(
+      `scale must be a number > 0 or [sx, sy] of numbers > 0, got ${shown(scale)}.`
+    );
+  }
+  if (!METHODS.has(method)) {
+    throw new Error(
+      `method must be "rotsprite" or "nearest", got ${JSON.stringify(method)}.`
+    );
+  }
+  return { angle: ((rotate % 360) + 360) % 360, flip, method, sx, sy };
 };
 
-export const transform = (
-  cv: Canvas,
-  options: TransformOptions = {}
-): Canvas => {
-  const { flip, rotate, scale } = transformOptions(options);
+/** Right angles with whole-number scales move whole pixels, with no resampling. */
+const isExact = ({ angle, sx, sy }: Turn): boolean =>
+  angle % 90 === 0 && Number.isInteger(sx) && Number.isInteger(sy);
+
+const checkSize = (w: number, h: number): void => {
+  if (w > MAX_CANVAS || h > MAX_CANVAS) {
+    throw new Error(
+      `rotate and scale would make the part ${w}x${h} pixels, over the ${MAX_CANVAS} limit per side.`
+    );
+  }
+};
+
+/** Flip, right-angle turn and whole-number scale, moving pixels exactly. Width and height swap at 90 and 270. */
+const exactTransform = (cv: Canvas, { flip, angle, sx, sy }: Turn): Canvas => {
   const { width: w, height: h, data: d } = cv;
   const fh = flip === "h" || flip === "hv";
   const fv = flip === "v" || flip === "hv";
-  const turned = rotate === 90 || rotate === 270;
-  const ow = (turned ? h : w) * scale;
-  const oh = (turned ? w : h) * scale;
+  const turned = angle === 90 || angle === 270;
+  const ow = (turned ? h : w) * sx;
+  const oh = (turned ? w : h) * sy;
+  checkSize(ow, oh);
   const out = blank(ow, oh);
   for (let y = 0; y < oh; y += 1) {
-    const ry = Math.floor(y / scale);
+    const ry = Math.floor(y / sy);
     for (let x = 0; x < ow; x += 1) {
-      const rx = Math.floor(x / scale);
+      const rx = Math.floor(x / sx);
       // (rx, ry) in the rotated image -> (fx, fy) in the flipped image.
       let fx = rx;
       let fy = ry;
-      if (rotate === 90) {
+      if (angle === 90) {
         fx = ry;
         fy = h - 1 - rx;
-      } else if (rotate === 180) {
+      } else if (angle === 180) {
         fx = w - 1 - rx;
         fy = h - 1 - ry;
-      } else if (rotate === 270) {
+      } else if (angle === 270) {
         fx = w - 1 - ry;
         fy = rx;
       }
-      const sx = fh ? w - 1 - fx : fx;
-      const sy = fv ? h - 1 - fy : fy;
+      const ix = fh ? w - 1 - fx : fx;
+      const iy = fv ? h - 1 - fy : fy;
       out.data.set(
-        d.subarray((sy * w + sx) * 4, (sy * w + sx) * 4 + 4),
+        d.subarray((iy * w + ix) * 4, (iy * w + ix) * 4 + 4),
         (y * ow + x) * 4
       );
     }
@@ -708,25 +756,175 @@ export const transform = (
   return out;
 };
 
+// cos and sin of 0, 90, 180 and 270 degrees, exact, so a right-angle turn moves whole pixels.
+const RIGHT = [
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+  [0, -1],
+] as const;
+
+/** The forward map (scale · rotate · flip, y down so positive angles turn clockwise) and its inverse. */
+const linear = ({
+  angle,
+  flip,
+  sx,
+  sy,
+}: Turn): { fwd: Linear; inv: Linear } => {
+  const r = (angle * Math.PI) / 180;
+  const [c, s] =
+    angle % 90 === 0 ? RIGHT[angle / 90] : [Math.cos(r), Math.sin(r)];
+  const fx = flip === "h" || flip === "hv" ? -1 : 1;
+  const fy = flip === "v" || flip === "hv" ? -1 : 1;
+  return {
+    fwd: [sx * c * fx, -sx * s * fy, sy * s * fx, sy * c * fy],
+    inv: [(fx * c) / sx, (fx * s) / sy, (-fy * s) / sx, (fy * c) / sy],
+  };
+};
+
+/** The part turned and scaled into its bounding box, rounded up to whole pixels and centred in it. */
+const freeTransform = (
+  cv: Canvas,
+  t: Turn
+): { out: Canvas; inside?: Uint8Array } => {
+  const { width: w, height: h } = cv;
+  if (!w || !h) {
+    return { out: blank(0, 0) };
+  }
+  const { fwd, inv } = linear(t);
+  const [a, b, c, d] = fwd;
+  const ow = Math.ceil(Math.abs(a) * w + Math.abs(b) * h - SNUG);
+  const oh = Math.ceil(Math.abs(c) * w + Math.abs(d) * h - SNUG);
+  checkSize(ow, oh);
+  return resample(
+    cv,
+    inv,
+    [w / 2, h / 2],
+    [ow / 2, oh / 2],
+    [0, 0, ow, oh],
+    t.method
+  );
+};
+
 /**
- * Copy pixels of `rect` in `src` (any cel, this one included) to (x, y) in `dst`. Overwrites. The rect is cut
- * first, then flipped, rotated and scaled; (x, y) is the top-left of the result and defaults to the rect's corner.
+ * A new canvas: `cv` flipped, then rotated clockwise, then scaled. Right angles with whole-number scales move
+ * whole pixels (90 and 270 swap width and height). Any other angle or scale resamples into the bounding box of
+ * the result, rounded up to whole pixels, with `method`; pixels outside the turned rect stay transparent.
+ */
+export const transform = (
+  cv: Canvas,
+  options: TransformOptions = {}
+): Canvas => {
+  const t = turnOptions(options);
+  return isExact(t) ? exactTransform(cv, t) : freeTransform(cv, t).out;
+};
+
+const checkPivot = (p: unknown): readonly [number, number] => {
+  if (!Array.isArray(p) || p.length !== 2 || !p.every(finite)) {
+    throw new Error(
+      `pivot must be [x, y], a pixel in the source (the same coordinates as rect), got ${JSON.stringify(p)}.`
+    );
+  }
+  return [p[0], p[1]];
+};
+
+interface Placed {
+  out: Canvas;
+  /** Pixels of `out` that the turned rect covers; absent when it covers all of them. */
+  inside?: Uint8Array;
+  ox: number;
+  oy: number;
+}
+
+/**
+ * The part turned about `pivot` (crop coordinates) so that the pivot pixel lands on pixel `to`. An exact turn
+ * puts the top-left pixel of the pivot's block there; a free turn puts the pivot pixel's centre on `to`'s centre.
+ */
+const pivotTransform = (
+  cv: Canvas,
+  t: Turn,
+  pivot: readonly [number, number],
+  to: readonly [number, number]
+): Placed => {
+  const { fwd, inv } = linear(t);
+  const from = [pivot[0] + 0.5, pivot[1] + 0.5] as const;
+  const [a, b, c, d] = fwd;
+  const du = from[0] - cv.width / 2;
+  const dv = from[1] - cv.height / 2;
+  if (isExact(t)) {
+    const out = exactTransform(cv, t);
+    // The pivot's block, relative to the centre of the turned part.
+    const bx = out.width / 2 + a * du + b * dv - t.sx / 2;
+    const by = out.height / 2 + c * du + d * dv - t.sy / 2;
+    return { out, ox: to[0] - Math.round(bx), oy: to[1] - Math.round(by) };
+  }
+  const at = [to[0] + 0.5, to[1] + 0.5] as const;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const [u, v] of [
+    [0, 0],
+    [cv.width, 0],
+    [0, cv.height],
+    [cv.width, cv.height],
+  ]) {
+    xs.push(at[0] + a * (u - from[0]) + b * (v - from[1]));
+    ys.push(at[1] + c * (u - from[0]) + d * (v - from[1]));
+  }
+  const ox = Math.floor(Math.min(...xs) + SNUG);
+  const oy = Math.floor(Math.min(...ys) + SNUG);
+  const w = Math.max(0, Math.ceil(Math.max(...xs) - SNUG) - ox);
+  const h = Math.max(0, Math.ceil(Math.max(...ys) - SNUG) - oy);
+  checkSize(w, h);
+  return { ...resample(cv, inv, from, at, [ox, oy, w, h], t.method), ox, oy };
+};
+
+/**
+ * Copy pixels of `rect` in `src` (any cel, this one included) to `dst`. The rect is cut first, then flipped,
+ * rotated and scaled. Without a pivot, (x, y) is the top-left of the result and defaults to the rect's corner.
+ * With `pivot`, a pixel in `src`, the part turns about that pixel, which lands on (x, y); x and y default to the
+ * pivot, so the part turns in place. Overwrites, transparent pixels included, but leaves alone the corners of
+ * the result's box that a free turn does not cover.
  */
 export const copy = (
   dst: Canvas,
   src: Canvas,
-  { rect: r, x, y, ...how }: CopyOptions = {}
+  { rect: r, x, y, pivot, ...how }: CopyOptions = {}
 ): number => {
   const [sx0, sy0, sx1, sy1] = clip(src, r);
-  const ox = x ?? sx0;
-  const oy = y ?? sy0;
-  const part = transform(crop(src, [sx0, sy0, sx1 - sx0, sy1 - sy0]), how);
-  const t = part.data;
+  const t = turnOptions(how);
+  const piece = crop(src, [sx0, sy0, sx1 - sx0, sy1 - sy0]);
+  let placed: Placed;
+  if (pivot) {
+    const [pvx, pvy] = checkPivot(pivot);
+    placed = pivotTransform(
+      piece,
+      t,
+      [pvx - sx0, pvy - sy0],
+      [x ?? pvx, y ?? pvy]
+    );
+  } else {
+    const turned = isExact(t)
+      ? { out: exactTransform(piece, t) }
+      : freeTransform(piece, t);
+    placed = { ...turned, ox: x ?? sx0, oy: y ?? sy0 };
+  }
+  const { out, inside, ox, oy } = placed;
+  const o = out.data;
   let n = 0;
-  for (let j = 0; j < part.height; j += 1) {
-    for (let i = 0; i < part.width; i += 1) {
-      const k = (j * part.width + i) * 4;
-      n += putRgba(dst, ox + i, oy + j, t[k], t[k + 1], t[k + 2], t[k + 3]);
+  for (let j = 0; j < out.height; j += 1) {
+    for (let i = 0; i < out.width; i += 1) {
+      const k = j * out.width + i;
+      if (!inside || inside[k]) {
+        n += putRgba(
+          dst,
+          ox + i,
+          oy + j,
+          o[k * 4],
+          o[k * 4 + 1],
+          o[k * 4 + 2],
+          o[k * 4 + 3]
+        );
+      }
     }
   }
   return n;

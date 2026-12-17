@@ -22,7 +22,8 @@ Sprite { id, name, width, height, colorMode
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
   slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // see help("export")
   lint(o?: { frame?, layer?, checks?, palette? }): { total, counts, issues }  // see help("lint")
-  view(o?: { frame?: number | "all"; rect?; scale?; critique?; background?: "#080707"; grid?; rulers?; onion? }): Promise<{ path, width, height }>  // see help("view")
+  tags(); durations(); motion(o?); read(o?); diff({ frame, to })  // help("animation")
+  view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion? }): Promise<{ path, width, height }>  // help("view")
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
   palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // see help("palette")
   setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned handle
@@ -38,7 +39,7 @@ Cel { layer, frame
   rect(r, color, o?: { fill? }): number; ellipse(r, color, o?: { fill? }): number; fill(x, y, color): number
   outline(color?, o?: { mode?: "selective"|"outside"|"inside"; rect? }): number  // selective needs no colour
   shift(dx, dy, o?: { rect? }): number
-  copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: 90|180|270, scale? }): number  // flip, then rotate clockwise, then scale
+  copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: deg, scale?, pivot?, method? }): number  // flip, rotate cw, scale
   dither(r, colorA, colorB, o?: { ratio?, gradient?: "h"|"v", pattern? }): number  // see help("maps")
   recolor(map: { "#from": "#to" }, o?: { rect? }): number; clear(r?): number
   bounds(): Rect | null  // [x, y, w, h] of the non-transparent pixels; null when empty
@@ -90,8 +91,26 @@ const TOPICS: Record<HelpTopic, string> = {
   s.frame(1, { duration: 200 }) sets one frame's duration. With insert, duration applies to the new frames.
 - Tags follow Aseprite's rules: a frame inserted right after a tag's last frame joins that tag, and a tag whose
   frames are all removed is deleted. moveTo is a remove then an insert, so a moved cel loses its links to other
-  frames. Check s.tags and fix with s.tag().
-- Check motion with s.view({ frame: "all" }): every frame side by side in one image.
+  frames. Check s.tags() and fix with s.tag().
+- Check your work as text. These include edits staged earlier in the same program:
+  s.tags() lists { name, from, to, direction, color } (color is null until Aseprite reports one);
+  s.durations() lists each frame's duration in ms.
+- s.motion({ tag?, layer?, rect? }) returns { frames, notes }: one row per frame of the tag (default all frames) with
+  f, ms, bbox ([x, y, w, h] of the opaque pixels, or null), center (their mean position), area (opaque pixel count),
+  changed (pixels that differ from the previous frame; null on the first) and sameAs (the first earlier identical
+  frame, or null). It reads the visible layers composited as view() draws them, or one layer with layer.
+  rect (or "selection") limits it to an area; bbox and center stay in sprite coordinates.
+  notes name frames that are identical, centre spacing that stays constant over 4+ frames (no easing), opaque area
+  that changes by over 25% between neighbours, a 1-2 px change that reverts on the next frame (flicker), equal
+  durations, and the loop's wrap from the last frame to the first (a pop when it is over 3x the median step;
+  pingpong tags have no wrap; without tag, only a sprite with no tags gets the wrap note).
+- s.diff({ frame: 0, to: 1, layer? }) returns { pixels, rects }: the pixels that differ between two frames and the
+  [x, y, w, h] bounds of the changed regions, largest first (at most 20; pixels counts them all).
+  motion and diff treat all fully transparent pixels as equal.
+- s.read({ frame, rect, palette }) reads the composite in the map format, like c.read().
+- Check motion with s.view({ frame: "all", labels: true }) (or a tag name, or [from, to]): every frame in one grid
+  with its number and duration. A GIF shows you only its first frame. s.view({ frame: 1, compare: { frame: 0 } })
+  shows which pixels changed between two frames.
 - Linked cels (made in Aseprite with Link Cels) share one image: drawing on one draws on every frame linked to it,
   and clearing all its pixels clears every linked frame, as Aseprite's pencil and eraser do. Programs cannot link cels.
 - The whole animation still commits as one undo step when the program returns.`,
@@ -231,6 +250,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - Repeated parts: keep their rows in a const and map them at several x/y offsets (or flip them).
 - read({ rect, palette }) returns the same format. Pass your palette so known colours keep their keys;
   new colours get fresh keys. Edit the rows in JS and map them back: read -> change -> map is lossless.
+  s.read({ frame, rect, palette }) reads what the visible layers show together, blended as view() draws them.
 - Big generated art: compute the rows in the program instead of writing them out by hand.
 - Palette: pick 4-16 colours first: a dark outline, 2-3 shades per material, 1 highlight.
   ramp("#b13e53", "rstu") gives hue-shifted shades, dark to light (cool shadows, warm lights).
@@ -244,10 +264,21 @@ const TOPICS: Record<HelpTopic, string> = {
   single undo step as your other edits, and needs extension 0.2.0.
 - c.bounds() is [x, y, w, h] of the non-transparent pixels, or null for an empty cel: use it to align or centre art.
 - copy(from, { rect, x, y, flip, rotate, scale }): the rect is cut from the source first, then flipped, then rotated
-  clockwise (90, 180 or 270), then scaled up by a whole number (nearest neighbour, no new colours). (x, y) is the
-  top-left of the result; it defaults to the rect's top-left. Rotating by 90 or 270 swaps width and height, so a
+  clockwise by rotate degrees, then scaled. (x, y) is the top-left of the result; it defaults to the rect's top-left.
+  rotate 90, 180 or 270 with a whole-number scale moves whole pixels: 90 and 270 swap width and height, so a
   [0, 0, 4, 2] rect rotated 90 and scaled 2 covers 4x8 pixels. A falsy flip, rotate or scale is "not set", so
   { flip: mirrored && "h" } works.
+- Free angles and fractional scales: rotate: 22.5, scale: 1.5 or scale: [1.2, 0.8] (x, y: squash and stretch).
+  The result fills the turned rect's bounding box, rounded up to whole pixels; box pixels outside the turned rect
+  keep the destination's pixels. method: "rotsprite" (default) upscales 8x with Scale2x, turns, and samples back,
+  which keeps lines and outlines cleaner; "nearest" samples directly. Both copy source pixels, so they add no new
+  colours or alpha values, but a lone 1-px detail can drop out at some angles. rotsprite takes up to 256x256
+  pixels of art per call.
+- pivot: [x, y] is a source pixel (same coordinates as rect) that lands on (x, y); x and y default to the pivot, so
+  the part turns in place: fx.copy(body, { rect: [8, 4, 3, 10], pivot: [9, 4], rotate: 30 }) swings an arm about
+  its shoulder onto layer fx. Copy to another layer, or clear the rect first: the unturned pixels stay. With a
+  whole-number scale above 1 the pivot pixel becomes a block; at a right angle its top-left lands on (x, y). For
+  an animation, turn a clean source each frame, not the last turned copy.
 - c.dither(rect, colorA, colorB, { ratio: 0.25 }) fills the rect with an ordered mix: ratio is the share of colorB
   (0 = all A, 1 = all B, default 0.5). gradient: "h" ramps A to B left to right, "v" top to bottom; the first column (or row)
   is all A and the last all B (pass ratio or gradient, not both). pattern: "bayer4" (default), "bayer2", "bayer8" (more steps) or "checker" (50/50 only).
@@ -281,7 +312,19 @@ const TOPICS: Record<HelpTopic, string> = {
 - On a gray sprite, quantize first turns each palette colour into the gray Aseprite would store, and off
   reports those grays.`,
 
-  view: `View aids (grid, rulers, onion skin)
+  view: `Views: contact sheet, compare, grid, rulers, onion skin
+- Contact sheet: frame: "all", a tag name (s.view({ frame: "walk" })) or an inclusive range [from, to] draws those
+  frames in a grid that wraps. Without columns the grid is near square; without scale each cell is up to 256 px
+  and the image stays within about 1,500 px, never below 1x. columns: 4 sets the column count.
+- labels: true writes each cell's frame number and duration in ms above it ("3 120"). The number is the one
+  s.cel(layer, n) takes, not the position in the tag. columns and labels need a contact sheet.
+- compare draws three panels side by side: this frame, the other, and the difference (changed pixels magenta,
+  the rest dimmed). The result adds changed, the number of pixels that differ. compare takes:
+  { frame: 3 }: frame 3 of this sprite, e.g. s.view({ frame: 4, compare: { frame: 3 } }).
+  { sprite: id, frame? } or a Sprite: another sprite open in this program, at the same frame unless you pass frame.
+  an Image from image(path): a reference PNG. One scaled up by a whole factor is shrunk first; other sizes fail.
+  With rect both sides are cropped to it; an Image the size of the rect is used as it is. compare takes one frame
+  number and works with rect, scale, background and grid, not with critique, rulers or onion.
 - grid: true draws a 1-px line on every pixel boundary and a stronger line every 8 sprite pixels; grid: 16 sets
   that step. Lines darken light pixels and lighten dark ones, so they read on the checkerboard and on a dark
   background. The grid needs scale 4 or more; at smaller scales it is skipped without an error.
@@ -292,7 +335,9 @@ const TOPICS: Record<HelpTopic, string> = {
 - onion: 2 (or [before, after], e.g. [1, 0]) draws neighbouring frames as faded ghosts under the frame: earlier
   frames tinted red, later frames blue. The nearest ghost is at half opacity and each further one at half the
   one before. Ghosts stop at frame 0 and the last frame; they do not wrap and do not follow tags.
-- frame: "all" (the filmstrip) keeps the grid but ignores rulers and onion. critique: true ignores all three.`,
+- A contact sheet draws the grid in each cell but ignores rulers and onion. A tag or range of one frame draws a
+  plain view unless labels is set. critique: true ignores the grid, rulers, onion and labels; with several frames
+  it puts them side by side in one critique sheet.`,
 };
 
 // Most useful first; the agent reads this list in order.

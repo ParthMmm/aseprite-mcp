@@ -19,9 +19,27 @@ import type { MappedError, Prepared } from "./library.ts";
 import type { Link } from "./link.ts";
 import { LINT_OPTIONS, lint } from "./lint.ts";
 import type { LintOptions, LintResult } from "./lint.ts";
+import {
+  DIFF_OPTIONS,
+  frameArg,
+  MOTION_OPTIONS,
+  spriteDiff,
+  spriteMotion,
+} from "./motion.ts";
+import type {
+  DiffOptions,
+  DiffResult,
+  MotionOptions,
+  MotionResult,
+} from "./motion.ts";
 import * as R from "./raster.ts";
 import type { OnionGhosts } from "./render.ts";
-import { buildSpriteExport, renderSpriteView } from "./render.ts";
+import {
+  buildSpriteExport,
+  compareSheet,
+  parseBackdrop,
+  renderSpriteView,
+} from "./render.ts";
 import {
   createSpriteStore,
   FRAME_OPTIONS,
@@ -40,6 +58,7 @@ import type {
   SpriteDraft,
   SpriteSession,
   SpriteSummary,
+  Tag,
   TagDirection,
 } from "./session.ts";
 import { SLICE_OPTIONS } from "./slices.ts";
@@ -154,8 +173,20 @@ export interface CelHandle {
   shift: (dx: number, dy: number, o?: WithRect<R.RectOptions>) => number;
 }
 
+/** What view({ compare }) draws next to this sprite: another sprite, a loaded image, or another frame. */
+interface CompareRef {
+  sprite?: number;
+  /** A Sprite handle's id stands for { sprite: id }. */
+  id?: number;
+  image?: number;
+  frame?: number;
+}
+
 export interface ViewOptions {
-  frame?: number | "all";
+  frame?: number | "all" | string | [from: number, to: number];
+  columns?: number;
+  labels?: boolean;
+  compare?: CompareRef;
   rect?: RectArg;
   scale?: number;
   critique?: boolean;
@@ -166,9 +197,12 @@ export interface ViewOptions {
 }
 const VIEW_OPTIONS = {
   background: true,
+  columns: true,
+  compare: true,
   critique: true,
   frame: true,
   grid: true,
+  labels: true,
   onion: true,
   rect: true,
   rulers: true,
@@ -215,7 +249,22 @@ export interface ViewResult {
   path: string;
   width: number;
   height: number;
+  /** compare only: pixels that differ. */
+  changed?: number;
 }
+
+/** s.read(): the composite of one frame. */
+export interface SpriteReadOptions extends R.ReadOptions {
+  frame?: number;
+}
+const SPRITE_READ_OPTIONS = {
+  frame: true,
+  palette: true,
+  rect: true,
+} satisfies OptionKeys<SpriteReadOptions>;
+
+/** A tag as s.tags() lists it; color is null until Aseprite reports one. */
+export type TagInfo = Omit<Tag, "color"> & { color: string | null };
 
 export interface SpriteHandle {
   id: number;
@@ -227,17 +276,22 @@ export interface SpriteHandle {
   cels: (layer: string) => CelHandle[];
   changes: () => Promise<ArtistChange[]>;
   commit: (label?: unknown) => Promise<CommitInfo>;
+  diff: (o: DiffOptions) => DiffResult;
+  durations: () => number[];
   export: (nameOrPath: unknown, o?: ExportOptions) => Promise<ExportResult>;
   frame: (index: number, o?: FrameOptions) => void;
   frames: () => number;
   layer: (name: string, o?: LayerOptions) => void;
   layers: () => string[];
   lint: (o?: LintOptions) => LintResult;
+  motion: (o?: WithRect<MotionOptions>) => MotionResult;
   palette: () => string[];
   quantize: (
     colors: readonly string[] | R.Palette,
     o?: QuantizeOptions
   ) => QuantizeResult;
+  /** The composite of the visible layers on one frame, in the map format. */
+  read: (o?: WithRect<SpriteReadOptions>) => R.PixelRows;
   slice: (name: string, o?: SliceOptions) => void;
   slices: () => Slice[];
   redo: (n?: number) => Promise<void>;
@@ -254,6 +308,7 @@ export interface SpriteHandle {
     o?: SetPaletteOptions
   ) => Promise<string[]>;
   tag: (name: string, from: number, to: number, o?: TagOptions) => void;
+  tags: () => TagInfo[];
   undo: (n?: number) => Promise<void>;
   view: (o?: ViewOptions) => Promise<ViewResult>;
 }
@@ -378,6 +433,133 @@ const onionGhosts = (
     after: reach("after", after, 1).map(picture),
     before: reach("before", before, -1).map(picture),
   };
+};
+
+const FRAME_FORMS = 'a frame number, "all", a tag name or [from, to]';
+
+const frameRange = (from: number, to: number): number[] =>
+  Array.from({ length: to - from + 1 }, (_, k) => from + k);
+
+/** The frames view() draws, and whether they make a contact sheet (anything but one frame number). */
+const viewFrames = (
+  draft: SpriteDraft,
+  frame: unknown
+): { frames: number[]; sheet: boolean } => {
+  const n = draft.frames();
+  const check = (f: unknown): number => {
+    if (typeof f !== "number" || !Number.isInteger(f) || f < 0 || f >= n) {
+      throw new Error(
+        `view: frame ${JSON.stringify(f)} does not exist; the sprite has ${n} frame(s) (0-${n - 1}). frame takes ${FRAME_FORMS}.`
+      );
+    }
+    return f;
+  };
+  if (frame === undefined) {
+    return { frames: [0], sheet: false };
+  }
+  if (frame === "all") {
+    return { frames: frameRange(0, n - 1), sheet: true };
+  }
+  if (typeof frame === "string") {
+    const tag = draft.tags.find((t) => t.name === frame);
+    if (!tag) {
+      const tags = draft.tags.map((t) => `${t.name} (${t.from}-${t.to})`);
+      throw new Error(
+        `view: no tag '${frame}'. Tags: ${tags.join(", ") || "none"}. frame takes ${FRAME_FORMS}.`
+      );
+    }
+    return { frames: frameRange(tag.from, tag.to), sheet: true };
+  }
+  if (Array.isArray(frame)) {
+    if (frame.length !== 2) {
+      throw new Error(
+        `view: a frame range is [from, to], got ${JSON.stringify(frame)}.`
+      );
+    }
+    const from = check(frame[0]);
+    const to = check(frame[1]);
+    if (from > to) {
+      throw new Error(
+        `view: frame range [${from}, ${to}] runs backwards; pass [from, to] with from <= to.`
+      );
+    }
+    return { frames: frameRange(from, to), sheet: true };
+  }
+  return { frames: [check(frame)], sheet: false };
+};
+
+/** `picture` at `w x h`: as it is, or shrunk by the whole factor it was scaled up by; null when neither fits. */
+const fitImage = (picture: R.Canvas, w: number, h: number): R.Canvas | null => {
+  if (picture.width === w && picture.height === h) {
+    return picture;
+  }
+  const k = picture.width / w;
+  return Number.isInteger(k) && picture.height === h * k
+    ? R.downscale(picture, k)
+    : null;
+};
+
+/** A loaded image the size of the sprite (then cropped to `r`) or of `r`, shrunk first when scaled up. */
+const compareImage = (
+  picture: R.Canvas | undefined,
+  draft: SpriteDraft,
+  r: R.Rect | null
+): R.Canvas => {
+  if (!picture) {
+    throw new Error("view: compare takes an image handle from image(path).");
+  }
+  const full = fitImage(picture, draft.width, draft.height);
+  if (full) {
+    return r ? R.crop(full, r) : full;
+  }
+  const part = r && fitImage(picture, r[2], r[3]);
+  if (part) {
+    return part;
+  }
+  throw new Error(
+    `view: compare image is ${picture.width}x${picture.height}, but the sprite is ${draft.width}x${draft.height}${r ? ` and the rect is ${r[2]}x${r[3]}` : ""}. Use an image of that size or a whole multiple of it; img.downscale(factor) shrinks a scaled-up reference.`
+  );
+};
+
+/** What view({ compare }) draws next to this sprite's frame: the same rect of an image, a sprite or a frame. */
+const compareWith = (
+  run: Run,
+  draft: SpriteDraft,
+  ref: CompareRef | null,
+  frame: number,
+  r: R.Rect | null
+): R.Canvas => {
+  const crop = (cv: R.Canvas) => (r ? R.crop(cv, r) : cv);
+  // A Sprite handle arrives with its methods, so its frame() is a function: read number fields only.
+  const field = (key: keyof CompareRef): number | undefined => {
+    const v: unknown = ref?.[key];
+    return typeof v === "number" ? v : undefined;
+  };
+  const image = field("image");
+  if (image !== undefined) {
+    return compareImage(run.loaded[image], draft, r);
+  }
+  const id = field("sprite") ?? field("id");
+  const ownFrame = field("frame");
+  if (id === undefined && ownFrame === undefined) {
+    throw new Error(
+      "view: compare takes { sprite: id, frame? }, an image from image(path), or { frame: n }."
+    );
+  }
+  const other = id === undefined ? draft : run.session.get(id);
+  if (!other) {
+    throw new Error(
+      `view: compare sprite ${id} is not open in this program; call sprite({ id: ${id} }) first.`
+    );
+  }
+  const f = ownFrame ?? frame;
+  const m = other.frames();
+  if (!Number.isInteger(f) || f < 0 || f >= m) {
+    throw new Error(
+      `view: compare frame ${JSON.stringify(f)} does not exist in '${other.name}'; it has ${m} frame(s) (0-${m - 1}).`
+    );
+  }
+  return crop(other.flatten(f));
 };
 
 const checkMap: (
@@ -546,35 +728,72 @@ export const createRuntime = ({
   ): Promise<ViewResult> => {
     checkOptions("view", o, VIEW_OPTIONS);
     const n = draft.frames();
-    const frames =
-      o.frame === "all"
-        ? Array.from({ length: n }, (_, f) => f)
-        : [o.frame ?? 0];
-    for (const f of frames) {
-      if (!Number.isInteger(f) || f < 0 || f >= n) {
-        throw new Error(
-          `view: frame ${f} does not exist; the sprite has ${n} frame(s) (0-${n - 1}) or use "all".`
-        );
-      }
+    const { frames, sheet } = viewFrames(draft, o.frame);
+    const columns =
+      o.columns === undefined
+        ? undefined
+        : wholeNumber("view: columns", o.columns);
+    if (!sheet && (columns !== undefined || o.labels)) {
+      throw new Error(
+        'view: columns and labels draw a contact sheet; pass frame: "all", a tag name or [from, to].'
+      );
     }
+    const scale =
+      o.scale === undefined ? undefined : wholeNumber("view: scale", o.scale);
     const r = o.rect === undefined ? null : rectOf(draft, o.rect);
     const picture = (f: number) =>
       r ? R.crop(draft.flatten(f), r) : draft.flatten(f);
+    const origin = r ? ([r[0], r[1]] as const) : ([0, 0] as const);
+    const save = async (png: Buffer) => {
+      const path = await workspace.saveView(draft.name, png);
+      run.images.push(path);
+      return path;
+    };
+    if (o.compare !== undefined) {
+      const extra = (["critique", "onion", "rulers"] as const).filter(
+        (k) => o[k] !== undefined && o[k] !== false
+      );
+      if (sheet || extra.length > 0) {
+        throw new Error(
+          `view: compare draws one frame and takes rect, scale, background and grid; drop ${sheet ? `frame: ${JSON.stringify(o.frame)}` : extra.join(", ")}.`
+        );
+      }
+      const out = compareSheet(
+        picture(frames[0]),
+        compareWith(run, draft, o.compare, frames[0], r),
+        {
+          background: parseBackdrop(o.background),
+          grid: gridOption(o.grid),
+          origin,
+          scale,
+        }
+      );
+      const path = await save(out.png);
+      return {
+        changed: out.changed,
+        height: out.height,
+        path,
+        width: out.width,
+      };
+    }
     const ghosts =
-      o.onion === undefined || o.frame === "all"
+      o.onion === undefined || sheet
         ? undefined
         : onionGhosts(frames[0], n, o.onion, picture);
     const out = renderSpriteView(frames.map(picture), {
       background: o.background,
+      columns,
       critique: o.critique,
       ghosts,
       grid: gridOption(o.grid),
-      origin: r ? [r[0], r[1]] : [0, 0],
+      labels: o.labels
+        ? frames.map((f) => `${f} ${Math.round(draft.durations[f])}`)
+        : undefined,
+      origin,
       rulers: o.rulers === true,
-      scale: o.scale,
+      scale,
     });
-    const path = await workspace.saveView(draft.name, out.png);
-    run.images.push(path);
+    const path = await save(out.png);
     return { height: out.height, path, width: out.width };
   };
 
@@ -669,6 +888,11 @@ export const createRuntime = ({
       changes: () => draft.changes(),
       colorMode,
       commit: (label = "checkpoint") => draft.commit(String(label)),
+      diff: (o) => {
+        checkOptions("diff", o, DIFF_OPTIONS);
+        return spriteDiff(draft, o);
+      },
+      durations: () => [...draft.durations],
       export: (nameOrPath, o) => exportSprite(draft, nameOrPath, o),
       frame: (index, o) => {
         checkOptions("frame", o, FRAME_OPTIONS);
@@ -696,6 +920,10 @@ export const createRuntime = ({
           o
         );
       },
+      motion: (o) => {
+        checkOptions("motion", o, MOTION_OPTIONS);
+        return spriteMotion(draft, { ...o, rect: rectIn(draft, o) });
+      },
       name,
       palette: () => draft.palette(),
       quantize: (colors, o) => {
@@ -703,6 +931,13 @@ export const createRuntime = ({
         return draft.quantize(
           Array.isArray(colors) ? colors : Object.values(colors ?? {}),
           o
+        );
+      },
+      read: (o) => {
+        checkOptions("read", o, SPRITE_READ_OPTIONS);
+        return R.read(
+          draft.flatten(frameArg(draft, "read: frame", o?.frame ?? 0)),
+          { palette: o?.palette, rect: rectIn(draft, o) }
         );
       },
       redo: (n) => draft.redo(n),
@@ -755,6 +990,14 @@ export const createRuntime = ({
         checkOptions("tag", o, TAG_OPTIONS);
         draft.tag(tagName, from, to, o ?? {});
       },
+      tags: () =>
+        draft.tags.map(({ name: tagName, from, to, direction, color }) => ({
+          color: color ?? null,
+          direction,
+          from,
+          name: tagName,
+          to,
+        })),
       undo: (n) => draft.undo(n),
       view: (o) => view(run, draft, o),
       width,

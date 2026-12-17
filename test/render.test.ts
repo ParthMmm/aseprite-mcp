@@ -5,7 +5,9 @@ import { test } from "node:test";
 import { decodePng } from "../src/codecs.ts";
 import {
   buildSpriteExport,
+  compareSheet,
   composite,
+  contactSheet,
   critiqueSheet,
   onionOpacity,
   renderSpriteView,
@@ -159,7 +161,7 @@ test("critiqueSheet lays out colour, gray, silhouette, deutan and 1x panels", ()
   );
 });
 
-test("renderSpriteView joins multiple frames side by side with a 1px gap", () => {
+test("renderSpriteView puts several frames in contact sheet cells with gaps", () => {
   const a = {
     data: new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255]),
     height: 2,
@@ -174,11 +176,12 @@ test("renderSpriteView joins multiple frames side by side with a 1px gap", () =>
     background: "#080707",
     scale: 1,
   });
-  assert.deepEqual([strip.width, strip.height], [3, 2]);
+  // Two 1x2 frames make one row: 4 px gaps around and between the cells.
+  assert.deepEqual([strip.width, strip.height], [14, 10]);
   const img = decodePng(strip.png);
-  assert.deepEqual(pixel(img, 0, 0), [255, 0, 0, 255]);
-  assert.deepEqual(pixel(img, 1, 0), [8, 7, 7, 255]);
-  assert.deepEqual(pixel(img, 2, 1), [255, 255, 0, 255]);
+  assert.deepEqual(pixel(img, 4, 4), [255, 0, 0, 255]);
+  assert.deepEqual(pixel(img, 6, 4), [96, 96, 104, 255], "gap");
+  assert.deepEqual(pixel(img, 9, 5), [255, 255, 0, 255]);
 });
 
 const solid = (width: number, height: number, rgba: number[]) => {
@@ -315,10 +318,11 @@ test("renderSpriteView ignores aids in critique and rulers in a filmstrip", () =
   });
   assert.deepEqual(aided.png, plain.png);
   const strip = renderSpriteView([cv, cv], { grid: 8, rulers: true, scale: 4 });
-  assert.deepEqual([strip.width, strip.height], [5 * 4, 2 * 4]);
+  assert.deepEqual([strip.width, strip.height], [2 * 8 + 3 * 4, 8 + 2 * 4]);
   const img = decodePng(strip.png);
-  assert.ok(pixel(img, 4, 1)[0] < 255, "grid inside the first frame");
-  assert.ok(pixel(img, 12, 1)[0] < 255, "grid restarts at the second frame");
+  assert.deepEqual(pixel(img, 5, 5), [255, 255, 255, 255], "no rulers");
+  assert.ok(pixel(img, 8, 5)[0] < 255, "grid inside the first cell");
+  assert.ok(pixel(img, 20, 5)[0] < 255, "grid inside the second cell");
 });
 
 test("buildSpriteExport builds scaled grid sheet JSON/PNG, GIF, and slices by tag", () => {
@@ -455,4 +459,89 @@ test("json: aseprite matches the Aseprite CLI's json-array data field for field"
   assert.deepEqual(build({}), cli.scale1);
   assert.deepEqual(build({ scale: 2 }), cli.scale2);
   assert.deepEqual(build({ tag: "run" }), cli.tagRun);
+});
+
+test("contactSheet wraps frames near square at a readable scale and keeps the long edge in bounds", () => {
+  const frames = Array.from({ length: 8 }, () => solid(32, 32, [0, 0, 0, 255]));
+  const sheet = contactSheet(frames);
+  // 3 columns x 3 rows of 256 px cells (8x) with 4 px gaps.
+  assert.equal(sheet.scale, 8);
+  assert.deepEqual([sheet.width, sheet.height], [784, 784]);
+  const tiny = contactSheet(
+    Array.from({ length: 64 }, () => solid(8, 8, [0, 0, 0, 255]))
+  );
+  assert.ok(Math.max(tiny.width, tiny.height) <= 1500, `${tiny.width}`);
+  assert.ok(tiny.scale >= 16, `scale ${tiny.scale}`);
+  const big = contactSheet([solid(4000, 8, [0, 0, 0, 255])]);
+  assert.equal(big.scale, 1, "never below 1x");
+  const row = contactSheet(frames, { columns: 8, scale: 2 });
+  assert.deepEqual([row.width, row.height], [8 * 68 + 4, 72]);
+  assert.throws(
+    () => contactSheet(frames, { scale: 200 }),
+    /use a smaller scale/u
+  );
+});
+
+test("contactSheet labels draw text in a bar above each cell", () => {
+  const frames = [solid(2, 2, [255, 0, 0, 255]), solid(2, 2, [0, 0, 255, 255])];
+  const plain = decodePng(contactSheet(frames, { scale: 20 }).png);
+  const one = contactSheet(frames, { labels: ["0 100", "1 100"], scale: 20 });
+  const two = contactSheet(frames, { labels: ["0 250", "1 100"], scale: 20 });
+  const a = decodePng(one.png);
+  const b = decodePng(two.png);
+  assert.equal(a.height, plain.height + 14, "a 14 px label bar");
+  assert.deepEqual(
+    pixel(a, 4, 4 + 14),
+    [255, 0, 0, 255],
+    "the frame sits under it"
+  );
+  const bar = (img: typeof a, left: number) => {
+    const out: number[][] = [];
+    for (let y = 4; y < 18; y += 1) {
+      for (let x = left; x < left + 40; x += 1) {
+        out.push(pixel(img, x, y));
+      }
+    }
+    return out;
+  };
+  assert.ok(
+    bar(a, 4).some((p) => p[0] === 224 && p[2] === 232),
+    "ink in the label bar"
+  );
+  assert.notDeepEqual(bar(a, 4), bar(b, 4), "a new duration redraws its label");
+  assert.deepEqual(bar(a, 48), bar(b, 48), "the other label stays");
+});
+
+test("compareSheet counts changed pixels and marks them in the diff panel", () => {
+  const a = solid(4, 4, [10, 20, 30, 255]);
+  const same = compareSheet(a, solid(4, 4, [10, 20, 30, 255]), { scale: 1 });
+  assert.equal(same.changed, 0);
+  assert.deepEqual([same.width, same.height], [3 * 4 + 4 * 4, 4 + 2 * 4]);
+  const b = solid(4, 4, [10, 20, 30, 255]);
+  b.data.set([255, 255, 255, 255], (1 * 4 + 2) * 4);
+  b.data.set([10, 20, 30, 254], 0);
+  const diff = compareSheet(a, b, { scale: 1 });
+  assert.equal(diff.changed, 2);
+  const img = decodePng(diff.png);
+  const panel = 4 + 2 * (4 + 4);
+  assert.deepEqual(pixel(img, panel + 2, 4 + 1), [255, 0, 255, 255]);
+  assert.deepEqual(pixel(img, panel, 4), [255, 0, 255, 255]);
+  assert.notDeepEqual(pixel(img, panel + 1, 4), [255, 0, 255, 255]);
+  const clear = new Uint8Array(4 * 4 * 4);
+  const hidden = new Uint8Array(4 * 4 * 4).fill(7);
+  for (let i = 3; i < hidden.length; i += 4) {
+    hidden[i] = 0;
+  }
+  assert.equal(
+    compareSheet(
+      { data: clear, height: 4, width: 4 },
+      { data: hidden, height: 4, width: 4 }
+    ).changed,
+    0,
+    "transparent pixels match whatever their RGB"
+  );
+  assert.throws(
+    () => compareSheet(a, solid(4, 5, [0, 0, 0, 255])),
+    /this is 4x4, the other is 4x5/u
+  );
 });
