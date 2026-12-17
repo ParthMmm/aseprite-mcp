@@ -1,6 +1,7 @@
 // Every per-pixel loop. A Canvas is one full-canvas RGBA cel; ops overwrite (no blending) and return the
 // number of pixels whose visible value changed. All alpha-0 pixels count as the same colour.
 import { wholeNumber } from "./check.ts";
+import type { OptionKeys } from "./check.ts";
 import {
   normHex,
   parseHex,
@@ -34,16 +35,24 @@ export interface MapOptions {
   y?: number;
   flip?: Flip;
 }
+export const MAP_OPTIONS = { flip: true, x: true, y: true } satisfies OptionKeys<MapOptions>;
 export interface FillOptions {
   fill?: boolean;
 }
+export const FILL_OPTIONS = { fill: true } satisfies OptionKeys<FillOptions>;
 export interface RectOptions {
   rect?: Rect;
 }
+export const RECT_OPTIONS = { rect: true } satisfies OptionKeys<RectOptions>;
 export interface OutlineOptions extends RectOptions {
   mode?: OutlineMode;
   strength?: number;
 }
+export const OUTLINE_OPTIONS = {
+  mode: true,
+  rect: true,
+  strength: true,
+} satisfies OptionKeys<OutlineOptions>;
 export type Rotation = 90 | 180 | 270;
 /** Lossless transforms, applied in this order: flip, then rotate (clockwise), then scale (nearest neighbour). */
 export interface TransformOptions {
@@ -55,6 +64,14 @@ export interface CopyOptions extends RectOptions, TransformOptions {
   x?: number;
   y?: number;
 }
+export const COPY_OPTIONS = {
+  flip: true,
+  rect: true,
+  rotate: true,
+  scale: true,
+  x: true,
+  y: true,
+} satisfies OptionKeys<CopyOptions>;
 export type DitherPattern = "bayer2" | "bayer4" | "bayer8" | "checker";
 export interface DitherOptions {
   /** Share of pixels that get colorB, 0..1; default 0.5. */
@@ -63,9 +80,18 @@ export interface DitherOptions {
   gradient?: "h" | "v";
   pattern?: DitherPattern;
 }
+export const DITHER_OPTIONS = {
+  gradient: true,
+  pattern: true,
+  ratio: true,
+} satisfies OptionKeys<DitherOptions>;
 export interface ReadOptions extends RectOptions {
   palette?: Palette;
 }
+export const READ_OPTIONS = {
+  palette: true,
+  rect: true,
+} satisfies OptionKeys<ReadOptions>;
 /** The `map` format: a palette and one string per row. */
 export interface PixelRows {
   palette: Palette;
@@ -568,13 +594,9 @@ export const outline = (
       }
     }
   }
-  // Applied after planning so one pixel's colour never feeds the next one's.
-  let n = 0;
-  for (const [x, y, c] of planned) {
-    n += put(cv, x, y, c);
-  }
   if (mode !== "inside") {
-    // Solid pixels on the canvas edge want an outline pixel just outside it.
+    // Solid pixels on the canvas edge want an outline pixel just outside it. Counted before the outline is
+    // written, so the outline's own pixels on the edge do not count.
     const inRect = (x: number, y: number): boolean =>
       !r || (x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]);
     let lost = 0;
@@ -594,6 +616,11 @@ export const outline = (
     if (lost) {
       cv.clipped = (cv.clipped ?? 0) + lost;
     }
+  }
+  // Applied after planning so one pixel's colour never feeds the next one's.
+  let n = 0;
+  for (const [x, y, c] of planned) {
+    n += put(cv, x, y, c);
   }
   return n;
 };

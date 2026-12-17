@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Options objects are strict: an unknown key throws instead of being ignored. `s.view({ tiled: 3 })` fails with `view: unknown option 'tiled'. Valid options: ...`, and a near miss adds `Did you mean 'critique'?`. This covers `sprite()`, `ramp()`, `Image.read()`, every Sprite method that takes options and every Cel method that takes options. A program that passed an ignored key now fails; remove the key.
+- `outline()` no longer warns that it dropped pixels when the art ends one row from the canvas edge. It counted its own new pixels on the edge row as art that needed an outline outside the canvas. Art that touches the edge still warns, now with the right count.
+
 ## 0.3.1 - 2026-12-17
 
 - psychoscript `0.16.0` to `0.20.0`. A syntax error's `error.message` now names the unexpected token (`Unexpected token ';'`) and ends with the source there: the line before and the error's line, numbered, with a `^` under the column. For a syntax error in a saved library, the excerpt numbers the library's own lines and leaves out lines from another library or the program.

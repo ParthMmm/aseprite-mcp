@@ -7,20 +7,27 @@ import nodePath from "node:path";
 import { Runtime } from "psychoscript";
 import type { Diagnostic } from "psychoscript";
 
-import { messageOf, wholeNumber } from "./check.ts";
+import { checkOptions, messageOf, wholeNumber } from "./check.ts";
+import type { OptionKeys } from "./check.ts";
 import { decodePng } from "./codecs.ts";
-import { ramp } from "./color.ts";
+import { RAMP_OPTIONS, ramp } from "./color.ts";
+import type { RampOptions } from "./color.ts";
 import type { Workspace } from "./files.ts";
 import { help } from "./help.ts";
 import { listLibs, mapError, prepare, readLib, saveLib } from "./library.ts";
 import type { MappedError, Prepared } from "./library.ts";
 import type { Link } from "./link.ts";
-import { lint } from "./lint.ts";
+import { LINT_OPTIONS, lint } from "./lint.ts";
 import type { LintOptions, LintResult } from "./lint.ts";
 import * as R from "./raster.ts";
 import type { OnionGhosts } from "./render.ts";
 import { buildSpriteExport, renderSpriteView } from "./render.ts";
-import { createSpriteStore } from "./session.ts";
+import {
+  createSpriteStore,
+  FRAME_OPTIONS,
+  LAYER_OPTIONS,
+  QUANTIZE_OPTIONS,
+} from "./session.ts";
 import type {
   ArtistChange,
   CommitInfo,
@@ -35,6 +42,7 @@ import type {
   SpriteSummary,
   TagDirection,
 } from "./session.ts";
+import { SLICE_OPTIONS } from "./slices.ts";
 import type { Slice, SliceOptions } from "./slices.ts";
 import type { ColorMode } from "./wire.ts";
 
@@ -86,6 +94,14 @@ export interface ExportOptions {
   columns?: number;
   json?: "default" | "aseprite";
 }
+const EXPORT_OPTIONS = {
+  columns: true,
+  gif: true,
+  json: true,
+  scale: true,
+  sheet: true,
+  tag: true,
+} satisfies OptionKeys<ExportOptions>;
 
 /** Absolute paths of the files written; width and height are one frame's size in them. */
 export interface ExportResult {
@@ -148,6 +164,52 @@ export interface ViewOptions {
   rulers?: boolean;
   onion?: number | [before: number, after: number];
 }
+const VIEW_OPTIONS = {
+  background: true,
+  critique: true,
+  frame: true,
+  grid: true,
+  onion: true,
+  rect: true,
+  rulers: true,
+  scale: true,
+} satisfies OptionKeys<ViewOptions>;
+
+export interface ResizeOptions {
+  x?: number;
+  y?: number;
+}
+const RESIZE_OPTIONS = { x: true, y: true } satisfies OptionKeys<ResizeOptions>;
+export interface ColorModeOptions {
+  dither?: Dither;
+}
+const COLOR_MODE_OPTIONS = {
+  dither: true,
+} satisfies OptionKeys<ColorModeOptions>;
+export interface SetFramesOptions {
+  duration?: unknown;
+}
+const SET_FRAMES_OPTIONS = {
+  duration: true,
+} satisfies OptionKeys<SetFramesOptions>;
+export interface PaletteFromArt {
+  from: "art";
+  max?: number;
+}
+const PALETTE_FROM_ART = {
+  from: true,
+  max: true,
+} satisfies OptionKeys<PaletteFromArt>;
+export interface SetPaletteOptions {
+  remap?: boolean;
+}
+const SET_PALETTE_OPTIONS = {
+  remap: true,
+} satisfies OptionKeys<SetPaletteOptions>;
+export interface TagOptions {
+  direction?: TagDirection;
+}
+const TAG_OPTIONS = { direction: true } satisfies OptionKeys<TagOptions>;
 
 export interface ViewResult {
   path: string;
@@ -179,28 +241,19 @@ export interface SpriteHandle {
   slice: (name: string, o?: SliceOptions) => void;
   slices: () => Slice[];
   redo: (n?: number) => Promise<void>;
-  resize: (
-    width: number,
-    height: number,
-    o?: { x?: number; y?: number }
-  ) => SpriteHandle;
+  resize: (width: number, height: number, o?: ResizeOptions) => SpriteHandle;
   save: (path?: unknown) => Promise<unknown>;
   selection: () => R.Rect | null;
   setColorMode: (
     mode: ColorMode,
-    o?: { dither?: Dither }
+    o?: ColorModeOptions
   ) => Promise<SpriteHandle>;
-  setFrames: (count: number, o?: { duration?: unknown }) => void;
+  setFrames: (count: number, o?: SetFramesOptions) => void;
   setPalette: (
-    colors: readonly string[] | { from: "art"; max?: number },
-    o?: { remap?: boolean }
+    colors: readonly string[] | PaletteFromArt,
+    o?: SetPaletteOptions
   ) => Promise<string[]>;
-  tag: (
-    name: string,
-    from: number,
-    to: number,
-    o?: { direction?: TagDirection }
-  ) => void;
+  tag: (name: string, from: number, to: number, o?: TagOptions) => void;
   undo: (n?: number) => Promise<void>;
   view: (o?: ViewOptions) => Promise<ViewResult>;
 }
@@ -224,6 +277,13 @@ export interface SpriteOptions {
   id?: number;
   name?: string;
 }
+const SPRITE_OPTIONS = {
+  colorMode: true,
+  id: true,
+  name: true,
+  new: true,
+  open: true,
+} satisfies OptionKeys<SpriteOptions>;
 
 interface EnvelopeBase {
   commit: CommitInfo[];
@@ -371,6 +431,7 @@ const celHandle = (
     bounds: () => draft.bounds(layer, frame),
     clear: (r) => R.clear(cv(), r === undefined ? undefined : rectOf(draft, r)),
     copy: (from, o) => {
+      checkOptions("copy", o, R.COPY_OPTIONS);
       if (from?.image !== undefined) {
         const picture = run.loaded[from.image];
         const rect = o?.rect;
@@ -397,36 +458,53 @@ const celHandle = (
         )
       );
     },
-    dither: (r, colorA, colorB, o) =>
-      draw("dither", (c) => R.dither(c, rectOf(draft, r), colorA, colorB, o)),
-    ellipse: (r, color, o) =>
-      draw("ellipse", (c) => R.ellipse(c, rectOf(draft, r), color, o)),
+    dither: (r, colorA, colorB, o) => {
+      checkOptions("dither", o, R.DITHER_OPTIONS);
+      return draw("dither", (c) =>
+        R.dither(c, rectOf(draft, r), colorA, colorB, o)
+      );
+    },
+    ellipse: (r, color, o) => {
+      checkOptions("ellipse", o, R.FILL_OPTIONS);
+      return draw("ellipse", (c) => R.ellipse(c, rectOf(draft, r), color, o));
+    },
     fill: (x, y, color) => R.fill(cv(), x, y, color),
     frame,
     layer,
     line: (x0, y0, x1, y1, color) =>
       draw("line", (c) => R.line(c, x0, y0, x1, y1, color)),
     map: (palette, rows, o) => {
+      checkOptions("map", o, R.MAP_OPTIONS);
       checkMap(palette, rows);
       return draw("map", (c) => R.map(c, palette, rows, o));
     },
     outline: (color, o) => {
       const [col, opts] =
         color && typeof color === "object" ? [undefined, color] : [color, o];
+      checkOptions("outline", opts, R.OUTLINE_OPTIONS);
       return draw("outline", (c) =>
         R.outline(c, col, { ...opts, rect: rectIn(draft, opts) })
       );
     },
     px: (points) => draw("px", (c) => R.px(c, points)),
-    read: (o) => R.read(ro(), { ...o, rect: rectIn(draft, o) }),
-    recolor: (mapping, o) =>
-      R.recolor(cv(), mapping, { ...o, rect: rectIn(draft, o) }),
-    rect: (r, color, o) =>
-      draw("rect", (c) => R.rect(c, rectOf(draft, r), color, o)),
-    shift: (dx, dy, o) =>
-      draw("shift", (c) =>
+    read: (o) => {
+      checkOptions("read", o, R.READ_OPTIONS);
+      return R.read(ro(), { ...o, rect: rectIn(draft, o) });
+    },
+    recolor: (mapping, o) => {
+      checkOptions("recolor", o, R.RECT_OPTIONS);
+      return R.recolor(cv(), mapping, { ...o, rect: rectIn(draft, o) });
+    },
+    rect: (r, color, o) => {
+      checkOptions("rect", o, R.FILL_OPTIONS);
+      return draw("rect", (c) => R.rect(c, rectOf(draft, r), color, o));
+    },
+    shift: (dx, dy, o) => {
+      checkOptions("shift", o, R.RECT_OPTIONS);
+      return draw("shift", (c) =>
         R.shift(c, dx, dy, { ...o, rect: rectIn(draft, o) })
-      ),
+      );
+    },
     sprite: draft.id,
   };
 };
@@ -438,7 +516,10 @@ const imageHandle = (run: Run, picture: R.Canvas): ImageHandle => {
     downscale: (factor) => imageHandle(run, R.downscale(picture, factor)),
     height: picture.height,
     image: run.loaded.length - 1,
-    read: (o) => R.read(picture, o),
+    read: (o) => {
+      checkOptions("read", o, R.READ_OPTIONS);
+      return R.read(picture, o);
+    },
     width: picture.width,
   };
 };
@@ -463,6 +544,7 @@ export const createRuntime = ({
     draft: SpriteDraft,
     o: ViewOptions = {}
   ): Promise<ViewResult> => {
+    checkOptions("view", o, VIEW_OPTIONS);
     const n = draft.frames();
     const frames =
       o.frame === "all"
@@ -502,6 +584,7 @@ export const createRuntime = ({
     nameOrPath: unknown,
     o: ExportOptions = {}
   ): Promise<ExportResult> => {
+    checkOptions("export", o, EXPORT_OPTIONS);
     if (typeof nameOrPath !== "string" || !nameOrPath) {
       throw new Error(
         'export: pass a name such as "slime" or an absolute path.'
@@ -588,17 +671,20 @@ export const createRuntime = ({
       commit: (label = "checkpoint") => draft.commit(String(label)),
       export: (nameOrPath, o) => exportSprite(draft, nameOrPath, o),
       frame: (index, o) => {
+        checkOptions("frame", o, FRAME_OPTIONS);
         draft.frame(index, o ?? {});
       },
       frames: () => draft.frames(),
       height,
       id,
       layer: (layerName, o) => {
+        checkOptions("layer", o, LAYER_OPTIONS);
         draft.layer(layerName, o ?? {});
       },
       layers: () => draft.layers(),
-      lint: (o) =>
-        lint(
+      lint: (o) => {
+        checkOptions("lint", o, LINT_OPTIONS);
+        return lint(
           {
             cel: (layer, frame) => draft.readable(layer, frame),
             durations: draft.durations,
@@ -608,16 +694,20 @@ export const createRuntime = ({
             width: draft.width,
           },
           o
-        ),
+        );
+      },
       name,
       palette: () => draft.palette(),
-      quantize: (colors, o) =>
-        draft.quantize(
+      quantize: (colors, o) => {
+        checkOptions("quantize", o, QUANTIZE_OPTIONS);
+        return draft.quantize(
           Array.isArray(colors) ? colors : Object.values(colors ?? {}),
           o
-        ),
+        );
+      },
       redo: (n) => draft.redo(n),
       resize: (w, h, o) => {
+        checkOptions("resize", o, RESIZE_OPTIONS);
         for (const [layer, frame, pixels] of draft.resize(w, h, o ?? {})) {
           noteClip(
             run,
@@ -635,17 +725,21 @@ export const createRuntime = ({
       },
       selection: () => draft.selection,
       setColorMode: async (mode, o) => {
+        checkOptions("setColorMode", o, COLOR_MODE_OPTIONS);
         await draft.setColorMode(mode, o ?? {});
         return renew();
       },
       setFrames: (count, o = {}) => {
+        checkOptions("setFrames", o, SET_FRAMES_OPTIONS);
         draft.setFrames(count, o.duration);
       },
       setPalette: (colors, o) => {
+        checkOptions("setPalette", o, SET_PALETTE_OPTIONS);
         if (Array.isArray(colors)) {
           return draft.setPalette({ colors, remap: o?.remap });
         }
         if (colors && typeof colors === "object" && "from" in colors) {
+          checkOptions("setPalette", colors, PALETTE_FROM_ART);
           return draft.setPalette(colors);
         }
         throw new Error(
@@ -653,10 +747,12 @@ export const createRuntime = ({
         );
       },
       slice: (sliceName, o) => {
+        checkOptions("slice", o, SLICE_OPTIONS);
         draft.slice(sliceName, o ?? {});
       },
       slices: () => draft.slices(),
       tag: (tagName, from, to, o) => {
+        checkOptions("tag", o, TAG_OPTIONS);
         draft.tag(tagName, from, to, o ?? {});
       },
       undo: (n) => draft.undo(n),
@@ -696,9 +792,12 @@ export const createRuntime = ({
       colors === undefined
         ? workspace.loadPalette(name)
         : workspace.savePalette(name, colors),
-    ramp: (base: string, keys: string, o?: { hueShift?: number }) =>
-      ramp(base, keys, o),
+    ramp: (base: string, keys: string, o?: RampOptions) => {
+      checkOptions("ramp", o, RAMP_OPTIONS);
+      return ramp(base, keys, o);
+    },
     async sprite(o: SpriteOptions = {}): Promise<SpriteHandle> {
+      checkOptions("sprite", o, SPRITE_OPTIONS);
       const openPath =
         o.open === undefined ? undefined : await workspace.resolvePath(o.open);
       const draft = await run.session.open({

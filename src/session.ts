@@ -5,6 +5,7 @@ import type { SheetLayer } from "./aseprite-json.ts";
 import { BLEND_MODES, isBlendMode } from "./blend.ts";
 import type { BlendMode } from "./blend.ts";
 import { checkCanvasSize, wholeNumber } from "./check.ts";
+import type { OptionKeys } from "./check.ts";
 import { formatHex, normHex, parseHex, remapIndices } from "./color.ts";
 import { compareVersions } from "./link.ts";
 import type { Link } from "./link.ts";
@@ -51,6 +52,17 @@ export interface LayerOptions {
   remove?: boolean;
   recursive?: boolean;
 }
+export const LAYER_OPTIONS = {
+  below: true,
+  blend: true,
+  group: true,
+  opacity: true,
+  parent: true,
+  recursive: true,
+  remove: true,
+  rename: true,
+  visible: true,
+} satisfies OptionKeys<LayerOptions>;
 
 export interface FrameOptions {
   insert?: number;
@@ -58,6 +70,12 @@ export interface FrameOptions {
   moveTo?: number;
   duration?: number;
 }
+export const FRAME_OPTIONS = {
+  duration: true,
+  insert: true,
+  moveTo: true,
+  remove: true,
+} satisfies OptionKeys<FrameOptions>;
 
 /** A canvas size change: art moves by (x, y); pixels that land outside are dropped. */
 export interface Resize {
@@ -132,6 +150,10 @@ export interface QuantizeOptions {
   layer?: string;
   dry?: boolean;
 }
+export const QUANTIZE_OPTIONS = {
+  dry: true,
+  layer: true,
+} satisfies OptionKeys<QuantizeOptions>;
 
 export interface QuantizeResult {
   /** Pixels that changed (or would change, with dry). */

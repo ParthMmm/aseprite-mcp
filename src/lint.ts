@@ -1,5 +1,6 @@
 // Lint: cheap checks for common pixel-art accidents. Each check reads cels or sprite structure and never writes.
 // Add a check by adding one entry to CEL_CHECKS or SPRITE_CHECKS.
+import type { OptionKeys } from "./check.ts";
 import { colorKey, keyAt, keyHex } from "./raster.ts";
 import type { Canvas } from "./raster.ts";
 
@@ -35,6 +36,13 @@ export interface LintOptions {
   /** The colors check reports a cel with more distinct colours than this; default 32. */
   maxColors?: number;
 }
+export const LINT_OPTIONS = {
+  checks: true,
+  frame: true,
+  layer: true,
+  maxColors: true,
+  palette: true,
+} satisfies OptionKeys<LintOptions>;
 
 /** What lint reads from a sprite: drawable layers only (no groups). */
 export interface LintSprite {

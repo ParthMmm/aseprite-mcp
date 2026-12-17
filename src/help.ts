@@ -52,6 +52,7 @@ Rules:
 - Return only what you need (counts, a few rows), never whole sprites or handles.
 - view() writes a PNG and returns its path; open the file to look. Use critique: true to judge colour, values and silhouette in one image.
 - The result's warnings name each drawing call that dropped pixels outside the canvas; move the art or s.resize().
+- Unknown option keys throw, and the error lists the valid ones.
 - The result's commit list reports merged and lost: if the artist drew on the same cels meanwhile, both edits are kept and the artist wins where you overlap.
 
 Example:
