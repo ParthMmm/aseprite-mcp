@@ -457,7 +457,10 @@ export const ellipse = (
   return n;
 };
 
-/** Contiguous (4-neighbour) flood fill of the exact colour at (x, y); with `within`, only through its pixels. */
+/**
+ * Contiguous (4-neighbour) flood fill of the exact colour at (x, y). With `within`, the flood never crosses its
+ * 0 pixels; the caller checks that (x, y) is inside it.
+ */
 export const fill = (
   cv: Canvas,
   x: number,
@@ -466,7 +469,7 @@ export const fill = (
   within?: Uint8Array
 ): number => {
   const { width: w, height: h, data: d } = cv;
-  if (x < 0 || y < 0 || x >= w || y >= h || (within && !within[y * w + x])) {
+  if (x < 0 || y < 0 || x >= w || y >= h) {
     return 0;
   }
   const c = rgba(color);

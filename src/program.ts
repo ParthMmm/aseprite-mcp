@@ -721,17 +721,18 @@ const celHandle = (
   /** The pixels a call may change: its mask, and the selection's shape when rect is "selection"; null = all. */
   const limit = (o: MaskOption | undefined, r: unknown): Bits | null => {
     const m: unknown = o?.mask;
-    const parts: Bits[] = [];
-    if (m !== undefined && m !== null && m !== false) {
-      parts.push(maskOf(m));
-    }
+    const own = m === undefined || m === null || m === false ? null : maskOf(m);
     const sel = draft.selection;
-    if (r === "selection" && sel && draft.selectionRows) {
-      parts.push(
-        selectionBits(draft.width, draft.height, sel, draft.selectionRows)
-      );
+    if (r !== "selection" || !sel || !draft.selectionRows) {
+      return own;
     }
-    return parts.length ? parts.reduce(intersect) : null;
+    const shape = selectionBits(
+      draft.width,
+      draft.height,
+      sel,
+      draft.selectionRows
+    );
+    return own ? intersect(own, shape) : shape;
   };
   /** Runs a drawing op; with a mask, pixels outside it keep their value and do not count. */
   const draw = (
@@ -815,7 +816,14 @@ const celHandle = (
     },
     fill: (x, y, color, o) => {
       checkOptions("fill", o, MASK_OPTION);
-      return draw("fill", (c, within) => R.fill(c, x, y, color, within), o);
+      return draw(
+        "fill",
+        (c, within) =>
+          within && !within[y * c.width + x]
+            ? 0
+            : R.fill(c, x, y, color, within),
+        o
+      );
     },
     frame,
     layer,

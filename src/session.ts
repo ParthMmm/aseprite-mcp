@@ -2100,9 +2100,6 @@ export const createSpriteStore = ({
       get selection() {
         return st.d.sprite.selection;
       },
-      get selectionRows() {
-        return st.d.sprite.selectionMask;
-      },
       selectionMask: () => {
         needExtension("selection({ mask: true })", LIFECYCLE_EXTENSION);
         const { selection: rect, selectionMask: rows } = st.d.sprite;
@@ -2115,6 +2112,9 @@ export const createSpriteStore = ({
             ? [...rows]
             : Array.from({ length: rect[3] }, () => "#".repeat(rect[2])),
         };
+      },
+      get selectionRows() {
+        return st.d.sprite.selectionMask;
       },
       setColorMode: async (mode, { dither = "none" } = {}) => {
         if (!COLOR_MODES.has(mode)) {

@@ -2,7 +2,7 @@
 // the call may write. c.mask() builds one from a cel's colours; `mask:` on a drawing call clips to one.
 import type { OptionKeys } from "./check.ts";
 import { parseHex, rgbToOklab } from "./color.ts";
-import { keyAt } from "./raster.ts";
+import { colorKey, keyAt } from "./raster.ts";
 import type { Canvas, Rect } from "./raster.ts";
 
 /** Pixels a call may write, one byte per canvas pixel, row-major. */
@@ -78,7 +78,7 @@ export const selectionBits = (
 /** Pixels in both masks. */
 export const intersect = (a: Bits, b: Bits): Bits => ({
   ...a,
-  bits: a.bits.map((v, p) => v & b.bits[p]),
+  bits: a.bits.map((v, p) => (v && b.bits[p] ? 1 : 0)),
 });
 
 /** How many pixels a mask holds, and their bounding [x, y, w, h] (null when none). */
@@ -145,7 +145,8 @@ export const clipTo = (
   return n;
 };
 
-const checkAt = (cv: Canvas, at: unknown): [number, number] => {
+/** The byte offset of pixel `at`. */
+const checkAt = (cv: Canvas, at: unknown): number => {
   if (
     !Array.isArray(at) ||
     at.length !== 2 ||
@@ -161,32 +162,41 @@ const checkAt = (cv: Canvas, at: unknown): [number, number] => {
       `mask: at [${x}, ${y}] is outside the ${cv.width}x${cv.height} canvas.`
     );
   }
-  return [x, y];
+  return (y * cv.width + x) * 4;
 };
 
-/** Tests a pixel key against the colours: exact keys at tolerance 0, else OKLab distance (alpha counts too). */
+interface Target {
+  key: number;
+  /** [L, a, b, alpha 0..1]; null for transparent. */
+  lab: number[] | null;
+}
+
+const labOf = (rgba: ArrayLike<number>): number[] | null =>
+  rgba[3] === 0
+    ? null
+    : [...rgbToOklab(rgba[0], rgba[1], rgba[2]), rgba[3] / 255];
+
+/**
+ * Tests the pixel at byte offset i against the targets: the same colour, or OKLab distance (alpha counts too)
+ * up to tolerance. Transparent pixels match only a transparent target. Cached per colour.
+ */
 const colorTest = (
-  colors: readonly number[],
+  d: Uint8Array,
+  targets: readonly Target[],
   tolerance: number
-): ((key: number) => boolean) => {
-  if (tolerance === 0) {
-    const keys = new Set(colors);
-    return (key) => keys.has(key);
-  }
-  const lab = (key: number): number[] => {
-    const a = key & 0xff;
-    return [...rgbToOklab(key >>> 24, (key >>> 16) & 0xff, (key >>> 8) & 0xff), a / 255];
-  };
-  const targets = colors.map((k) => ({ clear: k === 0, lab: k === 0 ? [] : lab(k) }));
+): ((i: number) => boolean) => {
   const cache = new Map<number, boolean>();
-  return (key) => {
+  return (i) => {
+    const key = keyAt(d, i);
     let hit = cache.get(key);
     if (hit === undefined) {
-      const mine = key === 0 ? [] : lab(key);
-      hit = targets.some((t) =>
-        t.clear || key === 0
-          ? t.clear && key === 0
-          : Math.hypot(...t.lab.map((v, k) => v - mine[k])) <= tolerance
+      const lab = tolerance > 0 ? labOf(d.subarray(i, i + 4)) : null;
+      hit = targets.some(
+        (t) =>
+          t.key === key ||
+          (lab !== null &&
+            t.lab !== null &&
+            Math.hypot(...t.lab.map((v, k) => v - lab[k])) <= tolerance)
       );
       cache.set(key, hit);
     }
@@ -194,37 +204,38 @@ const colorTest = (
   };
 };
 
-const colorList = (color: unknown): number[] => {
+const colorTargets = (color: unknown): Target[] => {
   const list: unknown[] = Array.isArray(color) ? color : [color];
   if (list.length === 0) {
-    throw new Error("mask: color must be a colour or a non-empty list of colours.");
+    throw new Error(
+      "mask: color must be a colour or a non-empty list of colours."
+    );
   }
-  return list.map((c) => {
-    const [r, g, b, a] = parseHex(c);
-    return a === 0 ? 0 : ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
-  });
+  return list.map((c) => ({ key: colorKey(c), lab: labOf(parseHex(c)) }));
 };
 
-/** 4-neighbour flood from (x, y) over pixels that pass `test`. */
-const flood = (cv: Canvas, x: number, y: number, test: (key: number) => boolean): Uint8Array => {
-  const { width: w, height: h, data: d } = cv;
+/** 4-neighbour flood from pixel `start` over pixels that pass `test`. */
+const flood = (
+  { width: w, height: h }: Canvas,
+  start: number,
+  test: (i: number) => boolean
+): Uint8Array => {
   const bits = new Uint8Array(w * h);
-  const start = y * w + x;
-  if (!test(keyAt(d, start * 4))) {
+  if (!test(start * 4)) {
     return bits;
   }
   bits[start] = 1;
   const stack = [start];
   for (let p = stack.pop(); p !== undefined; p = stack.pop()) {
-    const px = p % w;
+    const x = p % w;
     const next = [
-      px + 1 < w ? p + 1 : -1,
-      px > 0 ? p - 1 : -1,
+      x + 1 < w ? p + 1 : -1,
+      x > 0 ? p - 1 : -1,
       p + w < w * h ? p + w : -1,
       p - w,
     ];
     for (const q of next) {
-      if (q >= 0 && !bits[q] && test(keyAt(d, q * 4))) {
+      if (q >= 0 && !bits[q] && test(q * 4)) {
         bits[q] = 1;
         stack.push(q);
       }
@@ -233,12 +244,8 @@ const flood = (cv: Canvas, x: number, y: number, test: (key: number) => boolean)
   return bits;
 };
 
-/**
- * c.mask(): pixels by colour (OKLab distance up to tolerance; 0 = exact), a magic wand from `at` (contiguous by
- * default; the colour at `at` unless color is given), or every opaque pixel with alpha: true. invert flips it.
- */
-export const select = (cv: Canvas, o: SelectOptions): Bits => {
-  const { color, at, alpha, invert = false } = o;
+const checkSelect = (o: SelectOptions): number => {
+  const { color, at, alpha, contiguous } = o;
   const tolerance = o.tolerance ?? 0;
   if (typeof tolerance !== "number" || !(tolerance >= 0)) {
     throw new Error(
@@ -256,24 +263,41 @@ export const select = (cv: Canvas, o: SelectOptions): Bits => {
       "mask: pass color (and tolerance), at: [x, y] for a magic wand, or alpha: true for opaque pixels."
     );
   }
-  if (o.contiguous !== undefined && at === undefined) {
-    throw new Error("mask: contiguous needs at: [x, y], the pixel to start from.");
+  if (contiguous !== undefined && at === undefined) {
+    throw new Error(
+      "mask: contiguous needs at: [x, y], the pixel to start from."
+    );
   }
-  let out: Bits;
-  if (alpha) {
-    out = opaqueBits(cv);
-  } else {
-    const seed = at === undefined ? undefined : checkAt(cv, at);
-    const colors = color === undefined && seed ? [keyAt(cv.data, (seed[1] * cv.width + seed[0]) * 4)] : colorList(color);
-    const test = colorTest(colors, tolerance);
-    const bits =
-      seed && o.contiguous !== false
-        ? flood(cv, seed[0], seed[1], test)
-        : new Uint8Array(cv.width * cv.height).map((_, p) => (test(keyAt(cv.data, p * 4)) ? 1 : 0));
-    out = { bits, height: cv.height, width: cv.width };
-  }
-  if (invert) {
-    out.bits = out.bits.map((v) => v ^ 1);
+  return tolerance;
+};
+
+/** Pixels by colour, or a magic wand from `at`: its colour unless color is given, contiguous unless false. */
+const byColor = (cv: Canvas, o: SelectOptions, tolerance: number): Bits => {
+  // The wand's start pixel as a byte offset; -1 without at.
+  const i = o.at === undefined ? -1 : checkAt(cv, o.at);
+  const targets =
+    o.color === undefined && i >= 0
+      ? [{ key: keyAt(cv.data, i), lab: labOf(cv.data.subarray(i, i + 4)) }]
+      : colorTargets(o.color);
+  const test = colorTest(cv.data, targets, tolerance);
+  const bits =
+    i >= 0 && o.contiguous !== false
+      ? flood(cv, i / 4, test)
+      : new Uint8Array(cv.width * cv.height).map((_, p) =>
+          test(p * 4) ? 1 : 0
+        );
+  return { bits, height: cv.height, width: cv.width };
+};
+
+/**
+ * c.mask(): pixels by colour (OKLab distance up to tolerance; 0 = exact), a magic wand from `at`, or every opaque
+ * pixel with alpha: true. invert flips the result.
+ */
+export const select = (cv: Canvas, o: SelectOptions): Bits => {
+  const tolerance = checkSelect(o);
+  const out = o.alpha ? opaqueBits(cv) : byColor(cv, o, tolerance);
+  if (o.invert) {
+    out.bits = out.bits.map((v) => 1 - v);
   }
   return out;
 };
