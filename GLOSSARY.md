@@ -32,7 +32,9 @@ Aseprite MCP lets an AI agent edit pixel art live in a running Aseprite instance
 
 ### Host storage & execution
 
-**Workspace**: The host directories and files the daemon owns or admits: allowed folders, sprites folder, views cache, saved palettes, saved libraries, pairing token, and autosave backups. _Avoid_: Storage service, file system, config dirs
+**Workspace**: The host directories and files the daemon owns or admits: allowed folders, sprites folder, views cache, inbox, saved palettes, saved libraries, pairing token, and autosave backups. _Avoid_: Storage service, file system, config dirs
+
+**Inbox**: The workspace folder that `POST /files` uploads go to, under names the daemon picks; programs read them by path and `GET /files/inbox/` serves them. _Avoid_: Uploads dir, drop folder
 
 **Built-in Palette**: A named palette shipped with the daemon (such as `pico8` or `db32`) that `palette(name)` returns without a saved file; its name cannot be saved over or deleted. _Avoid_: Preset, default palette
 

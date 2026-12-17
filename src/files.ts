@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import {
   chmod,
   mkdir,
+  open,
   readFile,
   readdir,
   realpath,
@@ -33,6 +34,9 @@ export interface WorkspaceConfig {
   allowedDirs: string[];
   viewsDir: string;
   viewsKeep: number;
+  /** Uploads from `POST /files`; null puts it beside viewsDir. */
+  inboxDir: string | null;
+  inboxKeep: number;
   autosaveDir: string | null;
   backupKeep: number;
   backupDays: number;
@@ -60,8 +64,29 @@ export interface Backups {
   info: () => BackupInfo;
 }
 
+/** The folders `GET /files/<area>/<path>` serves. The temp folders in allowedDirs are never served. */
+export type FileArea = "sprites" | "views" | "inbox";
+
+/** A refused upload; `status` is the HTTP status for it. */
+export class UploadError extends Error {
+  readonly status: 400 | 415;
+  constructor(status: 400 | 415, message: string) {
+    super(message);
+    this.name = "UploadError";
+    this.status = status;
+  }
+}
+
+export interface StoredUpload {
+  /** The stored file name, which differs from the name sent. */
+  name: string;
+  /** Absolute path; pass it to image() or sprite({ open }). */
+  path: string;
+}
+
 export interface Workspace {
   readonly viewsDir: string;
+  readonly inboxDir: string;
   readonly libDir: string | null;
   readonly autosaveDir: string | null;
   resolvePath: (p: unknown, defaultExt?: string) => Promise<string>;
@@ -75,6 +100,12 @@ export interface Workspace {
   }) => Promise<string | null>;
   saveView: (spriteName: string, png: Buffer) => Promise<string>;
   pruneViews: () => Promise<void>;
+  /** Writes an uploaded file into the inbox under a new name. Throws UploadError for a bad name or content. */
+  storeUpload: (name: string, body: Buffer) => Promise<StoredUpload>;
+  /** The real path of a regular file `segments` names inside `area`, or null. */
+  servedFile: (area: string, segments: string[]) => Promise<string | null>;
+  /** "/files/<area>/<path>" for a regular file inside a served area, or null. */
+  fileRoute: (absPath: string) => Promise<string | null>;
   loadPalette: (name: string) => Promise<Palette>;
   savePalette: (name: string, colors: Palette) => Promise<void>;
   /** Every saved palette by name, in file order. */
@@ -88,6 +119,34 @@ export interface Workspace {
 }
 
 const BACKUP_DELAY_MS = 3000;
+// The first bytes each upload type must start with (.aseprite: magic number 0xA5E0 at offset 4).
+const UPLOAD_TYPES: Record<string, (b: Buffer) => boolean> = {
+  ".ase": (b) => b.length >= 128 && b.readUInt16LE(4) === 0xa5_e0,
+  ".aseprite": (b) => b.length >= 128 && b.readUInt16LE(4) === 0xa5_e0,
+  ".gif": (b) => /^GIF8[79]a/u.test(b.subarray(0, 6).toString("latin1")),
+  ".jpeg": (b) => b.subarray(0, 3).equals(Buffer.of(0xff, 0xd8, 0xff)),
+  ".jpg": (b) => b.subarray(0, 3).equals(Buffer.of(0xff, 0xd8, 0xff)),
+  ".png": (b) =>
+    b
+      .subarray(0, 8)
+      .equals(Buffer.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)),
+};
+// Path separators and characters Windows forbids in file names; control characters are checked apart.
+const BAD_NAME_CHARS = /[/\\:*?"<>|]/u;
+
+/** True for an empty name, a dot name ("..", ".token"), or one with a separator or control character. */
+const badName = (name: string): boolean =>
+  !name ||
+  name.startsWith(".") ||
+  BAD_NAME_CHARS.test(name) ||
+  [...name].some((ch) => {
+    const code = ch.codePointAt(0) ?? 0;
+    return code < 0x20 || code === 0x7f;
+  });
+
+const inside = (base: string, real: string): boolean =>
+  real === base ||
+  real.startsWith(base.endsWith(path.sep) ? base : base + path.sep);
 const DAY_MS = 86_400_000;
 
 const positive = (text: string | undefined, fallback: number): number =>
@@ -139,6 +198,8 @@ export const workspaceConfigFromEnv = (
     backupBytes: positive(env.ASEPRITE_MCP_AUTOSAVE_MB, 200) * 1024 * 1024,
     backupDays: positive(env.ASEPRITE_MCP_AUTOSAVE_DAYS, 14),
     backupKeep: positive(env.ASEPRITE_MCP_AUTOSAVE_KEEP, 5),
+    inboxDir: env.ASEPRITE_MCP_INBOX_DIR || null,
+    inboxKeep: 50,
     libDir: env.ASEPRITE_MCP_LIB_DIR ?? path.join(configDir, "lib"),
     palettesFile:
       env.ASEPRITE_MCP_PALETTE_FILE ?? path.join(configDir, "palettes.json"),
@@ -251,18 +312,16 @@ export const createWorkspace = (
     ...workspaceConfigFromEnv(env),
     ...overrides,
   };
+  const inboxDir =
+    cfg.inboxDir ?? path.join(path.dirname(cfg.viewsDir), "inbox");
   let viewSeq = 0;
 
+  // The inbox is always readable, so image() takes upload paths whatever ASEPRITE_MCP_FILE_DIRS says.
   const insideAllowedDir = async (real: string): Promise<boolean> => {
     const bases = await Promise.all(
-      cfg.allowedDirs.map((dir) => realpath(dir).catch(ignore))
+      [...cfg.allowedDirs, inboxDir].map((dir) => realpath(dir).catch(ignore))
     );
-    return bases.some(
-      (base) =>
-        base !== null &&
-        (real === base ||
-          real.startsWith(base.endsWith(path.sep) ? base : base + path.sep))
-    );
+    return bases.some((base) => base !== null && inside(base, real));
   };
 
   // Symlinks are resolved first, so a link inside an allowed folder cannot reach outside it.
@@ -335,6 +394,122 @@ export const createWorkspace = (
     await Promise.all(
       dated.slice(cfg.viewsKeep).map((f) => unlink(f.path).catch(ignore))
     );
+  };
+
+  const areas = (): [FileArea, string][] => [
+    ...(cfg.spritesDir
+      ? [["sprites", cfg.spritesDir] as [FileArea, string]]
+      : []),
+    ["views", cfg.viewsDir],
+    ["inbox", inboxDir],
+  ];
+
+  const pruneInbox = async (): Promise<void> => {
+    const listing = await readdir(inboxDir).catch(() => [] as string[]);
+    if (listing.length <= cfg.inboxKeep) {
+      return;
+    }
+    const dated = await Promise.all(
+      listing.map(async (n) => {
+        const info = await stat(path.join(inboxDir, n)).catch(ignore);
+        return { path: path.join(inboxDir, n), t: info?.mtimeMs ?? 0 };
+      })
+    );
+    dated.sort((a, b) => b.t - a.t);
+    await Promise.all(
+      dated.slice(cfg.inboxKeep).map((f) => unlink(f.path).catch(ignore))
+    );
+  };
+
+  const storeUpload = async (
+    name: string,
+    body: Buffer
+  ): Promise<StoredUpload> => {
+    if (name.length > 200 || badName(name)) {
+      throw new UploadError(
+        400,
+        "Pass ?name= with a plain file name such as ref.png: no folders, no leading dot."
+      );
+    }
+    const ext = path.extname(name).toLowerCase();
+    const matches = Object.hasOwn(UPLOAD_TYPES, ext) ? UPLOAD_TYPES[ext] : null;
+    if (!matches) {
+      throw new UploadError(
+        415,
+        `Uploads must be one of ${Object.keys(UPLOAD_TYPES).join(", ")}; got '${ext || name}'.`
+      );
+    }
+    if (!matches(body)) {
+      throw new UploadError(
+        415,
+        `The body is not a ${ext} file. Send the raw file bytes, not a form.`
+      );
+    }
+    const stem = path
+      .basename(name, path.extname(name))
+      .replaceAll(/[^\w-]+/gu, "_")
+      .slice(0, 60);
+    const stored = `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}-${stem}${ext}`;
+    await mkdir(inboxDir, { recursive: true });
+    const target = path.join(inboxDir, stored);
+    // "wx" fails on any existing entry, symlinks included, so an upload never writes through a link.
+    const handle = await open(target, "wx", 0o600);
+    try {
+      await handle.writeFile(body);
+    } finally {
+      await handle.close();
+    }
+    await pruneInbox();
+    return { name: stored, path: await realpath(target) };
+  };
+
+  const servedFile = async (
+    area: string,
+    segments: string[]
+  ): Promise<string | null> => {
+    const root = areas().find(([a]) => a === area)?.[1];
+    if (!root || segments.length === 0 || segments.some(badName)) {
+      return null;
+    }
+    const base = await realpath(root).catch(ignore);
+    if (!base) {
+      return null;
+    }
+    // realpath follows every symlink, so a link that points out of the area fails the inside() check.
+    const real = await realpath(path.join(base, ...segments)).catch(ignore);
+    if (!(real && inside(base, real) && real !== base)) {
+      return null;
+    }
+    const info = await stat(real).catch(ignore);
+    return info?.isFile() ? real : null;
+  };
+
+  const fileRoute = async (absPath: string): Promise<string | null> => {
+    const real = await realpath(absPath).catch(ignore);
+    const info = real ? await stat(real).catch(ignore) : null;
+    if (!(real && info?.isFile())) {
+      return null;
+    }
+    const bases = await Promise.all(
+      areas().map(async ([area, dir]) => ({
+        area,
+        base: await realpath(dir).catch(ignore),
+      }))
+    );
+    // Most specific area first: the views folder may sit inside the sprites folder.
+    const found = bases
+      .filter(
+        (b): b is { area: FileArea; base: string } =>
+          b.base !== null && inside(b.base, real) && b.base !== real
+      )
+      .toSorted((a, b) => b.base.length - a.base.length);
+    for (const { area, base } of found) {
+      const segments = path.relative(base, real).split(path.sep);
+      if (!segments.some((s) => s.startsWith("."))) {
+        return `/files/${area}/${segments.map(encodeURIComponent).join("/")}`;
+      }
+    }
+    return null;
   };
 
   const writePalettes = async (all: Record<string, Palette>): Promise<void> => {
@@ -540,6 +715,8 @@ export const createWorkspace = (
     autosaveDir: cfg.autosaveDir,
     createBackups,
     deletePalette,
+    fileRoute,
+    inboxDir,
     libDir: cfg.libDir,
     listPalettes,
     loadPalette,
@@ -549,6 +726,8 @@ export const createWorkspace = (
     resolvePath,
     savePalette,
     saveView,
+    servedFile,
+    storeUpload,
     viewsDir: cfg.viewsDir,
   };
 };

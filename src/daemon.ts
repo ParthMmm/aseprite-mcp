@@ -1,10 +1,12 @@
 // The one aseprite-mcp process per machine. Binding the HTTP port is the lock: a second daemon finds it
-// taken and stops. Routes: POST /mcp (stateless MCP: execute and feedback), GET /health, POST /shutdown.
+// taken and stops. Routes: POST /mcp (stateless MCP: execute and feedback), GET /health, POST /shutdown,
+// POST /files (upload to the inbox) and GET /files/<area>/<path> (download from the sprites, views or inbox folder).
 import { timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, open, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { pipeline } from "node:stream/promises";
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -21,17 +23,26 @@ import {
   submitFeedback,
 } from "./feedback.ts";
 import type { FeedbackKind } from "./feedback.ts";
-import { createWorkspace } from "./files.ts";
+import { createWorkspace, UploadError } from "./files.ts";
 import type { BackupSprite, Workspace } from "./files.ts";
 import { createLink } from "./link.ts";
 import type { Link } from "./link.ts";
-import type { RuntimeOptions } from "./program.ts";
+import type { ExecuteOptions, RuntimeOptions } from "./program.ts";
 import type { Tailnet } from "./tailnet.ts";
 
-export type { RuntimeOptions } from "./program.ts";
+export type { ExecuteOptions, RuntimeOptions } from "./program.ts";
 
 const HOST = "127.0.0.1";
 const MAX_BODY = 16 * 1024 * 1024;
+// Download types come from the extension only; anything else is served as bytes.
+const FILE_TYPES: Record<string, string> = {
+  ".gif": "image/gif",
+  ".jpeg": "image/jpeg",
+  ".jpg": "image/jpeg",
+  ".json": "application/json",
+  ".png": "image/png",
+};
+const HOST_HEADER = /^(?:[\w.-]+|\[[\da-f:.]+\])(?::\d{1,5})?$/iu;
 const MIN_REMOTE_TOKEN = 16;
 const INSTRUCTIONS =
   "Draw in the user's running Aseprite: send a JavaScript program to execute; help() inside it explains the API. Report a bug, a confusing step, a missing feature or something that worked well with the feedback tool.";
@@ -47,10 +58,7 @@ export interface Envelope {
 }
 
 export interface Runtime {
-  execute: (
-    code: string,
-    options?: { signal?: AbortSignal }
-  ) => Promise<Envelope>;
+  execute: (code: string, options?: ExecuteOptions) => Promise<Envelope>;
 }
 
 export interface Program {
@@ -88,10 +96,8 @@ type Content =
 interface ServerSetup {
   version: string;
   description: string;
-  execute: (
-    code: string,
-    options?: { signal?: AbortSignal }
-  ) => Promise<Envelope>;
+  execute: (code: string, options?: ExecuteOptions) => Promise<Envelope>;
+  baseUrl?: string;
 }
 
 const ignore = (): null => null;
@@ -237,18 +243,163 @@ const sendJson = (
     .end(JSON.stringify(body));
 };
 
-const readBody = async (req: IncomingMessage): Promise<string> => {
+/** The origin the caller used to reach the daemon, or undefined when its Host header is missing or odd. */
+const callerOrigin = (
+  req: IncomingMessage,
+  access: Access,
+  tailnet: Tailnet | null
+): string | undefined => {
+  if (access === "tailnet" && tailnet) {
+    return `https://${tailnet.host}`;
+  }
+  const { host } = req.headers;
+  if (!(host && HOST_HEADER.test(host))) {
+    return undefined;
+  }
+  const secure =
+    access === "remote" && req.headers["x-forwarded-proto"] === "https";
+  return `${secure ? "https" : "http"}://${host}`;
+};
+
+const readBytes = async (
+  req: IncomingMessage,
+  limit: number
+): Promise<Buffer | null> => {
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     const part = chunk as Buffer;
     size += part.length;
-    if (size > MAX_BODY) {
-      throw new Error("Request body too large.");
+    if (size > limit) {
+      return null;
     }
     chunks.push(part);
   }
-  return Buffer.concat(chunks).toString("utf-8");
+  return Buffer.concat(chunks);
+};
+
+const tooLarge = (res: ServerResponse): void => {
+  // Close the connection rather than read the rest of a body that is too large.
+  sendJson(
+    res,
+    413,
+    { error: `Uploads are limited to ${MAX_BODY / 1024 / 1024} MB.` },
+    { connection: "close" }
+  );
+};
+
+const upload = async (
+  req: IncomingMessage,
+  res: ServerResponse,
+  workspace: Workspace,
+  url: URL,
+  origin: string | undefined
+): Promise<void> => {
+  const type = (req.headers["content-type"] ?? "").toLowerCase();
+  if (
+    type.startsWith("multipart/") ||
+    type.startsWith("application/x-www-form-urlencoded")
+  ) {
+    sendJson(res, 415, {
+      error:
+        "Send the raw file bytes as the body (curl --data-binary @ref.png), not a form.",
+    });
+    return;
+  }
+  if (Number(req.headers["content-length"]) > MAX_BODY) {
+    tooLarge(res);
+    return;
+  }
+  const body = await readBytes(req, MAX_BODY);
+  if (!body) {
+    tooLarge(res);
+    return;
+  }
+  try {
+    const stored = await workspace.storeUpload(
+      url.searchParams.get("name") ?? "",
+      body
+    );
+    const route = await workspace.fileRoute(stored.path);
+    sendJson(res, 201, {
+      bytes: body.length,
+      ...stored,
+      ...(origin && route && { url: origin + route }),
+    });
+  } catch (error) {
+    if (error instanceof UploadError) {
+      sendJson(res, error.status, { error: error.message });
+      return;
+    }
+    throw error;
+  }
+};
+
+const download = async (
+  res: ServerResponse,
+  workspace: Workspace,
+  pathname: string
+): Promise<void> => {
+  const [area = "", ...rest] = pathname.slice("/files/".length).split("/");
+  let segments: string[];
+  try {
+    segments = rest.map((s) => decodeURIComponent(s));
+  } catch {
+    sendJson(res, 400, { error: "Bad percent-encoding in the file path." });
+    return;
+  }
+  const real = await workspace.servedFile(area, segments);
+  if (!real) {
+    sendJson(res, 404, {
+      error:
+        "No such file. Downloads serve /files/sprites/, /files/views/ and /files/inbox/ only.",
+    });
+    return;
+  }
+  const handle = await open(real, "r");
+  try {
+    const info = await handle.stat();
+    const name = segments.at(-1) ?? "file";
+    const ext = name.slice(name.lastIndexOf(".")).toLowerCase();
+    res.writeHead(200, {
+      "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+      "content-length": String(info.size),
+      "content-security-policy": "default-src 'none'; sandbox",
+      "content-type": Object.hasOwn(FILE_TYPES, ext)
+        ? FILE_TYPES[ext]
+        : "application/octet-stream",
+      "x-content-type-options": "nosniff",
+    });
+    await pipeline(handle.createReadStream({ autoClose: false }), res);
+  } finally {
+    await handle.close();
+  }
+};
+
+/** POST /files uploads; GET /files/<area>/<path> downloads. */
+const files = async (
+  req: IncomingMessage,
+  res: ServerResponse,
+  workspace: Workspace,
+  url: URL,
+  origin: string | undefined
+): Promise<void> => {
+  const root = url.pathname === "/files";
+  if (root && req.method === "POST") {
+    await upload(req, res, workspace, url, origin);
+  } else if (!root && req.method === "GET") {
+    await download(res, workspace, url.pathname);
+  } else {
+    res.writeHead(405, { allow: root ? "POST" : "GET" }).end();
+  }
+};
+
+const readBody = async (req: IncomingMessage): Promise<string> => {
+  const body = await readBytes(req, MAX_BODY);
+  if (!body) {
+    throw new Error("Request body too large.");
+  }
+  return body.toString("utf-8");
 };
 
 /** Envelope -> MCP content: one JSON text block, then one image block per view when `inline`. */
@@ -295,7 +446,7 @@ const feedback = (args: unknown, version: string): Promise<string> => {
 };
 
 const mcpServer = (
-  { version, description, execute }: ServerSetup,
+  { version, description, execute, baseUrl }: ServerSetup,
   inline: boolean
 ): Server => {
   const server = new Server(
@@ -365,7 +516,7 @@ const mcpServer = (
           "execute needs { code: string }."
         );
       }
-      const envelope = await execute(code, { signal });
+      const envelope = await execute(code, { baseUrl, signal });
       return {
         content: await toContent(envelope, inline),
         isError: !envelope.ok,
@@ -437,7 +588,7 @@ export const startDaemon = async ({
     });
     const execute = async (
       code: string,
-      options?: { signal?: AbortSignal }
+      options?: ExecuteOptions
     ): Promise<Envelope> => {
       const envelope = await runtime.execute(code, options);
       backups.schedule(envelope.commit ?? []);
@@ -504,6 +655,10 @@ export const startDaemon = async ({
       onShutdown?.();
       return;
     }
+    if (url.pathname === "/files" || url.pathname.startsWith("/files/")) {
+      await files(req, res, workspace, url, callerOrigin(req, access, tailnet));
+      return;
+    }
     if (url.pathname !== "/mcp") {
       sendJson(res, 404, { error: "Not found." });
       return;
@@ -533,7 +688,12 @@ export const startDaemon = async ({
     });
     res.on("close", () => transport.close());
     await mcpServer(
-      { description: program.DESCRIPTION, execute, version },
+      {
+        baseUrl: callerOrigin(req, access, tailnet),
+        description: program.DESCRIPTION,
+        execute,
+        version,
+      },
       // Remote callers run on other machines and cannot open local view paths.
       access !== "loopback" || url.searchParams.get("images") === "inline"
     ).connect(transport);
