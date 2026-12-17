@@ -21,11 +21,11 @@ Sprite { id, name, width, height, colorMode
   frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert n empty frames before i
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
   slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // see help("export")
-  lint(o?: { frame?, layer?, checks?, palette? }): { total, counts, issues }  // see help("lint")
+  lint(o?: { frame?, layer?, checks?, palette?, tiles? }): { total, counts, issues }  // help("lint")
   tags(); durations(); motion(o?); read(o?); diff({ frame, to })  // help("animation")
-  view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion? }): Promise<{ path, width, height }>  // help("view")
+  view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion?; tile? }): Promise<{ path, width, height }>  // help("view")
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
-  palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // see help("palette")
+  palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // help("palette")
   setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned handle
   quantize(colors | Palette, o?: { layer?, dry? }): { pixels, cels, offColors, off }  // snap art to colors
   commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint now
@@ -38,9 +38,9 @@ Cel { layer, frame
   px(points: [x, y, color][]): number; line(x0, y0, x1, y1, color): number
   rect(r, color, o?: { fill? }): number; ellipse(r, color, o?: { fill? }): number; fill(x, y, color): number
   outline(color?, o?: { mode?: "selective"|"outside"|"inside"; rect? }): number  // selective needs no colour
-  shift(dx, dy, o?: { rect? }): number
+  shift(dx, dy, o?: { rect?, wrap? }): number
   copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: deg, scale?, pivot?, method? }): number  // flip, rotate cw, scale
-  dither(r, colorA, colorB, o?: { ratio?, gradient?: "h"|"v", pattern? }): number  // see help("maps")
+  dither(r, colorA, colorB, o?: { ratio?, gradient?: "h"|"v", pattern? }): number  // help("maps")
   recolor(map: { "#from": "#to" }, o?: { rect? }): number; clear(r?): number
   bounds(): Rect | null  // [x, y, w, h] of the non-transparent pixels; null when empty
   read(o?: { rect?; palette? }): { palette, rows } }  // same format as map; pass your palette to keep its keys
@@ -240,6 +240,12 @@ const TOPICS: Record<HelpTopic, string> = {
   colors (info): more than maxColors (default 32) distinct colours on one cel.
   durations (info): every frame of an animation has the same duration.
   untagged (info): frames of an animation that are in no tag.
+  seam (info, off by default): a tile whose edges do not meet when it repeats. Per axis, the mean OKLab difference
+    from the last column to the first (and the last row to the first) is over 1.5x the mean between neighbouring
+    columns (rows) inside. The message names the left and right or the top and bottom edges. It checks the whole
+    cel, or each rect in tiles.
+  edges (info, off by default): with tiles: [[x, y, w, h], ...] (one size), each variant tile's top and bottom rows
+    and left and right columns must equal the first tile's. One issue per border that differs.
 - Fix, then run lint again; return only the issues you need, not the whole result, when it is long.`,
 
   maps: `Pixel maps (map / read)
@@ -255,7 +261,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - Palette: pick 4-16 colours first: a dark outline, 2-3 shades per material, 1 highlight.
   ramp("#b13e53", "rstu") gives hue-shifted shades, dark to light (cool shadows, warm lights).
   palette("hero", P) saves a palette by name; await palette("hero") loads it in a later program.
-- Clipping: pixels that map, px, line, rect, ellipse, copy, shift or outline put outside the canvas are dropped. The
+- Clipping: pixels that map, px, line, rect, ellipse, copy, shift (without wrap) or outline put outside the canvas are dropped. The
   result's warnings list each call once with its cel and count, for example
   map on "body"@0 dropped 12 pixels outside the 48x48 canvas. Move the art, or make room with resize.
 - s.resize(64, 64) changes the canvas size, not the art's scale. Art moves by { x, y }; the default keeps it at the
@@ -283,7 +289,12 @@ const TOPICS: Record<HelpTopic, string> = {
   (0 = all A, 1 = all B, default 0.5). gradient: "h" ramps A to B left to right, "v" top to bottom; the first column (or row)
   is all A and the last all B (pass ratio or gradient, not both). pattern: "bayer4" (default), "bayer2", "bayer8" (more steps) or "checker" (50/50 only).
   The pattern follows canvas x and y, so two dithered rects side by side tile without a seam. "#00000000" as a
-  colour dithers to transparency. Returns pixels changed.`,
+  colour dithers to transparency. Returns pixels changed.
+- Seamless tiles: draw one tile (say 16x16, the whole sprite), then s.view({ tile: 3 }) shows it repeated 3 x 3.
+  c.shift(8, 8, { wrap: true }) moves every pixel by half a tile and brings the pixels that leave one edge back on the
+  other, so the seams cross the middle: repaint them there, then shift(-8, -8, { wrap: true }) back.
+  s.lint({ checks: ["seam"] }) names edges that differ more than the inside. Variants: keep the border, change only
+  the middle; s.lint({ checks: ["edges"], tiles: [[0, 0, 16, 16], [16, 0, 16, 16]] }) reports borders that differ.`,
 
   palette: `Sprite palette, colour mode and quantize
 - s.palette() returns the sprite's palette as "#rrggbbaa", index 0 first. It is not the same as palette(name),
@@ -312,7 +323,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - On a gray sprite, quantize first turns each palette colour into the gray Aseprite would store, and off
   reports those grays.`,
 
-  view: `Views: contact sheet, compare, grid, rulers, onion skin
+  view: `Views: contact sheet, compare, grid, rulers, onion skin, tiles
 - Contact sheet: frame: "all", a tag name (s.view({ frame: "walk" })) or an inclusive range [from, to] draws those
   frames in a grid that wraps. Without columns the grid is near square; without scale each cell is up to 256 px
   and the image stays within about 1,500 px, never below 1x. columns: 4 sets the column count.
@@ -335,6 +346,10 @@ const TOPICS: Record<HelpTopic, string> = {
 - onion: 2 (or [before, after], e.g. [1, 0]) draws neighbouring frames as faded ghosts under the frame: earlier
   frames tinted red, later frames blue. The nearest ghost is at half opacity and each further one at half the
   one before. Ghosts stop at frame 0 and the last frame; they do not wrap and do not follow tags.
+- tile: 3 (true is 3, [4, 2] is 4 across and 2 down) draws the frame, or the rect, repeated 3 x 3 in one image, so a
+  seam shows where the tile meets itself. Without scale the whole image lands near 512 px. It works with scale, grid,
+  background, onion and critique, and in a contact sheet each frame is tiled. compare and rulers refuse it.
+  Seamless tile recipe: see help("maps").
 - A contact sheet draws the grid in each cell but ignores rulers and onion. A tag or range of one frame draws a
   plain view unless labels is set. critique: true ignores the grid, rulers, onion and labels; with several frames
   it puts them side by side in one critique sheet.`,

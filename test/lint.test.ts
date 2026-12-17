@@ -210,3 +210,116 @@ test("past the cap, counts stay exact and the issues are the colours with most p
     ]
   );
 });
+
+/** A one-layer, one-frame sprite whose pixel (x, y) is colour(x, y). */
+const painted = (
+  width: number,
+  height: number,
+  colour: (x: number, y: number) => string
+): LintSprite => {
+  const cv = R.blank(width, height);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      R.px(cv, [[x, y, colour(x, y)]]);
+    }
+  }
+  return {
+    cel: () => cv.data,
+    durations: [100],
+    height,
+    layers: ["tile"],
+    tags: [],
+    width,
+  };
+};
+const GRAYS = ["#101010", "#303030", "#505050", "#707070", "#909090", "#b0b0b0", "#d0d0d0", "#f0f0f0"];
+const ROCK = ["#3a2f45", "#5a4a63", "#7b6a7f", "#a08f9a"];
+
+test("seam passes a tile that wraps and names the edges of one that does not", () => {
+  // A diagonal pattern with a period that divides 8: the wrap is like any other neighbour pair.
+  const wraps = painted(8, 8, (x, y) => ROCK[(x + y) % 4]);
+  assert.equal(lint(wraps, { checks: ["seam"] }).total, 0);
+  // Dark to light, left to right: the last column meets the first with a hard edge.
+  const ramp = painted(8, 8, (x) => GRAYS[x]);
+  const { issues } = lint(ramp, { checks: ["seam"] });
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].check, "seam");
+  assert.equal(issues[0].severity, "info");
+  assert.deepEqual(issues[0].at, [7, 0]);
+  assert.equal(issues[0].count, 8);
+  assert.match(issues[0].message, /^The left and right edges do not match/u);
+  assert.match(issues[0].message, /from the last column to the first/u);
+  const turned = painted(8, 8, (_x, y) => GRAYS[y]);
+  assert.match(
+    lint(turned, { checks: ["seam"] }).issues[0].message,
+    /^The top and bottom edges do not match/u
+  );
+  assert.equal(lint(ramp).counts.seam, undefined, "off by default");
+});
+
+test("seam checks each rect in tiles on its own", () => {
+  const sheet = painted(16, 8, (x, y) =>
+    x < 8 ? ROCK[(x + y) % 4] : GRAYS[x - 8]
+  );
+  const { issues } = lint(sheet, {
+    checks: ["seam"],
+    tiles: [
+      [0, 0, 8, 8],
+      [8, 0, 8, 8],
+    ],
+  });
+  assert.deepEqual(
+    issues.map((i) => i.at),
+    [[15, 0]]
+  );
+  assert.match(issues[0].message, /^Tile 1 \[8, 0, 8, 8\]: The left and right/u);
+});
+
+test("edges reports variant tiles whose border differs from the first tile's", () => {
+  // Three 4x4 tiles side by side: tile 1 changes only its middle, tile 2 also one pixel of its top row.
+  const base = (x: number, y: number) => ROCK[(x + 2 * y) % 4];
+  const sheet = painted(12, 4, (x, y) => {
+    const tx = x % 4;
+    const middle = tx > 0 && tx < 3 && y > 0 && y < 3;
+    if (x >= 4 && middle) {
+      return "#ff0000";
+    }
+    if (x === 9 && y === 0) {
+      return "#00ff00";
+    }
+    return base(tx, y);
+  });
+  const tiles: R.Rect[] = [
+    [0, 0, 4, 4],
+    [4, 0, 4, 4],
+    [8, 0, 4, 4],
+  ];
+  const { issues } = lint(sheet, { checks: ["edges"], tiles });
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].check, "edges");
+  assert.deepEqual(issues[0].at, [9, 0]);
+  assert.equal(issues[0].count, 1);
+  assert.match(
+    issues[0].message,
+    /^Tile 2 \[8, 0, 4, 4\]: The top row differs from tile 0 in 1 pixel, first at \(9, 0\)/u
+  );
+  assert.throws(
+    () => lint(sheet, { checks: ["edges"] }),
+    /edges check needs tiles/u
+  );
+  assert.throws(
+    () =>
+      lint(sheet, {
+        checks: ["edges"],
+        tiles: [
+          [0, 0, 4, 4],
+          [4, 0, 4, 3],
+        ],
+      }),
+    /tile 1 is 4x3, but tile 0 is 4x4/u
+  );
+  assert.throws(
+    () => lint(sheet, { checks: ["seam"], tiles: [[10, 0, 4, 4]] }),
+    /tile 0 must be \[x, y, w, h\] in whole numbers inside the 12x4 canvas/u
+  );
+});
