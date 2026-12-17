@@ -436,6 +436,9 @@ export interface ExecuteFailure extends EnvelopeBase {
 /** What execute() hands back to the agent; it never rejects. */
 export type ExecuteResult = ExecuteSuccess | ExecuteFailure;
 
+/** The result lists this many uneven-line warnings, then a count of the rest. */
+const MAX_LINE_NOTES = 5;
+
 export const DEFAULT_LIMITS: Limits = {
   draftBytes: 64 * 1024 * 1024,
   maxOutputBytes: 64_000,
@@ -1506,7 +1509,14 @@ export const createRuntime = ({
       ([call, { pixels, size }]) =>
         `${call} dropped ${pixels} pixel${pixels === 1 ? "" : "s"} outside the ${size} canvas`
     );
-    const all = [...(r.warnings ?? []), ...clipped, ...run.notes];
+    const notes = [...run.notes];
+    const more = notes.length - MAX_LINE_NOTES;
+    const all = [
+      ...(r.warnings ?? []),
+      ...clipped,
+      ...notes.slice(0, MAX_LINE_NOTES),
+      ...(more > 0 ? [`and ${more} more lines with uneven end runs`] : []),
+    ];
     const warnings = all.length ? { warnings: all } : {};
     return done({
       commit: [...run.session.commits],

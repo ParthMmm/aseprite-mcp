@@ -989,6 +989,15 @@ test("line warns once about short end runs; slope draws equal steps", async () =
   assert.deepEqual(r.warnings, [
     "line (0,0)-(6,3) has runs 1,2,2,2; (0,0)-(7,3) gives 2,2,2,2",
   ]);
+  // Many uneven lines: five warnings, then a count of the rest.
+  const many = pass(
+    await run(`
+      const c = (await sprite({ new: [16, 16] })).cel("Layer 1")
+      for (let y = 0; y < 8; y += 1) c.line(0, y, 6, y + 3, "#000")
+    `)
+  );
+  assert.equal(many.warnings?.length, 6);
+  assert.equal(many.warnings?.[5], "and 3 more lines with uneven end runs");
   const bad = fail(
     await run(
       `(await sprite({ new: [4, 4] })).cel("Layer 1").line(0, 0, 3, 3, "#000", { slop: [1, 1] })`

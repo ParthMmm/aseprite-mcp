@@ -368,25 +368,30 @@ interface Band {
 
 /**
  * Pixel Fixer's banding pairs: two segments (same-colour runs of BANDING_MIN_LENGTH or more) of different colours
- * on neighbouring lines that start and end together. A pair on the silhouette, where one segment has only clear
- * pixels on its far side, is skipped: an outline along a flat edge of its fill is not banding.
+ * on neighbouring lines that start and end together. An outline along a flat edge of its fill is not banding: a
+ * pair is skipped when one segment has only clear pixels on its far side and the other's far side is its own colour.
  */
 export const banding = ({ cv }: CelContext, limit: number): Findings => {
   const { width: w, height: h, data: d } = cv;
   const bands: Band[] = [];
   for (const view of views(w, h)) {
-    const clear = (v: number, u0: number, u1: number): boolean => {
+    /** True when line v exists and every pixel from u0 to u1 has key k (0: clear). */
+    const all = (v: number, u0: number, u1: number, k: number): boolean => {
       if (v < 0 || v >= view.across) {
-        return true;
+        return false;
       }
       for (let u = u0; u <= u1; u += 1) {
         const [x, y] = view.xy(u, v);
-        if (keyAt(d, (y * w + x) * 4) !== 0) {
+        if (keyAt(d, (y * w + x) * 4) !== k) {
           return false;
         }
       }
       return true;
     };
+    /** Segment a on line v - 1 and b on line v: an outline (clear beyond it) on its fill (more fill beyond). */
+    const outline = (v: number, u0: number, u1: number, a: number, b: number) =>
+      (all(v - 2, u0, u1, 0) && all(v + 1, u0, u1, b)) ||
+      (all(v + 1, u0, u1, 0) && all(v - 2, u0, u1, a));
     // Segments of each line, keyed by start, then compared with the next line's segment of the same start.
     let previous = new Map<number, { u1: number; key: number }>();
     for (let v = 0; v < view.across; v += 1) {
@@ -409,8 +414,7 @@ export const banding = ({ cv }: CelContext, limit: number): Findings => {
             above &&
             above.u1 === u1 &&
             above.key !== k &&
-            !clear(v - 2, u0, u1) &&
-            !clear(v + 1, u0, u1)
+            !outline(v, u0, u1, above.key, k)
           ) {
             bands.push({
               a: above.key,

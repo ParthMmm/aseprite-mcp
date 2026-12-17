@@ -443,6 +443,7 @@ test("jaggies passes regular slopes, steady curves and the repo's lines and elli
       `${x1},${y1}`
     );
   }
+  // From 26 px, ellipse() draws runs such as 6,3,1,2,1, which jaggies flags; this loop stops below that.
   for (let n = 4; n <= 24; n += 1) {
     for (const [m, fill] of [
       [n, false],
@@ -524,6 +525,16 @@ test("banding counts equal runs of two colours side by side, not an outline on a
   assert.match(
     r.issues[0].message,
     /1 banding pair: .*4 px of #ff0000 over #00ff00 at \(1, 1\)/u
+  );
+  // On its own, at the canvas edge, and three bands deep.
+  assert.equal(shapes(["rrrr", "gggg"], ["banding"]).issues[0]?.count, 1);
+  assert.equal(
+    shapes(["....", "rrrr", "gggg", "...."], ["banding"]).issues[0]?.count,
+    1
+  );
+  assert.equal(
+    shapes(["rrrr", "gggg", "kkkk"], ["banding"]).issues[0]?.count,
+    2
   );
   // Offset by one pixel: no pair.
   assert.equal(
