@@ -490,7 +490,11 @@ test("contactSheet labels draw text in a bar above each cell", () => {
   const a = decodePng(one.png);
   const b = decodePng(two.png);
   assert.equal(a.height, plain.height + 14, "a 14 px label bar");
-  assert.deepEqual(pixel(a, 4, 4 + 14), [255, 0, 0, 255], "the frame sits under it");
+  assert.deepEqual(
+    pixel(a, 4, 4 + 14),
+    [255, 0, 0, 255],
+    "the frame sits under it"
+  );
   const bar = (img: typeof a, left: number) => {
     const out: number[][] = [];
     for (let y = 4; y < 18; y += 1) {

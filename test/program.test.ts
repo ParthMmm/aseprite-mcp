@@ -540,8 +540,10 @@ test("view contact sheet: all frames, a tag or a range in a grid at 4x and up", 
     }
     return { all, errors, labelled, plain, range, walk }
   `);
-  const { all, errors, labelled, plain, range, walk } = pass(r)
-    .value as Record<string, { path: string; width: number; height: number }> & {
+  const { all, errors, labelled, plain, range, walk } = pass(r).value as Record<
+    string,
+    { path: string; width: number; height: number }
+  > & {
     errors: string[];
   };
   // 8 frames: 3 x 3 cells of 32 px at 8x, with 4 px gaps.
@@ -563,10 +565,16 @@ test("view contact sheet: all frames, a tag or a range in a grid at 4x and up", 
     }
     return n;
   };
-  assert.ok(ink(4) > ink(4 + 14 + 256 + 4), "'0 250' has more ink than '1 100'");
+  assert.ok(
+    ink(4) > ink(4 + 14 + 256 + 4),
+    "'0 250' has more ink than '1 100'"
+  );
   assert.ok(ink(4 + 14 + 256 + 4) > 0, "frame 1 is labelled");
   assert.match(errors[0], /no tag 'run'\. Tags: walk \(2-5\)/u);
-  assert.match(errors[1], /frame 9 does not exist; the sprite has 8 frame\(s\) \(0-7\)/u);
+  assert.match(
+    errors[1],
+    /frame 9 does not exist; the sprite has 8 frame\(s\) \(0-7\)/u
+  );
   assert.match(errors[2], /runs backwards/u);
   assert.match(errors[3], /columns and labels draw a contact sheet/u);
   assert.match(errors[4], /view: columns must be a whole number >= 1/u);
@@ -579,7 +587,12 @@ test("view compare: frames, sprites and reference images with a changed count", 
   const odd = nodePath.join(dir, "odd.png");
   // 8x8 transparent with a red pixel at (1, 1), scaled up 2x.
   const big = new Uint8Array(16 * 16 * 4);
-  for (const [x, y] of [[2, 2], [3, 2], [2, 3], [3, 3]]) {
+  for (const [x, y] of [
+    [2, 2],
+    [3, 2],
+    [2, 3],
+    [3, 3],
+  ]) {
     big.set([255, 0, 0, 255], (y * 16 + x) * 4);
   }
   await writeFile(ref, encodePng(16, 16, big));
@@ -618,17 +631,33 @@ test("view compare: frames, sprites and reference images with a changed count", 
   > & { errors: string[] };
   assert.equal(v.same.changed, 0);
   assert.equal(v.moved.changed, 3);
-  assert.deepEqual([v.moved.width, v.moved.height], [3 * 16 + 4 * 4, 16 + 2 * 4]);
+  assert.deepEqual(
+    [v.moved.width, v.moved.height],
+    [3 * 16 + 4 * 4, 16 + 2 * 4]
+  );
   const img = decodePng(await readFile(v.moved.path));
   const diffLeft = 4 + 2 * (16 + 4);
-  assert.deepEqual(pixel(img.data, img.width, diffLeft + 8, 4 + 8), [255, 0, 255, 255]);
+  assert.deepEqual(
+    pixel(img.data, img.width, diffLeft + 8, 4 + 8),
+    [255, 0, 255, 255]
+  );
   assert.equal(v.part.changed, 1, "rect crops both sides");
   assert.equal(v.vsSprite.changed, 1, "the other sprite is empty");
   assert.equal(v.vsId.changed, 1);
-  assert.equal(v.vsImage.changed, 0, "a 2x reference is shrunk to the sprite's size");
-  assert.match(v.errors[0], /compare image is 10x10, but the sprite is 8x8.*img\.downscale\(factor\)/u);
+  assert.equal(
+    v.vsImage.changed,
+    0,
+    "a 2x reference is shrunk to the sprite's size"
+  );
+  assert.match(
+    v.errors[0],
+    /compare image is 10x10, but the sprite is 8x8.*img\.downscale\(factor\)/u
+  );
   assert.match(v.errors[1], /compare frame 5 does not exist/u);
-  assert.match(v.errors[2], /compare sprite 999 is not open in this program; call sprite\(\{ id: 999 \}\)/u);
+  assert.match(
+    v.errors[2],
+    /compare sprite 999 is not open in this program; call sprite\(\{ id: 999 \}\)/u
+  );
   assert.match(v.errors[3], /compare draws one frame.*drop frame: "all"/u);
   assert.match(v.errors[4], /drop critique/u);
   assert.match(v.errors[5], /drop rulers/u);

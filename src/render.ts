@@ -843,10 +843,27 @@ export const contactSheet = (
       fillRect(out, rowBytes, [left, top, cw, labelH], RULER_BG);
       drawText(out, rowBytes, left + RULER_PAD, top + RULER_PAD, o.labels[n]);
     }
-    drawPanel(out, rowBytes, frame, "color", scale, left, o.background, top + labelH);
+    drawPanel(
+      out,
+      rowBytes,
+      frame,
+      "color",
+      scale,
+      left,
+      o.background,
+      top + labelH
+    );
     if (o.grid && scale >= GRID_MIN_SCALE) {
       const size = [w, h, scale] as const;
-      drawGrid(out, rowBytes, left, top + labelH, size, o.grid, o.origin ?? [0, 0]);
+      drawGrid(
+        out,
+        rowBytes,
+        left,
+        top + labelH,
+        size,
+        o.grid,
+        o.origin ?? [0, 0]
+      );
     }
   }
   return {
@@ -976,7 +993,9 @@ const gridSheet = (
 };
 
 /** A view's `background` option as a backdrop colour. */
-export const parseBackdrop = (hex: string | undefined): Backdrop | undefined => {
+export const parseBackdrop = (
+  hex: string | undefined
+): Backdrop | undefined => {
   const rgb = hex === undefined ? undefined : parseHex(hex);
   return rgb && ([rgb[0], rgb[1], rgb[2]] as const);
 };
