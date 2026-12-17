@@ -15,6 +15,7 @@ MCP server that lets an AI agent draw pixel art live in Aseprite. The agent send
 - `src/render.ts`, `src/blend.ts`, `src/codecs.ts` - views, critique sheets, sprite sheet and GIF export, Aseprite blend modes, PNG/GIF codecs
 - `src/aseprite-json.ts` - Aseprite's own JSON-array sheet data (`export({ json: "aseprite" })`)
 - `src/raster.ts`, `src/rotsprite.ts`, `src/color.ts` - per-pixel ops (dither, copy transforms, RotSprite free rotation) and OKLCH/hex color math
+- `src/palettes.ts` - built-in palettes for `palette(name)`, copied from Lospec with source and author
 - `src/lint.ts` - `s.lint()` checks: stray and semi-alpha pixels, off-palette colours, frame durations and tags
 - `src/mask.ts` - masked drawing: the `mask` option on Cel drawing methods and `c.mask()` selections
 - `src/motion.ts` - `s.motion()` and `s.diff()`: per-frame bbox, centre, area and change counts, animation notes, changed regions

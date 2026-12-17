@@ -155,14 +155,30 @@ export const SHADOW_HUE = 290;
 // Yellow: highlights warm up.
 export const LIGHT_HUE = 100;
 
+export type RampChroma = "arc" | "flat";
+
+// chroma: "arc" keeps this share of the base's chroma at the darkest and the lightest shade.
+const ARC_DARK = 0.6;
+const ARC_LIGHT = 0.35;
+
+interface RampShape {
+  hueShift: number;
+  /** OKLCH L of the darkest and the lightest shade; default from the base's L. */
+  range?: readonly [number, number];
+  chroma: RampChroma;
+}
+
 /** `n` hex colours from dark to light; the base sits at index floor(n / 2). */
-export const rampColors = (base: string, n: number, shift = 20): string[] => {
+export const rampColors = (
+  base: string,
+  n: number,
+  { hueShift, range, chroma }: RampShape
+): string[] => {
   const baseRgba = parseHex(base);
   const { 3: alpha } = baseRgba;
   const [L, C, h] = rgbToOklch(baseRgba[0], baseRgba[1], baseRgba[2]);
   const mid = Math.floor(n / 2);
-  const darkest = L * 0.45;
-  const lightest = L + (0.96 - L) * 0.75;
+  const [darkest, lightest] = range ?? [L * 0.45, L + (0.96 - L) * 0.75];
   return Array.from({ length: n }, (_, i) => {
     if (i === mid) {
       return formatHex(baseRgba);
@@ -170,24 +186,62 @@ export const rampColors = (base: string, n: number, shift = 20): string[] => {
     const below = i < mid;
     const t = below ? (mid - i) / mid : (i - mid) / (n - 1 - mid);
     const lum = below ? L + (darkest - L) * t : L + (lightest - L) * t;
-    const hue = hueToward(h, below ? SHADOW_HUE : LIGHT_HUE, shift * t);
-    return formatHex([...oklchToRgb(lum, C, hue), alpha]);
+    const hue = hueToward(h, below ? SHADOW_HUE : LIGHT_HUE, hueShift * t);
+    const keep = below ? ARC_DARK : ARC_LIGHT;
+    const chr = chroma === "arc" ? C * (1 - (1 - keep) * t * t) : C;
+    return formatHex([...oklchToRgb(lum, chr, hue), alpha]);
   });
 };
 
 export interface RampOptions {
   hueShift?: number;
+  range?: [dark: number, light: number];
+  chroma?: RampChroma;
 }
 export const RAMP_OPTIONS = {
+  chroma: true,
   hueShift: true,
+  range: true,
 } satisfies OptionKeys<RampOptions>;
+
+const rampRange = (
+  base: string,
+  range: unknown
+): readonly [number, number] | undefined => {
+  if (range === undefined) {
+    return undefined;
+  }
+  const ok =
+    Array.isArray(range) &&
+    range.length === 2 &&
+    range.every((v) => typeof v === "number" && v >= 0 && v <= 1) &&
+    range[0] < range[1];
+  if (!ok) {
+    throw new Error(
+      `ramp: range is [dark, light], two OKLCH L values from 0 to 1 with dark < light, got ${JSON.stringify(range)}.`
+    );
+  }
+  const [r, g, b] = parseHex(base);
+  const [L] = rgbToOklch(r, g, b);
+  if (L < range[0] || L > range[1]) {
+    throw new Error(
+      `ramp: range ${JSON.stringify(range)} must contain the base's L ${L.toFixed(3)}; the base sits in the middle of the ramp.`
+    );
+  }
+  return [range[0], range[1]];
+};
 
 /** ramp("#b13e53", "rstu") gives { r, s, t, u }, dark to light. */
 export const ramp = (
   base: string,
   keys: string,
-  { hueShift = 20 }: RampOptions = {}
+  { hueShift = 20, range, chroma = "flat" }: RampOptions = {}
 ): Palette => {
+  if (chroma !== "arc" && chroma !== "flat") {
+    throw new Error(
+      `ramp: chroma must be "arc" or "flat", got ${JSON.stringify(chroma)}.`
+    );
+  }
   const chars = [...String(keys)];
   const bad = chars.filter((k) => RESERVED_KEYS.has(k));
   if (bad.length) {
@@ -198,8 +252,134 @@ export const ramp = (
   if (new Set(chars).size !== chars.length) {
     throw new Error(`Ramp keys must be distinct, got "${keys}".`);
   }
-  const colors = rampColors(base, chars.length, hueShift);
+  const colors = rampColors(base, chars.length, {
+    chroma,
+    hueShift,
+    range: rampRange(base, range),
+  });
   return Object.fromEntries(chars.map((k, i) => [k, colors[i]]));
+};
+
+// The program's `color` global: OKLCH and OKLab maths on hex strings. Alpha rides along unchanged unless noted.
+
+const rgbOf = (c: unknown): [number, number, number] => {
+  const [r, g, b] = parseHex(c);
+  return [r, g, b];
+};
+
+const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
+
+/** color.oklch("#b13e53") -> [L 0..1, C, h in degrees]; alpha is ignored. */
+export const toOklch = (c: unknown): Oklch => rgbToOklch(...rgbOf(c));
+
+/** color.hex(L, C, h, alpha 0..1 = 1): out-of-gamut colours keep L and h and lose chroma. */
+export const fromOklch = (
+  L: unknown,
+  C: unknown,
+  h: unknown,
+  alpha: unknown = 1
+): string => {
+  const nums = [L, C, h, alpha];
+  if (nums.some((v) => typeof v !== "number" || !Number.isFinite(v))) {
+    throw new TypeError(
+      `color.hex(L, C, h, alpha?) takes numbers, got ${JSON.stringify(nums)}.`
+    );
+  }
+  const [l, c, hue, a] = nums as number[];
+  return formatHex([
+    ...oklchToRgb(clamp01(l), Math.max(0, c), ((hue % 360) + 360) % 360),
+    Math.round(clamp01(a) * 255),
+  ]);
+};
+
+/** color.mix(a, b, t): t = 0 is a, 1 is b, mixed in OKLab; alpha mixes linearly. */
+export const mixColors = (a: unknown, b: unknown, t: unknown): string => {
+  if (typeof t !== "number" || !Number.isFinite(t)) {
+    throw new TypeError(
+      `color.mix(a, b, t): t must be a number (0 = a, 1 = b), got ${JSON.stringify(t)}.`
+    );
+  }
+  const [ar, ag, ab, aa] = parseHex(a);
+  const [br, bg, bb, ba] = parseHex(b);
+  const p = rgbToOklab(ar, ag, ab);
+  const q = rgbToOklab(br, bg, bb);
+  const [L, A, B] = p.map((v, i) => v + (q[i] - v) * t);
+  const C = Math.hypot(A, B);
+  const h = ((Math.atan2(B, A) * 180) / Math.PI + 360) % 360;
+  return formatHex([
+    ...oklchToRgb(clamp01(L), C, h),
+    Math.round(clamp01((aa + (ba - aa) * t) / 255) * 255),
+  ]);
+};
+
+export interface ShiftColorOptions {
+  /** Added to OKLCH L (0..1). */
+  l?: number;
+  /** Added to chroma. */
+  c?: number;
+  /** Added to the hue, in degrees. */
+  h?: number;
+}
+export const SHIFT_COLOR_OPTIONS = {
+  c: true,
+  h: true,
+  l: true,
+} satisfies OptionKeys<ShiftColorOptions>;
+
+/** color.shift("#b13e53", { l: -0.1, h: 15 }): adds the deltas in OKLCH; L and chroma stop at their limits. */
+export const shiftColor = (
+  c: unknown,
+  { l = 0, c: dc = 0, h = 0 }: ShiftColorOptions = {}
+): string => {
+  const deltas = { c: dc, h, l };
+  for (const [key, v] of Object.entries(deltas)) {
+    if (typeof v !== "number" || !Number.isFinite(v)) {
+      throw new TypeError(
+        `color.shift: ${key} must be a number (a change to OKLCH ${key.toUpperCase()}), got ${JSON.stringify(v)}.`
+      );
+    }
+  }
+  const [r, g, b, a] = parseHex(c);
+  const [L, C, hue] = rgbToOklch(r, g, b);
+  return fromOklch(L + l, C + dc, hue + h, a / 255);
+};
+
+/** OKLab distance (ΔE) between two colours, alpha ignored: about 0.02 is a just-visible step, 1 black to white. */
+export const colorDistance = (a: unknown, b: unknown): number => {
+  const p = rgbToOklab(...rgbOf(a));
+  const q = rgbToOklab(...rgbOf(b));
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+};
+
+/** A list of colours, or a palette's values in key order. */
+export const colorList = (label: string, colors: unknown): string[] => {
+  let list: unknown[] | null = null;
+  if (Array.isArray(colors)) {
+    list = colors;
+  } else if (colors && typeof colors === "object") {
+    list = Object.values(colors);
+  }
+  if (!list?.length) {
+    throw new Error(
+      `${label}: pass a non-empty list of colours or a palette, got ${JSON.stringify(colors)}.`
+    );
+  }
+  for (const c of list) {
+    normHex(c);
+  }
+  return list as string[];
+};
+
+/** color.nearest(c, colors): the entry of colors nearest to c by OKLab distance (alpha counts); never a clear one. */
+export const nearestOf = (c: unknown, colors: unknown): string => {
+  const list = colorList("color.nearest", colors);
+  const i = nearestColor(list)(...parseHex(c));
+  if (i === -1) {
+    throw new Error(
+      "color.nearest: every colour in the list is fully transparent."
+    );
+  }
+  return list[i];
 };
 
 /**

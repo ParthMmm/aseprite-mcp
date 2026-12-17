@@ -5,12 +5,13 @@ export const DESCRIPTION = `Draw pixel art live in the user's Aseprite with a Ja
 Globals:
 sprite(o?: { new?: [w, h]; colorMode?: "rgb"|"indexed"|"gray"; open?; id?; name?; activate?: false }): Promise<Sprite>  // no args = the active sprite
 sprites(): Promise<{ id, name, width, height, frames, active }[]>
-image(path): Promise<Image>  // PNG: Image { image, width, height, read(o?), colors(max = 32), downscale(factor) }
-ramp(base, keys: string, o?: { hueShift? }): Record<string, string>  // OKLCH shades, dark to light, one per key
-palette(name, colors?): Promise<Record<string, string>>  // load, or save with colors, a named palette
-lib(name?, code?): Promise<string[] | string>  // save helper code: lib(name, code); read: lib(name); list: lib()
-use(name): void  // top-level use("style") puts a saved library's functions in scope; help("lib")
-help(topic?): string  // topics: maps, animation, layers, critique, lint, view, conflicts, files, export, lib, palette
+image(path): Promise<Image>  // PNG: { image, width, height, read(o?), colors(max = 32), downscale(k) }
+ramp(base, keys, o?: { hueShift?, range?, chroma? }): Record<string, string>  // OKLCH shades, dark to light; help("maps")
+color: { oklch(c), hex(L, C, h, a?), mix(a, b, t), shift(c, { l?, c?, h? }), nearest(c, list), distance(a, b) }
+await palette(name, colors?|null); await palettes()  // load, save, null deletes; built-ins such as "pico8"; help("palette")
+lib(name?, code?): Promise<string[] | string>  // save: lib(name, code); read: lib(name); list: lib()
+use(name): void  // top-level use("style") loads a saved library; help("lib")
+help(topic?): string  // maps, animation, layers, critique, lint, view, conflicts, files, export, lib, palette
 
 Sprite { id, name, width, height, colorMode
   layers(): string[]  // paths, bottom to top; "group/child"
@@ -19,45 +20,45 @@ Sprite { id, name, width, height, colorMode
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
   layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), blend?, rename?, remove?, recursive? }): void  // new name = new layer; help("layers")
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
-  frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert n empty frames before i
+  frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert: empty frames before i
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
   slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // help("export")
   lint(o?: { frame?, layer?, checks?, palette?, tiles? }): { total, counts, issues }  // help("lint")
   tags(); durations(); motion(o?); read(o?); diff({ frame, to })  // help("animation")
   view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion?; tile? }): Promise<{ path, width, height }>
-  resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
-  palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // help("palette")
-  setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned handle
+  resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y); use the returned handle
+  palette(): string[]; colors(o?: { layer?, frame? }): { color, count }[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // help("palette")
+  setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned one
   quantize(colors | Palette, o?: { layer?, dry? }): { pixels, cels, offColors, off }
-  commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint now
-  undo(n = 1); redo(n = 1): Promise<void>
-  changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // artist edits since you last looked
-  save(nameOrPath?): Promise<string>  // "slime" -> ~/Pictures/aseprite-mcp/slime.aseprite
-  export(name, o?: { scale?, tag?, sheet? = true, gif?, columns?, json?: "aseprite" }): Promise<{ sheet?, json?, gif?, frames, width, height }> }
+  commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint
+  undo(n = 1); redo(n = 1)
+  changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // artist edits since last call
+  save(nameOrPath?): Promise<string>  // "slime" -> the sprites folder; help("files")
+  export(name, o?: { scale?, tag?, sheet? = true, gif?, columns?, json?: "aseprite" }): Promise<{ sheet?, json?, gif?, ... }> }
 Cel { layer, frame
   map(palette, rows, o?: { x?, y?, flip?: "h"|"v"|"hv" }): number  // one char per pixel; "." and " " skip; "#00000000" erases
   px(points: [x, y, color][]): number; line(x0, y0, x1, y1, color): number
   rect(r, color, o?: { fill? }): number; ellipse(r, color, o?: { fill? }): number; fill(x, y, color): number
-  outline(color?, o?: { mode?: "selective"|"outside"|"inside"; rect? }): number  // selective needs no colour
+  outline(color?, o?: { mode?: "selective"|"outside"|"inside"; rect?; palette? }): number  // selective needs no colour
   shift(dx, dy, o?: { rect?, wrap? }): number
   copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: deg, scale?, pivot?, method? }): number
   dither(r, colorA, colorB, o?: { ratio?, gradient?: "h"|"v", pattern? }): number  // help("maps")
   recolor(map: { "#from": "#to" }, o?: { rect? }): number; clear(r?): number
   mask(o: { color?, tolerance?, at?, contiguous?, alpha?, invert? }): Mask  // { count, bounds }
   bounds(): Rect | null  // of the opaque pixels; null when empty
-  read(o?: { rect?; palette? }): { palette, rows } }  // map format; pass your palette to keep its keys
+  read(o?: { rect?; palette? }): { palette, rows } }  // map format; your palette keeps its keys
 Rect = [x, y, w, h] | "selection". Colours are "#rgb", "#rrggbb" or "#rrggbbaa". Drawing methods return pixels changed.
-o.mask on drawing methods (px/line/fill/clear: last arg) changes only: "alpha" (opaque here), "selection", a Cel or { layer, frame? } (its opaque pixels), a Mask. help("maps")
+o.mask on drawing methods (px/line/fill/clear: last arg): "alpha", "selection", a Cel, { layer, frame? } or a Mask. help("maps")
 
 Rules:
 - Edits go to a draft; when the program returns, each touched sprite commits as ONE undo step.
 - A throw or timeout commits nothing (the result lists what it discarded); await s.commit("label") checkpoints.
 - No per-pixel JS loops (slow): use map/rect/fill/shift and mask.
-- Return only what you need (counts, a few rows), never handles.
+- Return only what you need (counts, a few rows).
 - view() writes a PNG and returns its path; open it to look. critique: true judges colour, values and silhouette.
 - Warnings name drawing calls that dropped pixels off the canvas; move the art or s.resize().
 - Unknown option keys throw.
-- If the artist drew on your cels meanwhile, both edits merge and the artist wins overlaps; the commit reports merged and lost.
+- If the artist drew on your cels too, edits merge (artist wins overlaps); the commit reports merged and lost.
 
 Example:
 const s = await sprite({ new: [32, 32] })
@@ -151,7 +152,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - Look once after the main shapes, then fix only the rows that are wrong (map with x/y). Do not view after
   every small change; each view is an image you must read.
 - Style: light from the top-left. Avoid pure black outlines on coloured areas; outline() with the default
-  selective mode derives a darker, cooler edge from each neighbour. Draw flat shapes first, then shading,
+  selective mode derives a darker, cooler edge from each neighbour. outline({ palette: P }) keeps it on palette. Draw flat shapes first, then shading,
   then highlights, then outline.`,
 
   export: `Export and reference images
@@ -278,8 +279,16 @@ const TOPICS: Record<HelpTopic, string> = {
   s.read({ frame, rect, palette }) reads what the visible layers show together, blended as view() draws them.
 - Big generated art: compute the rows in the program instead of writing them out by hand.
 - Palette: pick 4-16 colours first: a dark outline, 2-3 shades per material, 1 highlight.
-  ramp("#b13e53", "rstu") gives hue-shifted shades, dark to light (cool shadows, warm lights).
+  ramp("#b13e53", "rstu") gives hue-shifted shades, dark to light (cool shadows, warm lights). The base colour is
+  the key at index floor(n / 2) ("t" of "rstu"); with 2 keys it is the lighter one.
+  { range: [0.25, 0.9] } sets the OKLCH L (0-1) of the darkest and the lightest shade; it must contain the base's L
+  (color.oklch(base)[0]). Without range the darkest is 0.45 x the base's L and the lightest is 3/4 of the way to 0.96,
+  so a ramp of a light base gets a very dark end.
+  { chroma: "arc" } peaks chroma at the base and lowers it towards both ends, more at the light end (to 35% of the
+  base's chroma there, 60% at the dark end); "flat" (default) keeps the base's chroma. hueShift (default 20) is how
+  many degrees the ends turn: shadows towards violet, lights towards yellow.
   palette("hero", P) saves a palette by name; await palette("hero") loads it in a later program.
+  palette("pico8") and other built-in palettes have exact colours: see help("palette").
 - Clipping: pixels that map, px, line, rect, ellipse, copy, shift (without wrap) or outline put outside the canvas are dropped. The
   result's warnings list each call once with its cel and count, for example
   map on "body"@0 dropped 12 pixels outside the 48x48 canvas. Move the art, or make room with resize.
@@ -335,7 +344,7 @@ const TOPICS: Record<HelpTopic, string> = {
   c.dither([8, 8, 24, 8], P.s, P.t, { gradient: "v", mask: c.mask({ color: P.s }) })  // texture on one colour
   c.px([[14, 10, P.u], [15, 10, P.u]], { mask: "alpha" })  // highlights never spill past the silhouette`,
 
-  palette: `Sprite palette, colour mode and quantize
+  palette: `Sprite palette, colour mode, quantize, named palettes and colour maths
 - s.palette() returns the sprite's palette as "#rrggbbaa", index 0 first. It is not the same as palette(name),
   which loads and saves named palettes in your workspace.
 - await s.setPalette(colors) replaces the palette (1-256 colours). To change one entry, edit the list:
@@ -360,7 +369,32 @@ const TOPICS: Record<HelpTopic, string> = {
 - quantize changes colour only: each pixel keeps its alpha, and transparent pixels stay as they are. If any
   palette entry is semi-transparent, alpha counts in the match and pixels take the entry's alpha.
 - On a gray sprite, quantize first turns each palette colour into the gray Aseprite would store, and off
-  reports those grays.`,
+  reports those grays.
+- Named palettes: await palette("hero", P) saves P (one-character keys, like map's); saving again under the same
+  name replaces it. await palette("hero") loads it, and await palette("hero", null) deletes it.
+- Built-in palettes load by name with their exact colours, so you do not need to remember hex values: pico8, db16,
+  db32, endesga-32, sweetie-16, aap-64 and gameboy (the original Game Boy's 4 greens, dark to light). Case, "-", "_"
+  and spaces do not count ("PICO-8" works), and the Lospec name works too ("dawnbringer-32"). Keys run 0-9, a-z, A-Z,
+  +, / in the palette's order, so pico8's keys are PICO-8's colour numbers (0-f); Object.values() gives the list.
+  Built-in names are reserved: saving under one throws, and so does deleting one. A palette saved under such a name
+  earlier is listed by palettes(), but palette(name) returns the built-in; palette(name, null) deletes the saved one.
+- await palettes() lists [{ name, colors, builtin }]: saved palettes first (in file order), then the built-ins.
+- s.colors() lists the colours in use as [{ color, count }], most pixels first: the visible layers composited as
+  view() draws them, over every frame. { layer: "body" } counts one layer and { frame: 0 } one frame. Fully
+  transparent pixels are left out. Use it to see what a recolor() or quantize() must cover.
+- c.outline({ palette: P }) snaps each colour the selective outline derives to the nearest palette colour (OKLab),
+  so the outline adds no new colours. P is a list or a palette. outside and inside use your colour as it is.
+  With few colours an outline pixel can snap to the fill colour itself, which grows the shape on that side: put a
+  darker shade of each fill colour in P.
+- color does OKLCH and OKLab maths on hex strings, for a shade your palette lacks:
+  color.oklch("#b13e53") -> [L, C, h]: L 0-1, chroma (0 is gray, below about 0.33 in sRGB), hue in degrees.
+  color.hex(L, C, h, alpha = 1) -> hex; alpha is 0-1. A colour outside sRGB keeps L and h and loses chroma.
+  color.mix(a, b, t) mixes in OKLab: t 0 gives a, 1 gives b; alpha mixes in a straight line.
+  color.shift(c, { l: -0.1, c: 0.02, h: 15 }) adds to L, chroma and hue; L stops at 0 and 1, chroma at 0. Alpha stays.
+  color.nearest(c, colors) returns the entry of colors (a list or a palette) nearest to c in OKLab, alpha counting
+  too; fully transparent entries never match.
+  color.distance(a, b) is the OKLab distance, alpha ignored: 0 is the same colour, about 0.02 a just-visible step,
+  1 black to white.`,
 
   view: `Views: contact sheet, compare, grid, rulers, onion skin, tiles
 - Contact sheet: frame: "all", a tag name (s.view({ frame: "walk" })) or an inclusive range [from, to] draws those

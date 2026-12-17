@@ -1,5 +1,5 @@
 // The code-mode runtime: one execute() runs one agent program against a SpriteSession, then commits what is
-// left as one undo step per sprite. Globals: sprite, sprites, image, ramp, palette, lib, use, help. Handles are plain objects of
+// left as one undo step per sprite. Globals: sprite, sprites, image, ramp, color, palette, palettes, lib, use, help. Handles are plain objects of
 // closures; mutable state is behind methods because psychoscript copies plain fields once at the boundary.
 import { readFile, writeFile } from "node:fs/promises";
 import nodePath from "node:path";
@@ -10,8 +10,18 @@ import type { Diagnostic } from "psychoscript";
 import { checkOptions, messageOf, wholeNumber } from "./check.ts";
 import type { OptionKeys } from "./check.ts";
 import { decodePng } from "./codecs.ts";
-import { RAMP_OPTIONS, ramp } from "./color.ts";
-import type { RampOptions } from "./color.ts";
+import {
+  colorDistance,
+  fromOklch,
+  mixColors,
+  nearestOf,
+  RAMP_OPTIONS,
+  ramp,
+  SHIFT_COLOR_OPTIONS,
+  shiftColor,
+  toOklch,
+} from "./color.ts";
+import type { RampOptions, ShiftColorOptions } from "./color.ts";
 import type { Workspace } from "./files.ts";
 import { help } from "./help.ts";
 import { listLibs, mapError, prepare, readLib, saveLib } from "./library.ts";
@@ -34,6 +44,7 @@ import {
   DIFF_OPTIONS,
   frameArg,
   MOTION_OPTIONS,
+  pictureOf,
   spriteDiff,
   spriteMotion,
 } from "./motion.ts";
@@ -43,6 +54,7 @@ import type {
   MotionOptions,
   MotionResult,
 } from "./motion.ts";
+import { BUILTIN_PALETTES, findBuiltin, keyedPalette } from "./palettes.ts";
 import * as R from "./raster.ts";
 import type { OnionGhosts } from "./render.ts";
 import {
@@ -307,6 +319,14 @@ export interface SelectionOptions {
   mask?: boolean;
 }
 const SELECTION_OPTIONS = { mask: true } satisfies OptionKeys<SelectionOptions>;
+export interface ColorsOptions {
+  layer?: string;
+  frame?: number;
+}
+const COLORS_OPTIONS = {
+  frame: true,
+  layer: true,
+} satisfies OptionKeys<ColorsOptions>;
 
 /** A tag as s.tags() lists it; color is null until Aseprite reports one. */
 export type TagInfo = Omit<Tag, "color"> & { color: string | null };
@@ -321,6 +341,7 @@ export interface SpriteHandle {
   cels: (layer: string) => CelHandle[];
   changes: () => Promise<ArtistChange[]>;
   close: (o?: CloseOptions) => Promise<void>;
+  colors: (o?: ColorsOptions) => { color: string; count: number }[];
   commit: (label?: unknown) => Promise<CommitInfo>;
   diff: (o: DiffOptions) => DiffResult;
   duplicate: (o?: DuplicateOptions) => Promise<SpriteHandle>;
@@ -1101,6 +1122,15 @@ export const createRuntime = ({
         run.handles.delete(id);
       },
       colorMode,
+      colors: (o) => {
+        checkOptions("colors", o, COLORS_OPTIONS);
+        const picture = pictureOf(draft, "colors", o?.layer);
+        const frames =
+          o?.frame === undefined
+            ? Array.from({ length: draft.frames() }, (_, f) => f)
+            : [frameArg(draft, "colors: frame", o.frame)];
+        return R.countColors(frames.map(picture));
+      },
       commit: (label = "checkpoint") => draft.commit(String(label)),
       diff: (o) => {
         checkOptions("diff", o, DIFF_OPTIONS);
@@ -1235,7 +1265,21 @@ export const createRuntime = ({
     return workspace.libDir;
   };
 
+  const color = {
+    distance: (a: unknown, b: unknown) => colorDistance(a, b),
+    hex: (L: unknown, C: unknown, h: unknown, alpha?: unknown) =>
+      fromOklch(L, C, h, alpha),
+    mix: (a: unknown, b: unknown, t: unknown) => mixColors(a, b, t),
+    nearest: (c: unknown, colors: unknown) => nearestOf(c, colors),
+    oklch: (c: unknown) => [...toOklch(c)],
+    shift: (c: unknown, o?: ShiftColorOptions) => {
+      checkOptions("color.shift", o, SHIFT_COLOR_OPTIONS);
+      return shiftColor(c, o);
+    },
+  };
+
   const globals = (run: Run) => ({
+    color,
     help: (topic?: unknown) => help(topic),
     async image(path: unknown): Promise<ImageHandle> {
       const abs = await workspace.resolvePath(path, ".png");
@@ -1255,10 +1299,52 @@ export const createRuntime = ({
         ? readLib(libs(), name)
         : saveLib(libs(), name, code);
     },
-    palette: (name: string, colors?: Record<string, string>) =>
-      colors === undefined
-        ? workspace.loadPalette(name)
-        : workspace.savePalette(name, colors),
+    async palette(
+      name: string,
+      colors?: Record<string, string> | null
+    ): Promise<Record<string, string> | undefined> {
+      const builtin = findBuiltin(name);
+      if (colors === undefined) {
+        if (builtin) {
+          return keyedPalette(builtin);
+        }
+        return await workspace.loadPalette(name).catch((error: unknown) => {
+          throw new Error(
+            `${messageOf(error)}. Built-in: ${BUILTIN_PALETTES.map((p) => p.name).join(", ")}.`,
+            { cause: error }
+          );
+        });
+      }
+      if (colors === null) {
+        if (builtin && !Object.hasOwn(await workspace.listPalettes(), name)) {
+          throw new Error(
+            `palette: '${name}' is the built-in palette '${builtin.name}'; built-ins cannot be deleted.`
+          );
+        }
+        await workspace.deletePalette(name);
+        return undefined;
+      }
+      if (builtin) {
+        throw new Error(
+          `palette: '${name}' is the built-in palette '${builtin.name}'; save under another name.`
+        );
+      }
+      await workspace.savePalette(name, colors);
+      return undefined;
+    },
+    async palettes(): Promise<
+      { name: string; colors: string[]; builtin: boolean }[]
+    > {
+      const saved = Object.entries(await workspace.listPalettes()).map(
+        ([name, p]) => ({ builtin: false, colors: Object.values(p), name })
+      );
+      const builtins = BUILTIN_PALETTES.map((p) => ({
+        builtin: true,
+        colors: [...p.colors],
+        name: p.name,
+      }));
+      return [...saved, ...builtins];
+    },
     ramp: (base: string, keys: string, o?: RampOptions) => {
       checkOptions("ramp", o, RAMP_OPTIONS);
       return ramp(base, keys, o);
