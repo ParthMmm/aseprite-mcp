@@ -754,6 +754,36 @@ test("lint, dither and rotated copy run in a program", async () => {
   assert.deepEqual(pixel(fx, 8, 3, 3), [255, 0, 0, 128]);
 });
 
+test("copy turns a part about a pivot by a free angle in a program", async () => {
+  const { link, run } = await setup();
+  const r = await run(`
+    const s = await sprite({ new: [16, 16] })
+    const c = s.cel("Layer 1")
+    c.rect([2, 7, 10, 2], "#c0c8d0", { fill: true })
+    c.px([[2, 7, "#ff0000"]])
+    s.layer("swing")
+    const n = s.cel("swing").copy(c, { rect: [2, 7, 10, 2], pivot: [2, 7], rotate: 30, x: 4, y: 4 })
+    const colors = new Set(s.cel("swing").read().rows.join("").split("")).size
+    return { n, colors }
+  `);
+  const { n, colors } = pass(r).value as { n: number; colors: number };
+  assert.ok(n > 15, String(n));
+  // The read palette has the two source colours and "." for clear; nothing else.
+  assert.equal(colors, 3);
+  const swing = cel(link, r.commit[0].sprite, "swing");
+  assert.deepEqual(pixel(swing, 16, 4, 4), [255, 0, 0, 255]);
+  // Turned clockwise, the bar's far end is below and right of the pivot.
+  assert.deepEqual(pixel(swing, 16, 11, 8), [192, 200, 208, 255]);
+  assert.equal(pixel(swing, 16, 13, 4)?.[3], 0);
+
+  const bad = fail(
+    await run(
+      'const s = await sprite({ new: [8, 8] }); s.cel("Layer 1").copy(s.cel("Layer 1"), { rotate: 30, method: "smooth" })'
+    )
+  );
+  assert.match(bad.error.message, /method must be "rotsprite" or "nearest", got "smooth"\./u);
+});
+
 test("an unknown option key throws with the method, the key and the valid keys", async () => {
   const { run } = await setup();
   const message = async (code: string) =>
@@ -789,7 +819,7 @@ test("an unknown option key throws with the method, the key and the valid keys",
     ],
     [
       "c.copy(c, { rotation: 90 })",
-      "copy: unknown option 'rotation'. Valid options: flip, rect, rotate, scale, x, y.",
+      "copy: unknown option 'rotation'. Valid options: flip, method, pivot, rect, rotate, scale, x, y.",
     ],
     [
       'c.outline({ color: "#000" })',
