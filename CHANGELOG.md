@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-17
 
 - New `feedback` tool next to `execute`: `{ kind: "bug" | "friction" | "missing" | "praise", text, input? }`. The daemon passes the report to `agent-feedback submit --json -` (10-second timeout) and, when that command is missing or fails, appends it to `~/.local/state/agent-feedback/spool.jsonl`. It always returns a short status and never fails the call.
 - psychoscript `0.3.0` to `0.16.0`. A failed program's `error.message` now reads as Node prints an uncaught error: the error name, the message, and a stack such as `at paint (<library 'style'>:8:10)`. Stack lines name the saved library or the program line, not the line in the code the daemon joins.
