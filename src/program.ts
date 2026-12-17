@@ -39,22 +39,28 @@ import {
   compareSheet,
   parseBackdrop,
   renderSpriteView,
+  tileCanvas,
 } from "./render.ts";
 import {
+  CLOSE_OPTIONS,
   createSpriteStore,
+  DUPLICATE_OPTIONS,
   FRAME_OPTIONS,
   LAYER_OPTIONS,
   QUANTIZE_OPTIONS,
 } from "./session.ts";
 import type {
   ArtistChange,
+  CloseOptions,
   CommitInfo,
   DiscardedSprite,
   Dither,
+  DuplicateOptions,
   FrameOptions,
   LayerOptions,
   QuantizeOptions,
   QuantizeResult,
+  SelectionMask,
   SpriteDraft,
   SpriteSession,
   SpriteSummary,
@@ -170,7 +176,7 @@ export interface CelHandle {
     o?: WithRect<R.RectOptions>
   ) => number;
   rect: (r: RectArg, color: string, o?: R.FillOptions) => number;
-  shift: (dx: number, dy: number, o?: WithRect<R.RectOptions>) => number;
+  shift: (dx: number, dy: number, o?: WithRect<R.ShiftOptions>) => number;
 }
 
 /** What view({ compare }) draws next to this sprite: another sprite, a loaded image, or another frame. */
@@ -194,6 +200,7 @@ export interface ViewOptions {
   grid?: boolean | number;
   rulers?: boolean;
   onion?: number | [before: number, after: number];
+  tile?: boolean | number | [nx: number, ny: number];
 }
 const VIEW_OPTIONS = {
   background: true,
@@ -207,6 +214,7 @@ const VIEW_OPTIONS = {
   rect: true,
   rulers: true,
   scale: true,
+  tile: true,
 } satisfies OptionKeys<ViewOptions>;
 
 export interface ResizeOptions {
@@ -263,6 +271,11 @@ const SPRITE_READ_OPTIONS = {
   rect: true,
 } satisfies OptionKeys<SpriteReadOptions>;
 
+export interface SelectionOptions {
+  mask?: boolean;
+}
+const SELECTION_OPTIONS = { mask: true } satisfies OptionKeys<SelectionOptions>;
+
 /** A tag as s.tags() lists it; color is null until Aseprite reports one. */
 export type TagInfo = Omit<Tag, "color"> & { color: string | null };
 
@@ -275,8 +288,10 @@ export interface SpriteHandle {
   cel: (layer: string, frame?: number) => CelHandle;
   cels: (layer: string) => CelHandle[];
   changes: () => Promise<ArtistChange[]>;
+  close: (o?: CloseOptions) => Promise<void>;
   commit: (label?: unknown) => Promise<CommitInfo>;
   diff: (o: DiffOptions) => DiffResult;
+  duplicate: (o?: DuplicateOptions) => Promise<SpriteHandle>;
   durations: () => number[];
   export: (nameOrPath: unknown, o?: ExportOptions) => Promise<ExportResult>;
   frame: (index: number, o?: FrameOptions) => void;
@@ -297,7 +312,7 @@ export interface SpriteHandle {
   redo: (n?: number) => Promise<void>;
   resize: (width: number, height: number, o?: ResizeOptions) => SpriteHandle;
   save: (path?: unknown) => Promise<unknown>;
-  selection: () => R.Rect | null;
+  selection: (o?: SelectionOptions) => R.Rect | SelectionMask | null;
   setColorMode: (
     mode: ColorMode,
     o?: ColorModeOptions
@@ -331,8 +346,10 @@ export interface SpriteOptions {
   open?: unknown;
   id?: number;
   name?: string;
+  activate?: boolean;
 }
 const SPRITE_OPTIONS = {
+  activate: true,
   colorMode: true,
   id: true,
   name: true,
@@ -405,6 +422,31 @@ const gridOption = (grid: unknown): number => {
     return 0;
   }
   return grid === true ? DEFAULT_GRID_MAJOR : wholeNumber("view: grid", grid);
+};
+
+const DEFAULT_TILE = 3;
+
+/** view tile: true = 3 x 3, n = n x n, [nx, ny] = nx across and ny down; false or absent = no tiling. */
+const tileOption = (tile: unknown): [nx: number, ny: number] | null => {
+  if (tile === undefined || tile === false) {
+    return null;
+  }
+  if (tile === true) {
+    return [DEFAULT_TILE, DEFAULT_TILE];
+  }
+  if (Array.isArray(tile) && tile.length === 2) {
+    return [
+      wholeNumber("view: tile[0]", tile[0]),
+      wholeNumber("view: tile[1]", tile[1]),
+    ];
+  }
+  if (typeof tile !== "number") {
+    throw new TypeError(
+      `view: tile takes true, a whole number or [nx, ny], got ${JSON.stringify(tile)}.`
+    );
+  }
+  const n = wholeNumber("view: tile", tile);
+  return [n, n];
 };
 
 /** Neighbour frames for view onion skinning, nearest first, clamped to the sprite's frames. */
@@ -682,7 +724,7 @@ const celHandle = (
       return draw("rect", (c) => R.rect(c, rectOf(draft, r), color, o));
     },
     shift: (dx, dy, o) => {
-      checkOptions("shift", o, R.RECT_OPTIONS);
+      checkOptions("shift", o, R.SHIFT_OPTIONS);
       return draw("shift", (c) =>
         R.shift(c, dx, dy, { ...o, rect: rectIn(draft, o) })
       );
@@ -741,8 +783,16 @@ export const createRuntime = ({
     const scale =
       o.scale === undefined ? undefined : wholeNumber("view: scale", o.scale);
     const r = o.rect === undefined ? null : rectOf(draft, o.rect);
-    const picture = (f: number) =>
-      r ? R.crop(draft.flatten(f), r) : draft.flatten(f);
+    const tile = tileOption(o.tile);
+    if (tile && o.rulers) {
+      throw new Error(
+        "view: rulers label sprite coordinates, which a tiled view repeats; drop rulers or tile."
+      );
+    }
+    const picture = (f: number) => {
+      const cv = r ? R.crop(draft.flatten(f), r) : draft.flatten(f);
+      return tile ? tileCanvas(cv, tile[0], tile[1]) : cv;
+    };
     const origin = r ? ([r[0], r[1]] as const) : ([0, 0] as const);
     const save = async (png: Buffer) => {
       const path = await workspace.saveView(draft.name, png);
@@ -750,7 +800,7 @@ export const createRuntime = ({
       return path;
     };
     if (o.compare !== undefined) {
-      const extra = (["critique", "onion", "rulers"] as const).filter(
+      const extra = (["critique", "onion", "rulers", "tile"] as const).filter(
         (k) => o[k] !== undefined && o[k] !== false
       );
       if (sheet || extra.length > 0) {
@@ -886,11 +936,23 @@ export const createRuntime = ({
         );
       },
       changes: () => draft.changes(),
+      close: async (o) => {
+        checkOptions("close", o, CLOSE_OPTIONS);
+        await draft.close(o ?? {});
+        run.handles.delete(id);
+      },
       colorMode,
       commit: (label = "checkpoint") => draft.commit(String(label)),
       diff: (o) => {
         checkOptions("diff", o, DIFF_OPTIONS);
         return spriteDiff(draft, o);
+      },
+      duplicate: async (o) => {
+        checkOptions("duplicate", o, DUPLICATE_OPTIONS);
+        const copy = await run.session.duplicate(draft.id, o ?? {});
+        const handle = spriteHandle(run, copy);
+        run.handles.set(copy.id, handle);
+        return handle;
       },
       durations: () => [...draft.durations],
       export: (nameOrPath, o) => exportSprite(draft, nameOrPath, o),
@@ -958,7 +1020,10 @@ export const createRuntime = ({
           path === undefined ? undefined : await workspace.resolvePath(path);
         return draft.save(abs);
       },
-      selection: () => draft.selection,
+      selection: (o) => {
+        checkOptions("selection", o, SELECTION_OPTIONS);
+        return o?.mask ? draft.selectionMask() : draft.selection;
+      },
       setColorMode: async (mode, o) => {
         checkOptions("setColorMode", o, COLOR_MODE_OPTIONS);
         await draft.setColorMode(mode, o ?? {});
@@ -1044,6 +1109,7 @@ export const createRuntime = ({
       const openPath =
         o.open === undefined ? undefined : await workspace.resolvePath(o.open);
       const draft = await run.session.open({
+        activate: o.activate,
         colorMode: o.colorMode,
         id: o.id,
         name: o.name,

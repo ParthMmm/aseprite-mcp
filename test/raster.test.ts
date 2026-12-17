@@ -150,6 +150,45 @@ test("shift moves a rect and leaves transparency behind", () => {
   assert.deepEqual(show(whole), [".r"]);
 });
 
+/** Every pixel's colour key, sorted: the multiset of pixels. */
+const pixelKeys = (d: Uint8Array) =>
+  Array.from({ length: d.length / 4 }, (_, i) => R.keyAt(d, i * 4)).toSorted(
+    (a, b) => a - b
+  );
+
+test("shift with wrap brings pixels that leave one edge back on the other", () => {
+  // 16x16, every pixel a different colour.
+  const cv = R.blank(16, 16);
+  for (let i = 0; i < 256; i += 1) {
+    cv.data.set([i, 255 - i, (i * 7) % 256, 255], i * 4);
+  }
+  const before = new Uint8Array(cv.data);
+  assert.equal(R.shift(cv, 5, 0, { wrap: true }), 256);
+  assert.equal(cv.clipped, undefined, "nothing dropped");
+  assert.deepEqual(
+    pixelKeys(cv.data),
+    pixelKeys(before),
+    "same pixels, same counts"
+  );
+  for (let y = 0; y < 16; y += 1) {
+    for (let x = 0; x < 16; x += 1) {
+      const from = (y * 16 + ((x + 11) % 16)) * 4;
+      assert.equal(R.keyAt(cv.data, (y * 16 + x) * 4), R.keyAt(before, from));
+    }
+  }
+  // Negative and oversized shifts wrap too; a full turn changes nothing.
+  R.shift(cv, -21, 32, { wrap: true });
+  assert.deepEqual(cv.data, before);
+
+  const part = canvas(["rgbk", "kbgr"]);
+  assert.equal(R.shift(part, 0, 1, { rect: [1, 0, 2, 2], wrap: true }), 4);
+  assert.deepEqual(show(part), ["rbgk", "kgbr"], "only the rect moves");
+  assert.throws(
+    () => R.shift(part, 0.5, 0, { wrap: true }),
+    /with wrap, dx and dy must be whole numbers/u
+  );
+});
+
 test("copy from another canvas with flip, and within the same canvas", () => {
   const src = canvas(["rg", "b."]);
   const dst = R.blank(4, 2);

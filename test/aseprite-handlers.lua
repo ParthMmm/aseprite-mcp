@@ -792,6 +792,162 @@ case("canvas.resize moves slices with the art", function()
   same(snap(id).result.slices, { { name = "s", bounds = { 3, 4, 2, 2 } } }, "moved")
 end)
 
+local function openIds()
+  local ids = {}
+  for i, s in ipairs(call("sprites").sprites) do ids[i] = s.id end
+  return ids
+end
+
+local function contains(list, x)
+  for _, v in ipairs(list) do
+    if v == x then return true end
+  end
+  return false
+end
+
+case("duplicate is an exact copy: groups, frames, durations, tags, slices, blend, opacity, palette, cels", function()
+  local id = call("new_sprite", { width = 4, height = 4 }).spriteId
+  call("commit", { sprite = id, label = "build", ops = {
+    { op = "layer.add", path = "g", group = true },
+    { op = "layer.add", path = "g/fx" },
+    { op = "layer.set", path = "g/fx", blend = "multiply", opacity = 100 },
+    { op = "frames.set", count = 3, durations = { 100, 150, 250 } },
+    { op = "tag.set", name = "walk", from = 1, to = 2, direction = "pingpong" },
+    slicesOp({}, { { name = "hit", bounds = { 1, 1, 2, 2 }, pivot = { 1, 0 } } }),
+    { op = "palette.append", colors = { "#123456ff" } },
+  }, writes = { { layer = "g/fx", frame = 1, base = nil, next = 0 } } }, { rgbaCanvas(4, 4, { { 1, 2, RED } }) })
+  local source = app.activeSprite
+  source.layers[2].layers[1]:cel(2).opacity = 77
+  local before = snap(id)
+  local r = call("duplicate", { sprite = id, owner = "o1" })
+  check(r.spriteId ~= id and r.sprite == true, "a new id")
+  check(r.name == "Sprite Copy", "copy name: " .. tostring(r.name))
+  local after = snap(r.spriteId)
+  same(after.result.layers, before.result.layers, "layers")
+  same(after.result.frames, before.result.frames, "durations")
+  same(after.result.tags, before.result.tags, "tags")
+  same(after.result.slices, before.result.slices, "slices")
+  same(after.result.palette, before.result.palette, "palette")
+  check(after.result.sprite.colorMode == "rgb", "colour mode")
+  check(celBytes(after, "g/fx", 1) == celBytes(before, "g/fx", 1), "cel pixels")
+  check(app.activeSprite.layers[2].layers[1]:cel(2).opacity == 77, "cel opacity")
+  check(after.result.sprite.path == nil, "no file")
+end)
+
+case("duplicate names: Aseprite's 'Copy' before the extension, or the given name", function()
+  local id = call("new_sprite", { width = 2, height = 2, name = "hero.aseprite" }).spriteId
+  check(call("duplicate", { sprite = id }).name == "hero Copy.aseprite", "default name")
+  check(call("duplicate", { sprite = id, name = "v2" }).name == "v2", "given name")
+  failsWith(function() call("duplicate", { sprite = id, name = "a/b" }) end, "without a folder")
+end)
+
+case("new_sprite name sets the tab title; activate false keeps the active sprite", function()
+  local first = call("new_sprite", { width = 2, height = 2 }).spriteId
+  local artist = app.activeSprite
+  local r = call("new_sprite", { width = 2, height = 2, name = "hero", activate = false })
+  check(r.name == "hero", "reply name")
+  check(app.activeSprite == artist, "active sprite kept")
+  local listed
+  for _, s in ipairs(call("sprites").sprites) do
+    if s.id == r.spriteId then listed = s end
+  end
+  check(listed and listed.name == "hero" and not listed.active, "sprites() shows the name, not active")
+  check(snap("hero").result.sprite.id == r.spriteId, "found by name")
+  local d = call("duplicate", { sprite = r.spriteId, activate = false })
+  check(app.activeSprite == artist, "duplicate keeps the active sprite")
+  check(call("new_sprite", { width = 2, height = 2 }).spriteId ~= first, "default activates")
+  check(app.activeSprite ~= artist, "default activates the new sprite")
+  check(d.spriteId ~= nil, "dup id")
+end)
+
+case("close removes the sprite from app.sprites; unsaved changes need the owner or discard", function()
+  local count = #app.sprites
+  local id = call("new_sprite", { width = 2, height = 2, owner = "me" }).spriteId
+  call("commit", { sprite = id, label = "art", writes = { { layer = "Layer 1", frame = 0, base = nil, next = 0 } } },
+    { rgbaCanvas(2, 2, { { 0, 0, RED } }) })
+  check(app.activeSprite.isModified, "modified after a commit")
+  failsWith(function() call("close", { sprite = id, owner = "other" }) end, "has unsaved changes")
+  failsWith(function() call("close", { sprite = id }) end, "pass { discard: true }")
+  same(call("close", { sprite = id, owner = "me" }), { closed = id }, "owner closes")
+  check(#app.sprites == count, "gone from app.sprites")
+  check(not contains(openIds(), id), "gone from sprites()")
+  failsWith(function() call("snapshot", { sprite = id }) end, "No open sprite")
+
+  local other = call("new_sprite", { width = 2, height = 2 }).spriteId
+  call("commit", { sprite = other, label = "art", writes = { { layer = "Layer 1", frame = 0, base = nil, next = 0 } } },
+    { rgbaCanvas(2, 2, { { 0, 0, BLUE } }) })
+  call("close", { sprite = other, discard = true })
+  check(not contains(openIds(), other), "discard closes")
+
+  local clean = call("new_sprite", { width = 2, height = 2 }).spriteId
+  failsWith(function() call("close", { sprite = clean, pending = true }) end, "has uncommitted edits")
+  call("close", { sprite = clean })
+  check(not contains(openIds(), clean), "a clean sprite closes")
+  failsWith(function() call("close", {}) end, "close needs a sprite id")
+end)
+
+case("a commit to a sprite that is not active changes only it, as one undo step, or not at all", function()
+  local a = call("new_sprite", { width = 4, height = 4 }).spriteId
+  local artist = app.activeSprite
+  local b = call("new_sprite", { width = 4, height = 4, activate = false }).spriteId
+  check(app.activeSprite == artist, "a stays active")
+  local r = call("commit", { sprite = b, label = "bg", ops = { { op = "layer.add", path = "top" } },
+    writes = { { layer = "top", frame = 0, base = nil, next = 0 } } }, { rgbaCanvas(4, 4, { { 1, 1, RED } }) })
+  check(r.applied, "applied")
+  check(app.activeSprite == artist, "still a")
+  check(not artist.isModified and #snap(a).result.layers == 1, "a untouched")
+  check(#snap(b).result.layers == 2 and celBytes(snap(b), "top", 0) ~= nil, "b changed")
+  local bad = call("commit", { sprite = b, label = "bad", ops = {
+    { op = "layer.add", path = "more" }, { op = "layer.remove", path = "missing" },
+  } })
+  check(bad.applied == false and bad.reason == "structure", "bad op fails")
+  check(#snap(b).result.layers == 2, "a failed commit leaves b unchanged")
+  call("history", { sprite = b, action = "undo" })
+  same(snap(b).result.layers, { { path = "Layer 1", visible = true, opacity = 255, blend = "normal", group = false } },
+    "one undo reverts the whole commit")
+  check(not artist.isModified and #snap(a).result.layers == 1, "a still untouched")
+  -- history switches to the sprite it undoes; the artist goes back to a.
+  app.activeSprite = artist
+  call("palette", { sprite = b, colors = { "#000000ff", "#ff0000ff" } })
+  check(app.activeSprite == artist and not artist.isModified, "a palette change on b leaves a alone")
+  same(snap(b).result.palette, { "#000000ff", "#ff0000ff" }, "b palette")
+end)
+
+case("a name is not a file: path stays nil and save needs a path, even when the name exists on disk", function()
+  local f = assert(io.open("mcp-name-probe.txt", "w"))
+  f:write("x")
+  f:close()
+  local id = call("new_sprite", { width = 2, height = 2, name = "mcp-name-probe.txt" }).spriteId
+  check(snap(id).result.sprite.path == nil, "no path")
+  failsWith(function() call("save", { sprite = id }) end, "pass a path")
+  os.remove("mcp-name-probe.txt")
+  local saved = app.fs.joinPath(dir, "dup-source.aseprite")
+  local src = call("new_sprite", { width = 2, height = 2 }).spriteId
+  call("save", { sprite = src, path = saved })
+  check(snap(src).result.sprite.path == saved, "source has its file")
+  local copy = call("duplicate", { sprite = src })
+  check(copy.name == "dup-source Copy.aseprite", "copy name: " .. tostring(copy.name))
+  check(snap(copy.spriteId).result.sprite.path == nil, "the copy has no file")
+  failsWith(function() call("save", { sprite = copy.spriteId }) end, "pass a path")
+end)
+
+case("snapshot sends the selection's shape only when it is not a plain rectangle", function()
+  local id = call("new_sprite", { width = 6, height = 5 }).spriteId
+  local sprite = app.activeSprite
+  sprite.selection:select(Rectangle(1, 1, 3, 2))
+  local plain = snap(id).result
+  same(plain.selection, { 1, 1, 3, 2 }, "rect")
+  check(plain.selectionMask == nil, "no mask for a rectangle")
+  sprite.selection:add(Selection(Rectangle(4, 3, 1, 1)))
+  sprite.selection:subtract(Selection(Rectangle(2, 1, 1, 1)))
+  local shaped = snap(id).result
+  same(shaped.selection, { 1, 1, 4, 3 }, "bounds")
+  same(shaped.selectionMask, { "#.#.", "###.", "...#" }, "mask rows")
+  sprite.selection:deselect()
+  local none = snap(id).result
+  check(none.selection == nil and none.selectionMask == nil, "no selection")
+end)
+
 for _, c in ipairs(cases) do
   local ok, err = pcall(c.fn)
   results[#results + 1] = { name = c.name, ok = ok, error = ok and "" or tostring(err) }

@@ -1,35 +1,36 @@
 // The execute tool description (API digest + rules) and the long-form help(topic) texts.
 
-export const DESCRIPTION = `Draw pixel art live in the user's Aseprite by running a JavaScript program. Coordinates are 0-based, (0,0) top-left; frames are 0-based.
+export const DESCRIPTION = `Draw pixel art live in the user's Aseprite by running a JavaScript program. Coordinates and frames are 0-based, (0,0) top-left.
 
 Globals:
-sprite(o?: { new?: [w, h]; colorMode?: "rgb"|"indexed"|"gray"; open?: path; id?: number; name?: string }): Promise<Sprite>  // no args = the active sprite
+sprite(o?: { new?: [w, h]; colorMode?: "rgb"|"indexed"|"gray"; open?; id?; name?; activate?: false }): Promise<Sprite>  // no args = the active sprite
 sprites(): Promise<{ id, name, width, height, frames, active }[]>
-image(path): Promise<Image>  // load a PNG reference: Image { image, width, height, read(o?), colors(max = 32), downscale(factor) }
-ramp(base: string, keys: string, o?: { hueShift?: number }): Record<string, string>  // OKLCH shades, dark to light, one per key
+image(path): Promise<Image>  // a PNG reference: Image { image, width, height, read(o?), colors(max = 32), downscale(factor) }
+ramp(base, keys: string, o?: { hueShift? }): Record<string, string>  // OKLCH shades, dark to light, one per key
 palette(name, colors?): Promise<Record<string, string>>  // load, or save with colors, a named palette
 lib(name?, code?): Promise<string[] | string>  // save helper code: lib(name, code); read: lib(name); list: lib()
-use(name): void  // top-level use("style") puts a saved library's functions in scope; see help("lib")
+use(name): void  // top-level use("style") puts a saved library's functions in scope; help("lib")
 help(topic?): string  // topics: maps, animation, layers, critique, lint, view, conflicts, files, export, lib, palette
 
 Sprite { id, name, width, height, colorMode
   layers(): string[]  // paths, bottom to top; "group/child"
-  frames(): number; selection(): Rect | null
+  frames(): number; selection(o?: { mask? }): Rect | { rect, rows } | null
+  duplicate(o?: { name?, activate? }): Promise<Sprite>; close(o?: { discard? })  // help("files")
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
   layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), blend?, rename?, remove?, recursive? }): void  // unknown name = new layer; see help("layers")
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
   frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert n empty frames before i
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
-  slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // see help("export")
-  lint(o?: { frame?, layer?, checks?, palette? }): { total, counts, issues }  // see help("lint")
+  slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // help("export")
+  lint(o?: { frame?, layer?, checks?, palette?, tiles? }): { total, counts, issues }  // help("lint")
   tags(); durations(); motion(o?); read(o?); diff({ frame, to })  // help("animation")
-  view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion? }): Promise<{ path, width, height }>  // help("view")
+  view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion?; tile? }): Promise<{ path, width, height }>
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
-  palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // see help("palette")
+  palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // help("palette")
   setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned handle
   quantize(colors | Palette, o?: { layer?, dry? }): { pixels, cels, offColors, off }  // snap art to colors
   commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint now
-  undo(n = 1): Promise<void>; redo(n = 1): Promise<void>
+  undo(n = 1); redo(n = 1): Promise<void>
   changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // the artist's edits since you last looked
   save(nameOrPath?): Promise<string>  // save("slime") -> ~/Pictures/aseprite-mcp/slime.aseprite
   export(name, o?: { scale?, tag?, sheet? = true, gif?, columns?, json?: "aseprite" }): Promise<{ sheet?, json?, gif?, frames, width, height }> }  // sprite sheet PNG + JSON, GIF
@@ -38,11 +39,11 @@ Cel { layer, frame
   px(points: [x, y, color][]): number; line(x0, y0, x1, y1, color): number
   rect(r, color, o?: { fill? }): number; ellipse(r, color, o?: { fill? }): number; fill(x, y, color): number
   outline(color?, o?: { mode?: "selective"|"outside"|"inside"; rect? }): number  // selective needs no colour
-  shift(dx, dy, o?: { rect? }): number
+  shift(dx, dy, o?: { rect?, wrap? }): number
   copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: deg, scale?, pivot?, method? }): number  // flip, rotate cw, scale
-  dither(r, colorA, colorB, o?: { ratio?, gradient?: "h"|"v", pattern? }): number  // see help("maps")
+  dither(r, colorA, colorB, o?: { ratio?, gradient?: "h"|"v", pattern? }): number  // help("maps")
   recolor(map: { "#from": "#to" }, o?: { rect? }): number; clear(r?): number
-  bounds(): Rect | null  // [x, y, w, h] of the non-transparent pixels; null when empty
+  bounds(): Rect | null  // of the non-transparent pixels; null when empty
   read(o?: { rect?; palette? }): { palette, rows } }  // same format as map; pass your palette to keep its keys
 Rect = [x, y, w, h] | "selection". Colours are "#rgb", "#rrggbb" or "#rrggbbaa". Drawing methods return pixels changed.
 
@@ -51,10 +52,10 @@ Rules:
 - A throw or timeout commits nothing; the result lists what it discarded. await s.commit("label") is a checkpoint that survives a later throw.
 - Pixel loops belong in methods: map/rect/fill/shift run natively; a JS loop per pixel is slow.
 - Return only what you need (counts, a few rows), never whole sprites or handles.
-- view() writes a PNG and returns its path; open the file to look. Use critique: true to judge colour, values and silhouette in one image.
-- The result's warnings name each drawing call that dropped pixels outside the canvas; move the art or s.resize().
+- view() writes a PNG and returns its path; open the file to look. Use critique: true to judge colour, values and silhouette.
+- Warnings name each drawing call that dropped pixels outside the canvas; move the art or s.resize().
 - Unknown option keys throw.
-- The result's commit list reports merged and lost: if the artist drew on the same cels meanwhile, both edits are kept and the artist wins where you overlap.
+- The commit list reports merged and lost: if the artist drew on your cels meanwhile, both edits are kept and the artist wins where you overlap.
 
 Example:
 const s = await sprite({ new: [32, 32] })
@@ -129,6 +130,9 @@ const TOPICS: Record<HelpTopic, string> = {
   undo, redo, setPalette and setColorMode re-read the sprite, so changes() then misses artist edits made
   before them. Call s.changes() first if you need those edits.
 - "this part" or "here": the artist's selection is s.selection(); pass rect: "selection" to any method.
+  Both use the selection's bounding rect. s.selection({ mask: true }) returns { rect, rows } with the exact shape
+  of a lasso or magic-wand selection: one string per row of rect, "#" selected and "." not; null when nothing is
+  selected. Needs extension 0.5.0.
 - undo/redo refuse to run while you have uncommitted edits; commit first. They act on whole undo steps,
   and each of your programs is one step.`,
 
@@ -179,6 +183,15 @@ const TOPICS: Record<HelpTopic, string> = {
   files: `Files
 - sprite({ open: "/abs/path.aseprite" }) opens a file; sprite({ new: [32, 32] }) creates a sprite.
   sprite({ id }) or sprite({ name }) picks an open sprite; sprites() lists them.
+- sprite({ new: [32, 32], name: "hero" }) sets the new sprite's tab title (a file name without a folder; there is
+  no file until you save). activate: false creates it without switching the artist's active sprite.
+- const copy = await s.duplicate({ name: "hero-v2" }) copies the sprite in Aseprite: layers and groups, frames and
+  durations, tags, slices, palette, colour mode, blend modes, opacity and cel properties. Pending edits of s commit
+  first. Without name the copy is "<name> Copy". activate: false works as above. Use the returned handle.
+- await s.close() closes the sprite in Aseprite without asking. It never commits or saves: uncommitted edits and
+  unsaved changes go with it. It works when nothing is unsaved, or on a sprite this daemon made (sprite({ new }) or
+  duplicate()); otherwise it throws until you save, or pass { discard: true }. The handle and its cels throw after.
+- name, activate, duplicate() and close() need extension 0.5.0.
 - A bare name such as "slime" or "slime.png" means the sprites folder (default ~/Pictures/aseprite-mcp).
   Other paths must be absolute (or start with ~) and inside the folders the user allowed.
 - await s.save("slime") saves a new sprite there; await s.save() saves to the sprite's own file again.
@@ -240,6 +253,13 @@ const TOPICS: Record<HelpTopic, string> = {
   colors (info): more than maxColors (default 32) distinct colours on one cel.
   durations (info): every frame of an animation has the same duration.
   untagged (info): frames of an animation that are in no tag.
+  seam (info, off by default): a tile whose edges do not meet when it repeats. Per axis, the mean OKLab difference
+    from the last column to the first (and the last row to the first) is over 1.5x that of the strongest boundary
+    between two neighbouring columns (rows) inside. The message names the left and right or the top and bottom
+    edges. It checks the whole cel, or each rect in tiles. A clear pixel next to an opaque one counts as black next
+    to white; a tile under 3 px on an axis is skipped. A line along one edge (grout, mortar) is not a seam.
+  edges (info, off by default): with tiles: [[x, y, w, h], ...] (one size), each variant tile's top and bottom rows
+    and left and right columns must equal the first tile's. One issue per border that differs.
 - Fix, then run lint again; return only the issues you need, not the whole result, when it is long.`,
 
   maps: `Pixel maps (map / read)
@@ -255,7 +275,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - Palette: pick 4-16 colours first: a dark outline, 2-3 shades per material, 1 highlight.
   ramp("#b13e53", "rstu") gives hue-shifted shades, dark to light (cool shadows, warm lights).
   palette("hero", P) saves a palette by name; await palette("hero") loads it in a later program.
-- Clipping: pixels that map, px, line, rect, ellipse, copy, shift or outline put outside the canvas are dropped. The
+- Clipping: pixels that map, px, line, rect, ellipse, copy, shift (without wrap) or outline put outside the canvas are dropped. The
   result's warnings list each call once with its cel and count, for example
   map on "body"@0 dropped 12 pixels outside the 48x48 canvas. Move the art, or make room with resize.
 - s.resize(64, 64) changes the canvas size, not the art's scale. Art moves by { x, y }; the default keeps it at the
@@ -283,7 +303,12 @@ const TOPICS: Record<HelpTopic, string> = {
   (0 = all A, 1 = all B, default 0.5). gradient: "h" ramps A to B left to right, "v" top to bottom; the first column (or row)
   is all A and the last all B (pass ratio or gradient, not both). pattern: "bayer4" (default), "bayer2", "bayer8" (more steps) or "checker" (50/50 only).
   The pattern follows canvas x and y, so two dithered rects side by side tile without a seam. "#00000000" as a
-  colour dithers to transparency. Returns pixels changed.`,
+  colour dithers to transparency. Returns pixels changed.
+- Seamless tiles: draw one tile (say 16x16, the whole sprite), then s.view({ tile: 3 }) shows it repeated 3 x 3.
+  c.shift(8, 8, { wrap: true }) moves every pixel by half a tile and brings the pixels that leave one edge back on the
+  other, so the seams cross the middle: repaint them there, then shift(-8, -8, { wrap: true }) back.
+  s.lint({ checks: ["seam"] }) names edges that differ more than the inside. Variants: keep the border, change only
+  the middle; s.lint({ checks: ["edges"], tiles: [[0, 0, 16, 16], [16, 0, 16, 16]] }) reports borders that differ.`,
 
   palette: `Sprite palette, colour mode and quantize
 - s.palette() returns the sprite's palette as "#rrggbbaa", index 0 first. It is not the same as palette(name),
@@ -312,7 +337,7 @@ const TOPICS: Record<HelpTopic, string> = {
 - On a gray sprite, quantize first turns each palette colour into the gray Aseprite would store, and off
   reports those grays.`,
 
-  view: `Views: contact sheet, compare, grid, rulers, onion skin
+  view: `Views: contact sheet, compare, grid, rulers, onion skin, tiles
 - Contact sheet: frame: "all", a tag name (s.view({ frame: "walk" })) or an inclusive range [from, to] draws those
   frames in a grid that wraps. Without columns the grid is near square; without scale each cell is up to 256 px
   and the image stays within about 1,500 px, never below 1x. columns: 4 sets the column count.
@@ -335,6 +360,10 @@ const TOPICS: Record<HelpTopic, string> = {
 - onion: 2 (or [before, after], e.g. [1, 0]) draws neighbouring frames as faded ghosts under the frame: earlier
   frames tinted red, later frames blue. The nearest ghost is at half opacity and each further one at half the
   one before. Ghosts stop at frame 0 and the last frame; they do not wrap and do not follow tags.
+- tile: 3 (true is 3, [4, 2] is 4 across and 2 down) draws the frame, or the rect, repeated 3 x 3 in one image, so a
+  seam shows where the tile meets itself. Without scale the whole image lands near 512 px. It works with scale, grid,
+  background, onion and critique, and in a contact sheet each frame is tiled. compare and rulers refuse it.
+  Seamless tile recipe: see help("maps").
 - A contact sheet draws the grid in each cell but ignores rulers and onion. A tag or range of one frame draws a
   plain view unless labels is set. critique: true ignores the grid, rulers, onion and labels; with several frames
   it puts them side by side in one critique sheet.`,

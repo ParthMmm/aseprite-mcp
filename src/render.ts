@@ -97,6 +97,31 @@ export const composite = (
   return { data, height, width };
 };
 
+/** `cv` repeated `nx` times across and `ny` times down, for checking that a tile repeats without a seam. */
+export const tileCanvas = (cv: Canvas, nx: number, ny: number): Canvas => {
+  const { width: w, height: h } = cv;
+  const width = w * nx;
+  const height = h * ny;
+  guardImage(
+    `A ${nx}x${ny} tiled view`,
+    width,
+    height,
+    "; tile fewer times or pass a rect"
+  );
+  const data = new Uint8Array(width * height * 4);
+  const rowBytes = w * 4;
+  for (let y = 0; y < h; y += 1) {
+    const row = cv.data.subarray(y * rowBytes, (y + 1) * rowBytes);
+    for (let ty = 0; ty < ny; ty += 1) {
+      const start = (ty * h + y) * width * 4;
+      for (let tx = 0; tx < nx; tx += 1) {
+        data.set(row, start + tx * rowBytes);
+      }
+    }
+  }
+  return { data, height, width };
+};
+
 const checkerColumns = (width: number, cell: number): Uint8Array => {
   const cols = new Uint8Array(width);
   for (let x = 0; x < width; x += 1) {

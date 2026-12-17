@@ -1,6 +1,7 @@
 // In-memory Aseprite behind the Link seam: RGB, indexed, and gray sprites, full-canvas raw sprite-mode bytes,
 // one undo step per applied commit, compare-and-swap per written cel, and configurable extension version.
 import { formatHex } from "../src/color.ts";
+import { compareVersions } from "../src/link.ts";
 import type { Link, LinkReply, LinkStatus } from "../src/link.ts";
 import type { Rect } from "../src/raster.ts";
 import { moveCanvas } from "../src/session.ts";
@@ -27,6 +28,10 @@ interface State {
   transparentIndex: number;
   palette: string[];
   selection: Rect | null;
+  /** Rows over `selection` when it is not a plain rectangle, as extension 0.5.0 sends them. */
+  selectionMask?: string[];
+  /** Aseprite's Sprite.isModified: unsaved changes. */
+  modified?: boolean;
   layers: FakeLayer[];
   frames: { duration: number }[];
   tags: Tag[];
@@ -451,13 +456,36 @@ const applyOp = (s: State, op: Op) => {
 };
 
 export const createFakeLink = ({
-  extension: initialExtension = "0.4.0",
+  extension: initialExtension = "0.5.0",
 }: FakeLinkOptions = {}): FakeLink => {
   let extension = initialExtension;
   const sprites = new Map<number, Entry>();
   let nextId = 1;
   let active: number | null = null;
   const log: string[] = [];
+  /** sprite id -> the daemon owner that made it, as handlers.lua keeps it. */
+  const owners = new Map<number, string>();
+
+  /** Adds a sprite like handlers.lua's created(): a name, an owner, and active unless activate is false. */
+  const created = (
+    state: State,
+    o: { name?: string; activate?: boolean; owner?: string }
+  ): Reply => {
+    if (o.name !== undefined) {
+      state.name = o.name;
+    }
+    sprites.set(state.id, { redo: [], state, undo: [] });
+    if (o.activate !== false || active === null) {
+      active = state.id;
+    }
+    if (o.owner !== undefined) {
+      owners.set(state.id, o.owner);
+    }
+    const { height, width, name } = state;
+    return {
+      result: { height, name, sprite: true, spriteId: state.id, width },
+    };
+  };
 
   const byId = (id: number): Entry => {
     const found = sprites.get(id);
@@ -484,6 +512,31 @@ export const createFakeLink = ({
   };
 
   const handlers = {
+    close({
+      sprite,
+      owner,
+      pending,
+      discard,
+    }: {
+      sprite: number;
+      owner?: string;
+      pending?: boolean;
+      discard?: boolean;
+    }): Reply {
+      const { state } = need(sprite);
+      const owned = owner !== undefined && owners.get(state.id) === owner;
+      if ((state.modified || pending) && !owned && !discard) {
+        throw new Error(
+          `close: '${state.name}' has ${state.modified ? "unsaved changes" : "uncommitted edits"}. Save it first, or pass { discard: true } to lose them.`
+        );
+      }
+      sprites.delete(state.id);
+      owners.delete(state.id);
+      if (active === state.id) {
+        active = sprites.keys().next().value ?? null;
+      }
+      return { result: { closed: state.id } };
+    },
     color_mode({
       sprite,
       mode,
@@ -502,6 +555,7 @@ export const createFakeLink = ({
         );
       }
       s.colorMode = mode;
+      s.modified = true;
       entry.undo.push({ label: "Color Mode", state: entry.state });
       entry.redo = [];
       entry.state = s;
@@ -604,10 +658,36 @@ export const createFakeLink = ({
           }
         }
       }
+      next.modified = true;
       entry.undo.push({ label: `MCP: ${label}`, state: entry.state });
       entry.redo = [];
       entry.state = next;
       return { result: { applied: true, cels: writes.length, label } };
+    },
+    duplicate({
+      sprite,
+      ...o
+    }: {
+      sprite: number;
+      name?: string;
+      activate?: boolean;
+      owner?: string;
+    }): Reply {
+      const { state } = need(sprite);
+      const id = nextId;
+      nextId += 1;
+      const { title = state.name, ext = "" } =
+        /^(?<title>.*?)(?<ext>\.[^.]*)?$/u.exec(state.name)?.groups ?? {};
+      return created(
+        {
+          ...clone(state),
+          id,
+          modified: false,
+          name: `${title} Copy${ext}`,
+          path: null,
+        },
+        o
+      );
     },
     history({
       action,
@@ -640,10 +720,14 @@ export const createFakeLink = ({
       width,
       height,
       colorMode = "rgb",
+      ...o
     }: {
       width: number;
       height: number;
       colorMode?: ColorMode;
+      name?: string;
+      activate?: boolean;
+      owner?: string;
     }): Reply {
       const id = nextId;
       nextId += 1;
@@ -672,11 +756,7 @@ export const createFakeLink = ({
         transparentIndex: 0,
         width,
       };
-      sprites.set(id, { redo: [], state, undo: [] });
-      active = id;
-      return {
-        result: { height, name: state.name, sprite: true, spriteId: id, width },
-      };
+      return created(state, o);
     },
     open({ path }: { path: string }): Reply {
       throw new Error(`File not found: ${path}`);
@@ -714,6 +794,7 @@ export const createFakeLink = ({
           }
         }
       }
+      s.modified = true;
       entry.undo.push({ label: "MCP: palette", state: entry.state });
       entry.redo = [];
       entry.state = s;
@@ -726,6 +807,7 @@ export const createFakeLink = ({
         throw new Error("Sprite has no file name yet - please pass a path.");
       }
       state.path = saved;
+      state.modified = false;
       return { result: { copy: false, saved } };
     },
     snapshot({ sprite }: { sprite?: number | string }): Reply {
@@ -761,6 +843,11 @@ export const createFakeLink = ({
         },
         tags: s.tags.map((t) => ({ ...t })),
         ...(s.selection && { selection: s.selection }),
+        ...(s.selection &&
+          s.selectionMask &&
+          compareVersions(extension, "0.5.0") >= 0 && {
+            selectionMask: [...s.selectionMask],
+          }),
       };
       return { blobs, result };
     },
@@ -806,6 +893,7 @@ export const createFakeLink = ({
       } else {
         next.cels.set(k, encoded.bytes);
       }
+      next.modified = true;
       entry.undo.push({ label: "artist", state: entry.state });
       entry.state = next;
     },
