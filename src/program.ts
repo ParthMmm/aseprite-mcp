@@ -283,7 +283,7 @@ const exportParts = (
       return only === undefined;
     };
     parts = info
-      .filter((l) => !l.group && shown(l.path))
+      .filter((l) => l.kind === "image" && shown(l.path))
       .map((l) => ({ name: l.path, only: [l.path] }));
   }
   if (parts.length === 0) {

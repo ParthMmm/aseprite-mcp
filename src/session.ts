@@ -2035,8 +2035,14 @@ const checkCelOptions = (o: CelOptions): void => {
       `cel: opacity must be a whole number 0-255, got ${o.opacity}.`
     );
   }
-  if (o.z !== undefined && !Number.isInteger(o.z)) {
-    throw new TypeError(`cel: z must be a whole number, got ${o.z}.`);
+  // The .aseprite file stores the z-index as a 16-bit signed number.
+  if (
+    o.z !== undefined &&
+    !(Number.isInteger(o.z) && o.z >= -32_768 && o.z <= 32_767)
+  ) {
+    throw new Error(
+      `cel: z must be a whole number -32768 to 32767, got ${o.z}.`
+    );
   }
   if (o.color !== undefined && o.color !== null) {
     normHex(o.color);

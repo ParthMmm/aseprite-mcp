@@ -90,7 +90,8 @@ const TOPICS: Record<HelpTopic, string> = {
 - for (const c of s.cels("body")) c.shift(0, c.frame % 2) moves one layer per frame; copy(), map() with x/y,
   and recolor() work the same way per cel.
 - Put parts that move independently (head, arm, effect) on their own layer: s.layer("arm") creates it.
-- s.tag("run", 0, 7, { direction: "pingpong" }) names a frame range. "pingpong_reverse" needs extension 0.4.0.
+- s.tag("run", 0, 7, { direction: "pingpong" }) names a frame range. direction is "forward" (default), "reverse",
+  "pingpong" or "pingpong_reverse"; "pingpong_reverse" needs extension 0.4.0.
   s.tag("attack", 0, 3, { repeats: 1, color: "#d04040" }): repeats is how many times the tag plays (0, the default,
   plays forever; engines read it, e.g. an attack that plays once). s.tag(name, o) changes a tag that exists without
   its frames: s.tag("attack", { rename: "slash" }), s.tag("old", { remove: true }). Options left out keep their

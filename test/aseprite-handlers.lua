@@ -1005,7 +1005,7 @@ case("commit sets tag colour, repeats, rename and remove, layer lock and user da
       { op = "tag.set", name = "walk", from = 0, to = 1, direction = "forward", rename = "run" },
       { op = "tag.remove", name = "gone" },
     },
-    writes = { { layer = "top", frame = 0, next = 0 } },
+    writes = { { layer = "top", frame = 0, next = 0 }, { layer = "Layer 1", frame = 1, next = 0 } },
     props = { { layer = "top", frame = 0, opacity = 100, z = -1, data = "event:Step", color = "#00ff00ff" } },
   }, { px })
   check(r.applied, "applied: " .. tostring(r.message))
@@ -1014,6 +1014,7 @@ case("commit sets tag colour, repeats, rename and remove, layer lock and user da
   local l1
   for _, l in ipairs(s.layers) do if l.path == "Layer 1" then l1 = l end end
   check(l1.locked == true and l1.color == "#112233ff" and l1.data == "body", "layer set")
+  check(celBytes(snap(id), "Layer 1", 1) == px, "a write lands on a layer the same commit locks")
   local c
   for _, x in ipairs(s.cels) do if x.layer == "top" then c = x end end
   check(c.layer == "top" and c.opacity == 100 and c.z == -1 and c.data == "event:Step" and c.color == "#00ff00ff", "cel props")

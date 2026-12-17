@@ -136,6 +136,16 @@ test("tag color, repeats, rename and remove need extension 0.6.0", async () => {
   pass(await run(`const s = await sprite({ new: [4, 4] }); s.tag("a", 0, 0)`));
 });
 
+test("layer locked, color and data need extension 0.6.0", async () => {
+  const { run } = await setup("0.5.0");
+  fail(
+    await run(
+      `const s = await sprite({ new: [1, 1] }); s.layer("Layer 1", { locked: true })`
+    ),
+    /layer: locked, color and data: the connected Aseprite extension is 0\.5\.0/u
+  );
+});
+
 test("c.set: cel opacity and z-index change what s.read() sees, and round-trip through a commit", async () => {
   const { link, run } = await setup();
   const r = pass(
@@ -189,6 +199,10 @@ test("c.set: cel opacity and z-index change what s.read() sees, and round-trip t
       `(await sprite()).cel("top", 0).clear(); (await sprite()).cel("top").set({ z: 2 })`
     ),
     /cel 'top'@0 has no pixels, so Aseprite has no cel to hold properties\. Draw on it first\./u
+  );
+  fail(
+    await run(`(await sprite()).cel("Layer 1").set({ z: 40_000 })`),
+    /cel: z must be a whole number -32768 to 32767, got 40000\./u
   );
   fail(
     await run(`(await sprite()).cel("Layer 1").set({ alpha: 1 })`),
@@ -343,4 +357,31 @@ test("export json: aseprite writes tag repeat and color, layer color and data, a
       opacity: 255,
     },
   ]);
+});
+
+test('export split: "layers" leaves out reference and tilemap layers', async () => {
+  const { dir, link, run } = await setup();
+  const id = await artistSprite(link);
+  const { state } = link.sprite(id);
+  state.cels.set("Layer 1@0", Uint8Array.from([255, 0, 0, 255, 0, 0, 0, 0]));
+  for (const [path, flag] of [
+    ["ref", "reference"],
+    ["tiles", "tilemap"],
+  ] as const) {
+    state.layers.push({
+      blend: "normal",
+      group: false,
+      opacity: 255,
+      path,
+      [flag]: true,
+      visible: true,
+    });
+  }
+  const out = nodePath.join(dir, "hero");
+  const r = pass(
+    await run(
+      `const e = await (await sprite({ id: ${id} })).export(${JSON.stringify(out)}, { split: "layers" }); return e.parts.map((p) => p.name)`
+    )
+  );
+  assert.deepEqual(r.value, ["Layer 1"]);
 });
