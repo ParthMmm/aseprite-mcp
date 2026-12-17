@@ -393,7 +393,7 @@ export const frameArg = (
 };
 
 /** The composite of the visible layers, or one layer's cel when `layer` is given. */
-const pictureOf =
+export const pictureOf =
   (draft: SpriteDraft, label: string, layer: unknown) =>
   (f: number): Canvas => {
     if (layer === undefined) {

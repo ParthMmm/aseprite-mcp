@@ -77,6 +77,10 @@ export interface Workspace {
   pruneViews: () => Promise<void>;
   loadPalette: (name: string) => Promise<Palette>;
   savePalette: (name: string, colors: Palette) => Promise<void>;
+  /** Every saved palette by name, in file order. */
+  listPalettes: () => Promise<Record<string, Palette>>;
+  /** Removes a saved palette; throws when there is none by that name. */
+  deletePalette: (name: string) => Promise<void>;
   createBackups: (opts: {
     link: Link;
     log?: (...args: unknown[]) => void;
@@ -333,6 +337,13 @@ export const createWorkspace = (
     );
   };
 
+  const writePalettes = async (all: Record<string, Palette>): Promise<void> => {
+    await mkdir(path.dirname(cfg.palettesFile), { recursive: true });
+    const tmp = `${cfg.palettesFile}.${process.pid}.tmp`;
+    await writeFile(tmp, `${JSON.stringify(all, null, 2)}\n`);
+    await rename(tmp, cfg.palettesFile);
+  };
+
   const loadPalette = async (name: string): Promise<Palette> => {
     const all = await readPalettesFile(cfg.palettesFile);
     if (!Object.hasOwn(all, name)) {
@@ -355,10 +366,22 @@ export const createWorkspace = (
     }
     const all = await readPalettesFile(cfg.palettesFile);
     all[name] = clean;
-    await mkdir(path.dirname(cfg.palettesFile), { recursive: true });
-    const tmp = `${cfg.palettesFile}.${process.pid}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(all, null, 2)}\n`);
-    await rename(tmp, cfg.palettesFile);
+    await writePalettes(all);
+  };
+
+  const listPalettes = (): Promise<Record<string, Palette>> =>
+    readPalettesFile(cfg.palettesFile);
+
+  const deletePalette = async (name: string): Promise<void> => {
+    const all = await readPalettesFile(cfg.palettesFile);
+    if (!Object.hasOwn(all, name)) {
+      throw new Error(
+        `No saved palette '${name}'. Saved: ${Object.keys(all).join(", ") || "none"}`
+      );
+    }
+    await writePalettes(
+      Object.fromEntries(Object.entries(all).filter(([key]) => key !== name))
+    );
   };
 
   const createBackups = ({
@@ -516,7 +539,9 @@ export const createWorkspace = (
   return {
     autosaveDir: cfg.autosaveDir,
     createBackups,
+    deletePalette,
     libDir: cfg.libDir,
+    listPalettes,
     loadPalette,
     loadRemoteToken,
     loadToken,

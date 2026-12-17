@@ -215,21 +215,24 @@ Globals:
 sprite(o?: { new?: [w, h]; colorMode?: "rgb"|"indexed"|"gray"; open?: path; id?: number; name?: string; activate?: boolean }): Promise<Sprite>
 sprites(): Promise<{ id, name, width, height, frames, active }[]>
 image(path): Promise<Image>
-ramp(base: string, keys: string, o?: { hueShift?: number }): Record<string, string>
-palette(name, colors?): Promise<Record<string, string>>
+ramp(base: string, keys: string, o?: { hueShift?: number; range?: [dark, light]; chroma?: "arc" | "flat" }): Record<string, string>
+color: { oklch(c), hex(L, C, h, alpha?), mix(a, b, t), shift(c, { l?, c?, h? }), nearest(c, colors), distance(a, b) }
+palette(name, colors?: Record<string, string> | null): Promise<Record<string, string> | undefined>
+palettes(): Promise<{ name, colors, builtin }[]>
 lib(name?, code?): Promise<string[] | string>
 use(name): void
 help(topic?): string
 ```
 
 - `sprite()` with no arguments returns the active sprite. With `new`, `name: "hero"` sets the new sprite's tab title (a file name without a folder) and `activate: false` keeps the artist's active sprite; without `new`, `name` picks an open sprite. Both need extension `0.5.0`.
-- `ramp` makes OKLCH shades, dark to light, one per key.
-- `palette` loads a named palette, or saves it when you pass colors.
+- `ramp` makes OKLCH shades, dark to light, one per key. The base color is the key at index `floor(n / 2)`. `range: [dark, light]` sets the OKLCH lightness (0-1) of the two ends and must contain the base's lightness; `chroma: "arc"` lowers chroma towards both ends, more at the light end, instead of keeping the base's chroma (`"flat"`, the default).
+- `color` does OKLCH and OKLab math on hex strings: `oklch(c)` returns `[L, C, h]`, `hex(L, C, h, alpha)` goes back (alpha 0-1), `mix(a, b, t)` mixes in OKLab, `shift(c, { l, c, h })` adds to L, chroma and hue, `nearest(c, colors)` picks the nearest entry of a list or palette, and `distance(a, b)` is the OKLab distance. See `help("palette")`.
+- `palette` loads a named palette, saves it when you pass colors (saving under an existing name replaces it), or deletes it when you pass `null`. Built-in palettes load by name with exact colors: `pico8`, `db16`, `db32`, `endesga-32`, `sweetie-16`, `aap-64` and `gameboy`. Built-in names are reserved: you cannot save under one or delete one. `palettes()` lists saved palettes, then the built-ins.
 - `image` loads a PNG as pixels. See [Sprite sheets, GIFs and reference images](#sprite-sheets-gifs-and-reference-images).
 - `lib` saves, reads or lists helper code. See [Saved helper code](#saved-helper-code).
 - `help` has the topics `maps`, `animation`, `layers`, `critique`, `lint`, `view`, `conflicts`, `files`, `export`, `lib` and `palette`.
 
-A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `frame(index, opts)`, `tag(name, from, to, opts)`, `tags()`, `durations()`, `slice(name, opts)`, `slices()`, `motion(opts)`, `read(opts)`, `diff(opts)`, `view(opts)`, `resize(width, height, opts)`, `lint(opts)`, `palette()`, `setPalette(colors, opts)`, `setColorMode(mode, opts)`, `quantize(colors, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)`, `export(name, opts)`, `duplicate(opts)` and `close(opts)`.
+A `Sprite` has `layers()`, `frames()`, `selection()`, `cel(layer, frame)`, `cels(layer)`, `layer(name, opts)`, `setFrames(count, opts)`, `frame(index, opts)`, `tag(name, from, to, opts)`, `tags()`, `durations()`, `colors(opts)`, `slice(name, opts)`, `slices()`, `motion(opts)`, `read(opts)`, `diff(opts)`, `view(opts)`, `resize(width, height, opts)`, `lint(opts)`, `palette()`, `setPalette(colors, opts)`, `setColorMode(mode, opts)`, `quantize(colors, opts)`, `commit(label)`, `undo(n)`, `redo(n)`, `changes()`, `save(path)`, `export(name, opts)`, `duplicate(opts)` and `close(opts)`.
 
 - `await s.duplicate({ name, activate })` copies the sprite in Aseprite with its layers and groups, frames and durations, tags, slices, palette, color mode, blend modes, opacity and cel properties, and returns a handle to the copy. Pending edits of `s` commit first. Without `name`, the copy is called `<name> Copy`.
 - `await s.close({ discard })` closes the sprite in Aseprite without a prompt. It never commits or saves, so uncommitted edits and unsaved changes are lost. It works when the sprite has nothing unsaved, or when this daemon made it with `sprite({ new })` or `duplicate()`; otherwise it throws until you save or pass `{ discard: true }`. The handle and its cels throw after `close()`.
@@ -249,6 +252,7 @@ A `Cel` has `map`, `px`, `line`, `rect`, `ellipse`, `fill`, `outline`, `shift`, 
 
 - `copy(from, { rect, x, y, flip, rotate, scale, pivot, method })` cuts `rect` from the source, then flips it, rotates it clockwise by `rotate` degrees, and scales it by `scale` (a number, or `[sx, sy]` for squash and stretch). `(x, y)` is the top-left corner of the result and defaults to the corner of `rect`. A rotation of 90, 180 or 270 with a whole-number scale moves whole pixels, and 90 or 270 swaps width and height. Other angles and scales resample with `method`: `"rotsprite"` (default; Xenowhirl's RotSprite, as in Aseprite: Scale2x to 8x, turn, sample back) or `"nearest"`. Both copy source pixels, so they add no new colours. `pivot: [x, y]` is a source pixel that lands on `(x, y)`; `x` and `y` default to the pivot, so the part turns in place about that pixel.
 - `dither(rect, colorA, colorB, { ratio, gradient, pattern })` fills `rect` with an ordered-dither mix. `ratio` is the share of `colorB` (default 0.5). `gradient: "h"` or `"v"` ramps from `colorA` to `colorB` instead. `pattern` is `bayer4` (default), `bayer2`, `bayer8` or `checker`. The pattern follows canvas coordinates, so neighbouring dithered rects tile without a seam.
+- `outline(color, { mode, rect, palette })`: the default `selective` mode derives each outline pixel from the fill it borders. With `palette` (a list or a palette), each derived color snaps to the nearest palette color, so the outline adds no new colors.
 - `shift(dx, dy, { rect, wrap: true })` moves pixels and brings the ones that leave one edge of `rect` (default: the canvas) back on the other, so no pixel is lost. Use it to move a tile's seams to its middle and repaint them.
 - `s.lint({ layer, frame, checks, palette, tiles })` looks for stray pixels, semi-transparent pixels, colours outside `palette`, one-pixel colours, cels with too many colours, equal frame durations and untagged frames. The opt-in `seam` check reports a tile whose left and right or top and bottom edges differ more than any boundary inside it (mean OKLab difference over 1.5x the strongest), for the cel or each rect in `tiles`; `edges` reports variant tiles in `tiles` whose border rows or columns differ from the first tile's. It returns `{ total, counts, issues }` with at most 50 issues, warnings first. Each issue has `check`, `severity`, `layer`, `frame`, `at`, `count` and `message`.
 
@@ -302,6 +306,8 @@ return report.off; // colors that were off the palette, most pixels first
 - `setPalette({ from: "art", max: 16 })` builds a palette from an RGB sprite's art with Aseprite's color quantization.
 - `setColorMode("indexed" | "rgb" | "gray", { dither })` uses Aseprite's own conversion. `dither` is `"none"`, `"ordered"` or `"error"`. It returns a handle with the new `colorMode`.
 - `setPalette` and `setColorMode` act at once: pending edits commit first, and each change is its own undo step. They need extension 0.4.0.
+- `s.colors({ layer, frame })` lists the colors in use as `{ color, count }`, most pixels first: the visible layers composited as `view()` draws them, over all frames unless you pass `frame`. Fully transparent pixels are left out.
+- Built-in palettes (`palette("pico8")` and the others above) come from their [Lospec](https://lospec.com/palette-list) pages; `src/palettes.ts` records each one's source and author. Their keys run `0-9`, `a-z`, `A-Z`, `+`, `/` in palette order, so `Object.values()` gives the list in order.
 
 ### Saved helper code
 
@@ -393,6 +399,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | `src/render.ts`, `src/codecs.ts` | Compositing, Views, Critique Sheets, sprite sheet/GIF export, and PNG/GIF codecs |
 | `src/aseprite-json.ts` | Aseprite's own JSON-array sprite sheet data for `export({ json: "aseprite" })` |
 | `src/raster.ts`, `src/color.ts` | Native pixel drawing operations and OKLCH/hex color math |
+| `src/palettes.ts` | Built-in palette data with each palette's source and author |
 | `src/files.ts`, `src/library.ts` | Injectable `Workspace` storage (path sandboxing, tokens, views, backups, palettes) and saved libraries |
 | `src/tailnet.ts` | Tailscale Serve integration and LAN/tailnet address discovery |
 | `extension/` | Aseprite Lua plugin (`0.5.0`) |

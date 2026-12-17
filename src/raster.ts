@@ -11,6 +11,7 @@ import {
   hueToward,
   nearestColor,
   SHADOW_HUE,
+  colorList,
 } from "./color.ts";
 import { resample } from "./rotsprite.ts";
 import type { Linear, Method } from "./rotsprite.ts";
@@ -61,9 +62,12 @@ export const SHIFT_OPTIONS = {
 export interface OutlineOptions extends RectOptions {
   mode?: OutlineMode;
   strength?: number;
+  /** selective: each derived colour becomes the nearest of these (OKLab). */
+  palette?: readonly string[] | Palette;
 }
 export const OUTLINE_OPTIONS = {
   mode: true,
+  palette: true,
   rect: true,
   strength: true,
 } satisfies OptionKeys<OutlineOptions>;
@@ -527,15 +531,31 @@ const SIDES = [
 ] as const;
 const AROUND = [...SIDES, [1, 1], [-1, 1], [1, -1], [-1, -1]] as const;
 
+/** outline({ palette }): each derived colour becomes its nearest palette entry; no palette keeps it. */
+const snapper = (
+  palette: readonly string[] | Palette | undefined
+): ((c: Rgba) => Rgba) => {
+  if (palette === undefined) {
+    return (c) => c;
+  }
+  const list = colorList("outline: palette", palette);
+  const nearest = nearestColor(list);
+  if (nearest(0, 0, 0, 255) === -1) {
+    throw new Error("outline: palette needs at least one visible colour.");
+  }
+  return ([r, g, b, a]) => rgba(list[nearest(r, g, b, a)]);
+};
+
 /**
  * 1 px outline around everything opaque (alpha >= 128 counts as solid).
  * selective: outside the shape, each pixel derived from the fill it borders (darker and cooler on the shadow side,
- * lighter facing the top-left light); `color` is unused. outside / inside: `color` outside or on the edge.
+ * lighter facing the top-left light); `color` is unused; with `palette`, each derived colour snaps to its nearest
+ * entry. outside / inside: `color` outside or on the edge (`palette` does not change it).
  */
 export const outline = (
   cv: Canvas,
   color: string | undefined,
-  { mode = "selective", rect: r, strength = 0.6 }: OutlineOptions = {}
+  { mode = "selective", rect: r, strength = 0.6, palette }: OutlineOptions = {}
 ): number => {
   if (!OUTLINE_MODES.has(mode)) {
     throw new Error(
@@ -555,6 +575,7 @@ export const outline = (
       ? (x: number, y: number) => isSolid(x, y) && touchesEmpty(x, y)
       : (x: number, y: number) => alphaAt(x, y) === 0 && touchesSolid(x, y);
   const flat = mode === "selective" ? null : rgba(color);
+  const snap = snapper(palette);
   const [x0, y0, x1, y1] = clip(cv, r);
 
   // Derived from the fill the pixel borders: its commonest solid neighbour, shaded by which side the shape lies on.
@@ -603,7 +624,7 @@ export const outline = (
       C * 1.1,
       towardLight ? hue : hueToward(hue, SHADOW_HUE, 20)
     );
-    const out: Rgba = [sr, sg, sb, 255];
+    const out = snap([sr, sg, sb, 255]);
     shadeCache.set(cacheKey, out);
     return out;
   };
@@ -1257,19 +1278,29 @@ export const downscale = (cv: Canvas, factor: number): Canvas => {
 };
 
 /** Distinct visible colours, most frequent first, at most `max`. */
-export const colors = (cv: Canvas, max = 32): string[] => {
-  wholeNumber("colors(max): max", max);
+/** Every visible colour in the canvases with its pixel count, most pixels first; alpha-0 pixels are left out. */
+export const countColors = (
+  cvs: readonly Canvas[]
+): { color: string; count: number }[] => {
   const counts = new Map<number, number>();
-  for (let i = 0; i < cv.data.length; i += 4) {
-    const key = keyAt(cv.data, i);
-    if (key !== 0) {
-      tally(counts, key);
+  for (const cv of cvs) {
+    for (let i = 0; i < cv.data.length; i += 4) {
+      const key = keyAt(cv.data, i);
+      if (key !== 0) {
+        tally(counts, key);
+      }
     }
   }
   return [...counts]
-    .toSorted((a, b) => b[1] - a[1])
+    .toSorted((x, y) => y[1] - x[1])
+    .map(([key, count]) => ({ color: formatHex(unpackKey(key)), count }));
+};
+
+export const colors = (cv: Canvas, max = 32): string[] => {
+  wholeNumber("colors(max): max", max);
+  return countColors([cv])
     .slice(0, max)
-    .map(([key]) => formatHex(unpackKey(key)));
+    .map(({ color }) => color);
 };
 
 /** Maps a visible pixel key to the key of its nearest palette colour; built once per palette. */

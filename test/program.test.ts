@@ -914,11 +914,11 @@ test("an unknown option key throws with the method, the key and the valid keys",
     ],
     [
       'c.outline({ color: "#000" })',
-      "outline: unknown option 'color'. Valid options: mode, rect, strength, mask.",
+      "outline: unknown option 'color'. Valid options: mode, palette, rect, strength, mask.",
     ],
     [
       'c.outline("#000", { mode: "outside", width: 2 })',
-      "outline: unknown option 'width'. Valid options: mode, rect, strength, mask.",
+      "outline: unknown option 'width'. Valid options: mode, palette, rect, strength, mask.",
     ],
     [
       'c.rect([0, 0, 2, 2], "#000", { filled: true })',
@@ -926,7 +926,15 @@ test("an unknown option key throws with the method, the key and the valid keys",
     ],
     [
       'ramp("#b13e53", "rst", { shift: 10 })',
-      "ramp: unknown option 'shift'. Valid options: hueShift.",
+      "ramp: unknown option 'shift'. Valid options: chroma, hueShift, range.",
+    ],
+    [
+      'color.shift("#b13e53", { L: 0.1 })',
+      "color.shift: unknown option 'L'. Valid options: c, h, l. Did you mean 'l'?",
+    ],
+    [
+      "s.colors({ frames: 0 })",
+      "colors: unknown option 'frames'. Valid options: frame, layer. Did you mean 'frame'?",
     ],
     [
       's.setPalette({ from: "art", colors: 8 })',
