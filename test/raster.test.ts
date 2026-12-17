@@ -150,20 +150,26 @@ test("shift moves a rect and leaves transparency behind", () => {
   assert.deepEqual(show(whole), [".r"]);
 });
 
+/** Every pixel's colour key, sorted: the multiset of pixels. */
+const pixelKeys = (d: Uint8Array) =>
+  Array.from({ length: d.length / 4 }, (_, i) => R.keyAt(d, i * 4)).toSorted(
+    (a, b) => a - b
+  );
+
 test("shift with wrap brings pixels that leave one edge back on the other", () => {
   // 16x16, every pixel a different colour.
   const cv = R.blank(16, 16);
   for (let i = 0; i < 256; i += 1) {
-    cv.data.set([i, 255 - i, (i * 7) & 255, 255], i * 4);
+    cv.data.set([i, 255 - i, (i * 7) % 256, 255], i * 4);
   }
   const before = new Uint8Array(cv.data);
-  const keys = (d: Uint8Array) =>
-    Array.from({ length: d.length / 4 }, (_, i) => R.keyAt(d, i * 4)).toSorted(
-      (a, b) => a - b
-    );
   assert.equal(R.shift(cv, 5, 0, { wrap: true }), 256);
   assert.equal(cv.clipped, undefined, "nothing dropped");
-  assert.deepEqual(keys(cv.data), keys(before), "same pixels, same counts");
+  assert.deepEqual(
+    pixelKeys(cv.data),
+    pixelKeys(before),
+    "same pixels, same counts"
+  );
   for (let y = 0; y < 16; y += 1) {
     for (let x = 0; x < 16; x += 1) {
       const from = (y * 16 + ((x + 11) % 16)) * 4;
