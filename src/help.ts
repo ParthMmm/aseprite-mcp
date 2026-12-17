@@ -14,7 +14,7 @@ use(name): void  // top-level use("style") loads a saved library; help("lib")
 help(topic?): string  // maps, animation, layers, critique, lint, view, conflicts, files, export, lib, palette
 
 Sprite { id, name, width, height, colorMode
-  layers(o?: { info? }): string[]  // bottom to top; info: kind, flags
+  layers(o?: { info? }): string[]  // bottom to top; info: flags
   frames(): number; selection(o?: { mask? }): Rect | { rect, rows } | null
   duplicate(o?: { name?, activate? }): Promise<Sprite>; close(o?: { discard? })  // help("files")
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
