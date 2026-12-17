@@ -45,6 +45,13 @@ local function nameOf(sprite)
   return app.fs.fileName(sprite.filename)
 end
 
+-- The sprite's file, or nil. A name without a folder (a new sprite's title) is never a file, even when
+-- Aseprite's working folder holds a file of that name.
+local function fileOf(sprite)
+  local f = sprite.filename
+  if app.fs.filePath(f) ~= "" and app.fs.isFile(f) then return f end
+end
+
 local function resolve(ref)
   if ref == nil then
     return app.activeSprite or fail("No active sprite.")
@@ -228,8 +235,7 @@ function handlers.save(args)
   local sprite = resolve(args.sprite)
   local path = args.path
   if path == nil then
-    if not app.fs.isFile(sprite.filename) then fail("The sprite has never been saved; pass a path.") end
-    path = sprite.filename
+    path = fileOf(sprite) or fail("The sprite has never been saved; pass a path.")
   end
   sprite:saveAs(path)
   return { saved = path, copy = false }
@@ -294,7 +300,7 @@ function handlers.snapshot(args)
     id = spriteId(sprite), name = nameOf(sprite), width = sprite.width, height = sprite.height,
     colorMode = modeOf(sprite), transparentIndex = sprite.transparentColor,
   }
-  if app.fs.isFile(sprite.filename) then info.path = sprite.filename end
+  info.path = fileOf(sprite)
 
   local palette = paletteOf(sprite)
 

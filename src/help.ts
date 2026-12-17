@@ -1,6 +1,6 @@
 // The execute tool description (API digest + rules) and the long-form help(topic) texts.
 
-export const DESCRIPTION = `Draw pixel art live in the user's Aseprite by running a JavaScript program. Coordinates are 0-based, (0,0) top-left; frames are 0-based.
+export const DESCRIPTION = `Draw pixel art live in the user's Aseprite by running a JavaScript program. Coordinates and frames are 0-based, (0,0) top-left.
 
 Globals:
 sprite(o?: { new?: [w, h]; colorMode?: "rgb"|"indexed"|"gray"; open?: path; id?; name?; activate?: false }): Promise<Sprite>  // no args = the active sprite
@@ -14,7 +14,7 @@ help(topic?): string  // topics: maps, animation, layers, critique, lint, view, 
 
 Sprite { id, name, width, height, colorMode
   layers(): string[]  // paths, bottom to top; "group/child"
-  frames(): number; selection(o?: { mask? }): Rect | null
+  frames(): number; selection(o?: { mask? }): Rect | { rect, rows } | null
   duplicate(o?: { name?, activate? }): Promise<Sprite>; close(o?: { discard? })  // help("files")
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
   layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), blend?, rename?, remove?, recursive? }): void  // unknown name = new layer; see help("layers")
