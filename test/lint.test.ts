@@ -266,6 +266,12 @@ test("seam passes a tile that wraps and names the edges of one that does not", (
   assert.equal(lint(ramp).counts.seam, undefined, "off by default");
 });
 
+test("seam passes a tile with a line along one edge", () => {
+  // Flat stone with grout in its last column: it repeats cleanly, because the grout meets stone on both sides.
+  const grout = painted(16, 16, (x) => (x === 15 ? "#202020" : "#a08f9a"));
+  assert.equal(lint(grout, { checks: ["seam"] }).total, 0);
+});
+
 test("seam checks each rect in tiles on its own", () => {
   const sheet = painted(16, 8, (x, y) =>
     x < 8 ? ROCK[(x + y) % 4] : GRAYS[x - 8]

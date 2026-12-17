@@ -60,7 +60,11 @@ export interface LintSprite {
 
 export const MAX_ISSUES = 50;
 const DEFAULT_MAX_COLORS = 32;
-/** seam reports a wrap whose mean OKLab difference is over this many times the mean between neighbours inside. */
+/**
+ * seam reports a wrap whose mean OKLab difference is over this many times the strongest boundary inside: the
+ * largest mean difference between two neighbouring columns (or rows). A line along one edge, such as grout,
+ * makes an inside boundary as strong as the wrap, so it does not count as a seam.
+ */
 export const SEAM_RATIO = 1.5;
 
 /** The opaque or semi-transparent colours of a cel. Slot i holds one colour. */
@@ -322,16 +326,17 @@ const seam = ({ cv, tiles }: CelContext, limit: number): Findings => {
         const [px, py] = xy(u, v);
         return (py * width + px) * 4;
       };
-      let insideSum = 0;
-      let insidePairs = 0;
+      // Per inside boundary u | u + 1: the sum and count of its pixel pairs.
+      const sums = new Array<number>(along - 1).fill(0);
+      const counts = new Array<number>(along - 1).fill(0);
       // The pair that meets when the tile repeats, per line across the axis, or NaN when both pixels are clear.
       const wrap: number[] = [];
       for (let v = 0; v < across; v += 1) {
         for (let u = 0; u + 1 < along; u += 1) {
           const e = pixelDelta(d, offset(u, v), offset(u + 1, v), lab);
           if (e !== null) {
-            insideSum += e;
-            insidePairs += 1;
+            sums[u] += e;
+            counts[u] += 1;
           }
         }
         wrap.push(
@@ -342,7 +347,10 @@ const seam = ({ cv, tiles }: CelContext, limit: number): Findings => {
       const wrapMean = met.length
         ? met.reduce((a, b) => a + b, 0) / met.length
         : 0;
-      const insideMean = insidePairs ? insideSum / insidePairs : 0;
+      const insideMean = Math.max(
+        0,
+        ...sums.map((sum, u) => (counts[u] ? sum / counts[u] : 0))
+      );
       if (wrapMean === 0 || wrapMean <= SEAM_RATIO * insideMean) {
         continue;
       }
@@ -359,7 +367,7 @@ const seam = ({ cv, tiles }: CelContext, limit: number): Findings => {
       found.push({
         at: xy(along - 1, worst),
         count: pairs,
-        message: `${tilePrefix(tiles, t)}The ${name} edges do not match when the tile repeats: mean OKLab difference ${wrapMean.toFixed(3)} from the last ${line} to the first, ${versus} between neighbouring ${line}s inside; ${plural(pairs, "pixel pair")} stand out. Look with view({ tile: 3 }); shift(dx, dy, { wrap: true }) brings the seam inside to repaint it.`,
+        message: `${tilePrefix(tiles, t)}The ${name} edges do not match when the tile repeats: mean OKLab difference ${wrapMean.toFixed(3)} from the last ${line} to the first, ${versus} of the strongest boundary between neighbouring ${line}s inside; ${plural(pairs, "pixel pair")} stand out. Look with view({ tile: 3 }); shift(dx, dy, { wrap: true }) brings the seam inside to repaint it.`,
       });
     }
   }
