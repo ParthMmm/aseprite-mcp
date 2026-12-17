@@ -1,6 +1,6 @@
 // Built-in palettes for palette(name). Each colour list is copied from its Lospec page's JSON
-// (`<source>.json`), never typed by hand. None of these pages states a licence; `basis` records why the list is
-// safe to ship: another free tool already ships the same colours.
+// (`<source>.json`), never typed by hand. None of these pages states a licence; `basis` names a free, open tool
+// that already ships exactly the same colours, which is why the list is safe to ship here.
 import type { Palette } from "./color.ts";
 
 export interface BuiltinPalette {
@@ -109,7 +109,7 @@ export const BUILTIN_PALETTES: readonly BuiltinPalette[] = [
   {
     author: "ENDESGA",
     basis:
-      "Published on Lospec by its author; Aseprite bundles an older variant as EDG32.",
+      "ShareX (GPL-3.0) ships the same list (ShareX.PixelEditor/Core/Palettes.cs); Aseprite's EDG32 is an older variant.",
     colors: [
       "#be4a2f",
       "#d77643",
@@ -149,7 +149,8 @@ export const BUILTIN_PALETTES: readonly BuiltinPalette[] = [
   },
   {
     author: "GrafxKid (Jay Em)",
-    basis: "TIC-80's default palette (MIT-licensed source, credits GrafxKid).",
+    basis:
+      "TIC-80's default palette (MIT, src/cart.c; its README credits GrafxKid); ShareX ships it too.",
     colors: [
       "#1a1c2c",
       "#5d275d",
@@ -246,7 +247,7 @@ export const BUILTIN_PALETTES: readonly BuiltinPalette[] = [
   {
     author: "Nintendo (DMG-01 screen shades)",
     basis:
-      "The original Game Boy's four green shades, dark to light; Aseprite's game-boy palette has the same colours.",
+      "The original Game Boy's four greens, dark to light; bundled with Aseprite (hardware-palettes, Game Boy) light to dark.",
     colors: ["#0f380f", "#306230", "#8bac0f", "#9bbc0f"],
     name: "gameboy",
     source: "https://lospec.com/palette-list/original-gameboy",

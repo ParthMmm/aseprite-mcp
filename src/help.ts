@@ -8,7 +8,7 @@ sprites(): Promise<{ id, name, width, height, frames, active }[]>
 image(path): Promise<Image>  // PNG: { image, width, height, read(o?), colors(max = 32), downscale(k) }
 ramp(base, keys, o?: { hueShift?, range?, chroma? }): Record<string, string>  // OKLCH shades, dark to light; help("maps")
 color: { oklch(c), hex(L, C, h, a?), mix(a, b, t), shift(c, { l?, c?, h? }), nearest(c, list), distance(a, b) }
-palette(name, colors?|null); palettes()  // load, save, null deletes; built-ins such as "pico8"; help("palette")
+await palette(name, colors?|null); await palettes()  // load, save, null deletes; built-ins such as "pico8"; help("palette")
 lib(name?, code?): Promise<string[] | string>  // save: lib(name, code); read: lib(name); list: lib()
 use(name): void  // top-level use("style") loads a saved library; help("lib")
 help(topic?): string  // maps, animation, layers, critique, lint, view, conflicts, files, export, lib, palette
@@ -384,6 +384,8 @@ const TOPICS: Record<HelpTopic, string> = {
   transparent pixels are left out. Use it to see what a recolor() or quantize() must cover.
 - c.outline({ palette: P }) snaps each colour the selective outline derives to the nearest palette colour (OKLab),
   so the outline adds no new colours. P is a list or a palette. outside and inside use your colour as it is.
+  With few colours an outline pixel can snap to the fill colour itself, which grows the shape on that side: put a
+  darker shade of each fill colour in P.
 - color does OKLCH and OKLab maths on hex strings, for a shade your palette lacks:
   color.oklch("#b13e53") -> [L, C, h]: L 0-1, chroma (0 is gray, below about 0.33 in sRGB), hue in degrees.
   color.hex(L, C, h, alpha = 1) -> hex; alpha is 0-1. A colour outside sRGB keeps L and h and loses chroma.

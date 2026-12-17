@@ -1,7 +1,7 @@
 // Palette discipline through the program API: outline({ palette }), s.colors(), the color global, built-in and
 // saved palettes (palette, palettes, delete) and ramp's range and chroma options.
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import nodePath from "node:path";
 import { test } from "node:test";
@@ -30,13 +30,17 @@ const PICO8 = [
   "#ffccaa",
 ];
 
-const setup = async () => {
+const setup = async (saved?: Record<string, Record<string, string>>) => {
   const dir = await mkdtemp(nodePath.join(tmpdir(), "aseprite-mcp-tools-"));
+  const palettesFile = nodePath.join(dir, "palettes.json");
+  if (saved) {
+    await writeFile(palettesFile, JSON.stringify(saved));
+  }
   const workspace = createWorkspace({
     allowedDirs: [dir],
     autosaveDir: null,
     libDir: null,
-    palettesFile: nodePath.join(dir, "palettes.json"),
+    palettesFile,
     spritesDir: null,
     viewsDir: nodePath.join(dir, "views"),
   });
@@ -317,6 +321,34 @@ test("palettes() lists saved and built-in palettes; palette(name, null) deletes 
   assert.match(
     message(await run('await palette("DB-32", { a: "#000" })')),
     /'DB-32' is the built-in palette 'db32'; save under another name/u
+  );
+});
+
+test("a palette saved earlier under a built-in name is listed, loads as the built-in, and can be deleted", async () => {
+  const run = await setup({ pico8: { a: "#123456" } });
+  const out = value<{ loaded: string[]; listed: unknown[] }>(
+    await run(`
+      return {
+        loaded: Object.values(await palette("pico8")),
+        listed: (await palettes()).filter((p) => p.name === "pico8"),
+      }
+    `)
+  );
+  assert.deepEqual(out.loaded, PICO8);
+  assert.deepEqual(out.listed, [
+    { builtin: false, colors: ["#123456"], name: "pico8" },
+    { builtin: true, colors: PICO8, name: "pico8" },
+  ]);
+  const left = value<boolean[]>(
+    await run(`
+      await palette("pico8", null)
+      return (await palettes()).filter((p) => p.name === "pico8").map((p) => p.builtin)
+    `)
+  );
+  assert.deepEqual(left, [true]);
+  assert.match(
+    message(await run('await palette("pico8", null)')),
+    /built-ins cannot be deleted/u
   );
 });
 
