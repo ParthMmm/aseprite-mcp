@@ -616,7 +616,7 @@ test("an unknown option key throws with the method, the key and the valid keys",
       await run(
         `const s = await sprite({ new: [8, 8] }); const c = s.cel("Layer 1"); ${code}`
       )
-    ).error.message;
+    ).error.message.split("\n")[0];
 
   const view = await message("await s.view({ tiled: 3 })");
   assert.match(view, /view: unknown option 'tiled'\. Valid options: [^.]*\./u);
@@ -667,8 +667,9 @@ test("an unknown option key throws with the method, the key and the valid keys",
       "setPalette: unknown option 'colors'. Valid options: from, max.",
     ],
   ];
-  for (const [code, expected] of cases) {
-    assert.equal(await message(code), expected, code);
+  const got = await Promise.all(cases.map(([code]) => message(code)));
+  for (const [i, [code, expected]] of cases.entries()) {
+    assert.equal(got[i], `Error: ${expected}`, code);
   }
 
   const count = async () =>
@@ -676,8 +677,8 @@ test("an unknown option key throws with the method, the key and the valid keys",
   const before = await count();
   const newSprite = fail(await run("await sprite({ new: [8, 8], nme: 'x' })"));
   assert.equal(
-    newSprite.error.message,
-    "sprite: unknown option 'nme'. Valid options: colorMode, id, name, new, open. Did you mean 'name'?"
+    newSprite.error.message.split("\n")[0],
+    "Error: sprite: unknown option 'nme'. Valid options: colorMode, id, name, new, open. Did you mean 'name'?"
   );
   assert.equal(await count(), before, "no sprite was created");
 });

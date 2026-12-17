@@ -66,6 +66,8 @@ const nearest = (key: string, valid: string[]): string | undefined => {
   return best;
 };
 
+const quote = (k: string): string => `'${k}'`;
+
 /**
  * Throws when an options object has a key that `method` does not read, so a typo never passes silently.
  * Anything other than a plain object (undefined, a number, an array) passes; the method decides what it means.
@@ -83,7 +85,6 @@ export const checkOptions = (
     return;
   }
   const valid = Object.keys(keys);
-  const quote = (k: string) => `'${k}'`;
   const hints = bad.flatMap((k) => {
     const near = nearest(k, valid);
     if (near === undefined) {
