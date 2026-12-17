@@ -3,7 +3,7 @@
 export const DESCRIPTION = `Draw pixel art live in the user's Aseprite by running a JavaScript program. Coordinates and frames are 0-based, (0,0) top-left.
 
 Globals:
-sprite(o?: { new?: [w, h]; colorMode?: "rgb"|"indexed"|"gray"; open?: path; id?; name?; activate?: false }): Promise<Sprite>  // no args = the active sprite
+sprite(o?: { new?: [w, h]; colorMode?: "rgb"|"indexed"|"gray"; open?; id?; name?; activate?: false }): Promise<Sprite>  // no args = the active sprite
 sprites(): Promise<{ id, name, width, height, frames, active }[]>
 image(path): Promise<Image>  // a PNG reference: Image { image, width, height, read(o?), colors(max = 32), downscale(factor) }
 ramp(base, keys: string, o?: { hueShift? }): Record<string, string>  // OKLCH shades, dark to light, one per key
@@ -24,7 +24,7 @@ Sprite { id, name, width, height, colorMode
   slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // help("export")
   lint(o?: { frame?, layer?, checks?, palette?, tiles? }): { total, counts, issues }  // help("lint")
   tags(); durations(); motion(o?); read(o?); diff({ frame, to })  // help("animation")
-  view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion?; tile? }): Promise<{ path, width, height }>  // help("view")
+  view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion?; tile? }): Promise<{ path, width, height }>
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
   palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // help("palette")
   setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned handle
