@@ -1,9 +1,19 @@
-// Lint: cheap checks for common pixel-art accidents. Each check reads cels or sprite structure and never writes.
-// Add a check by adding one entry to CEL_CHECKS or SPRITE_CHECKS.
+// Lint: cheap checks for common pixel-art accidents. Checks read cels or sprite structure; only fix: ["doubles"]
+// writes, through LintSprite.erase. Add a check by adding one entry to CEL_CHECKS, FRAME_CHECKS or SPRITE_CHECKS.
 import type { OptionKeys } from "./check.ts";
 import { rgbToOklab } from "./color.ts";
-import { colorKey, keyAt, keyHex } from "./raster.ts";
+import { LOOP_POP_RATIO, loopWrap } from "./motion.ts";
+import { clip, colorKey, keyAt, keyHex } from "./raster.ts";
 import type { Canvas, Rect } from "./raster.ts";
+import {
+  banding,
+  contrast,
+  doubles,
+  jaggies,
+  merge,
+  nearColors,
+} from "./shape-lint.ts";
+import type { FrameContext } from "./shape-lint.ts";
 
 export type LintSeverity = "warning" | "info";
 
@@ -27,6 +37,8 @@ export interface LintResult {
   counts: Record<string, number>;
   /** At most MAX_ISSUES, warnings first. */
   issues: LintIssue[];
+  /** Pixels that fix removed; present only when fix was passed. */
+  fixed?: number;
 }
 
 export interface LintOptions {
@@ -38,9 +50,12 @@ export interface LintOptions {
   maxColors?: number;
   /** Tile rects: seam checks each one; edges compares each variant's border with the first. */
   tiles?: Rect[];
+  /** Checks whose findings lint also repairs; only "doubles". */
+  fix?: string[];
 }
 export const LINT_OPTIONS = {
   checks: true,
+  fix: true,
   frame: true,
   layer: true,
   maxColors: true,
@@ -53,9 +68,24 @@ export interface LintSprite {
   width: number;
   height: number;
   layers: readonly string[];
+  /** The drawable layers that show (in no hidden group), bottom to top. */
+  shown: readonly string[];
   durations: readonly number[];
-  tags: readonly { name: string; from: number; to: number }[];
+  tags: readonly {
+    name: string;
+    from: number;
+    to: number;
+    direction?: string;
+  }[];
   cel: (layer: string, frame: number) => Uint8Array;
+  /** The composite of the shown layers, as view() draws it. */
+  flatten: (frame: number) => Canvas;
+  /** Clears pixels of a cel as a normal draft edit; lint calls it only for fix. */
+  erase?: (
+    layer: string,
+    frame: number,
+    points: [x: number, y: number][]
+  ) => void;
 }
 
 export const MAX_ISSUES = 50;
@@ -76,18 +106,26 @@ interface ColorUses {
 }
 
 /** One cel plus colour counts computed on first use and shared by the checks. */
-interface CelContext {
+export interface CelContext {
   cv: Canvas;
   palette: Set<number> | null;
   maxColors: number;
   tiles: readonly Rect[] | null;
   uses: () => ColorUses;
+  /** Set when fix asks to repair this check's findings: clears the given pixels. */
+  erase: ((points: [x: number, y: number][]) => void) | null;
 }
 
-type Found = Omit<LintIssue, "check" | "severity" | "layer" | "frame">;
+/** A finding; a frame check names its layer, other checks get theirs from lint. */
+export type Found = Omit<
+  LintIssue,
+  "check" | "severity" | "layer" | "frame"
+> & {
+  layer?: string;
+};
 
 /** Every match is counted; only the first `limit` become issues, so a noisy cel stays cheap. */
-interface Findings {
+export interface Findings {
   count: number;
   found: Found[];
 }
@@ -429,6 +467,7 @@ const edges = ({ cv, tiles }: CelContext, limit: number): Findings => {
 };
 
 const CEL_CHECKS: Record<string, Check<CelContext>> = {
+  banding: { byDefault: false, run: banding, severity: "info" },
   colors: {
     byDefault: true,
     run: (ctx) => {
@@ -443,7 +482,11 @@ const CEL_CHECKS: Record<string, Check<CelContext>> = {
     },
     severity: "info",
   },
+  contrast: { byDefault: false, run: contrast, severity: "info" },
+  doubles: { byDefault: false, run: doubles, severity: "info" },
   edges: { byDefault: false, run: edges, severity: "info" },
+  jaggies: { byDefault: false, run: jaggies, severity: "info" },
+  "near-colors": { byDefault: false, run: nearColors, severity: "info" },
   "off-palette": {
     byDefault: true,
     run: (ctx, limit) => {
@@ -488,6 +531,50 @@ const CEL_CHECKS: Record<string, Check<CelContext>> = {
   stray: { byDefault: true, run: stray, severity: "warning" },
 };
 
+const FRAME_CHECKS: Record<string, Check<FrameContext>> = {
+  merge: { byDefault: false, run: merge, severity: "info" },
+};
+
+/** The frame ranges that loop: each forward or reverse tag, or the whole sprite when it has no tags. */
+const loops = (
+  sprite: LintSprite
+): { name: string | null; from: number; to: number }[] => {
+  if (sprite.tags.length === 0) {
+    return [{ from: 0, name: null, to: sprite.durations.length - 1 }];
+  }
+  return sprite.tags.filter((t) => !t.direction?.startsWith("pingpong"));
+};
+
+/** One issue per loop whose last frame repeats the first, or whose wrap changes far more than its steps. */
+const loop = (sprite: LintSprite, limit: number): Findings => {
+  const found: Found[] = [];
+  for (const { name, from, to } of loops(sprite)) {
+    if (to <= from) {
+      continue;
+    }
+    const pictures = Array.from({ length: to - from + 1 }, (_, k) =>
+      sprite.flatten(from + k)
+    );
+    const { wrap, median, pop } = loopWrap(pictures, clip(pictures[0]));
+    const where =
+      name === null ? "The animation" : `Tag ${JSON.stringify(name)}`;
+    if (wrap === 0) {
+      found.push({
+        at: null,
+        count: to - from + 1,
+        message: `${where}: frame ${to} is identical to frame ${from}, so the pose shows twice when the loop wraps; remove frame ${to} or change it.`,
+      });
+    } else if (pop) {
+      found.push({
+        at: null,
+        count: to - from + 1,
+        message: `${where}: frame ${to} -> ${from} changes ${wrap} px, over ${LOOP_POP_RATIO}x the median step (${median} px); the loop jumps where it wraps. Add an in-between or make frame ${to} lead into frame ${from}.`,
+      });
+    }
+  }
+  return { count: found.length, found: found.slice(0, limit) };
+};
+
 /** "0-2, 5" from sorted frame numbers. */
 const ranges = (frames: number[]): string => {
   const parts: string[] = [];
@@ -515,6 +602,7 @@ const SPRITE_CHECKS: Record<string, Check<LintSprite>> = {
         : NONE,
     severity: "info",
   },
+  loop: { byDefault: false, run: loop, severity: "info" },
   untagged: {
     byDefault: true,
     run: ({ durations, tags }) => {
@@ -536,17 +624,39 @@ const SPRITE_CHECKS: Record<string, Check<LintSprite>> = {
   },
 };
 
-export const LINT_CHECKS: readonly string[] = [
-  ...Object.keys(CEL_CHECKS),
-  ...Object.keys(SPRITE_CHECKS),
+const ALL_CHECKS = [
+  ...Object.entries(CEL_CHECKS),
+  ...Object.entries(FRAME_CHECKS),
+  ...Object.entries(SPRITE_CHECKS),
 ];
+
+export const LINT_CHECKS: readonly string[] = ALL_CHECKS.map(([name]) => name);
+
+/** Checks that fix can repair. */
+const FIXABLE = ["doubles"];
+
+const pickFixes = (o: LintOptions, chosen: Set<string>): Set<string> => {
+  if (o.fix === undefined) {
+    return new Set();
+  }
+  if (!Array.isArray(o.fix) || o.fix.some((c) => !FIXABLE.includes(c))) {
+    throw new Error(
+      `lint: fix takes an array of ${FIXABLE.map((c) => JSON.stringify(c)).join(", ")}, got ${JSON.stringify(o.fix)}.`
+    );
+  }
+  const missing = o.fix.filter((c) => !chosen.has(c));
+  if (missing.length) {
+    throw new Error(
+      `lint: fix ${missing.map((c) => JSON.stringify(c)).join(", ")} needs that check in checks, for example s.lint({ checks: ["doubles"], fix: ["doubles"] }).`
+    );
+  }
+  return new Set(o.fix);
+};
 
 const pickChecks = (o: LintOptions): Set<string> => {
   if (o.checks === undefined) {
     return new Set(
-      [...Object.entries(CEL_CHECKS), ...Object.entries(SPRITE_CHECKS)]
-        .filter(([, c]) => c.byDefault)
-        .map(([name]) => name)
+      ALL_CHECKS.filter(([, c]) => c.byDefault).map(([name]) => name)
     );
   }
   if (!Array.isArray(o.checks)) {
@@ -641,24 +751,43 @@ const layerPath = (layers: readonly string[], name: string): string => {
 };
 
 /** Runs the chosen checks over every drawable layer and frame (or the ones named) and caps the list. */
-export const lint = (sprite: LintSprite, o: LintOptions = {}): LintResult => {
-  const chosen = pickChecks(o);
-  const nFrames = sprite.durations.length;
+/** The frames to check: the one named, or all. */
+const pickFrames = (sprite: LintSprite, frame: unknown): number[] => {
+  const n = sprite.durations.length;
+  if (frame === undefined) {
+    return sprite.durations.map((_, f) => f);
+  }
   if (
-    o.frame !== undefined &&
-    (!Number.isInteger(o.frame) || o.frame < 0 || o.frame >= nFrames)
+    typeof frame !== "number" ||
+    !Number.isInteger(frame) ||
+    frame < 0 ||
+    frame >= n
   ) {
     throw new Error(
-      `lint: frame ${JSON.stringify(o.frame)} does not exist; the sprite has ${plural(nFrames, "frame")}.`
+      `lint: frame ${JSON.stringify(frame)} does not exist; the sprite has ${plural(n, "frame")}.`
     );
   }
+  return [frame];
+};
+
+export const lint = (sprite: LintSprite, o: LintOptions = {}): LintResult => {
+  const chosen = pickChecks(o);
+  const fixes = pickFixes(o, chosen);
+  const frames = pickFrames(sprite, o.frame);
+  let fixed = 0;
+  const eraser =
+    (layer: string, frame: number) =>
+    (points: [number, number][]): void => {
+      fixed += points.length;
+      if (points.length) {
+        sprite.erase?.(layer, frame, points);
+      }
+    };
   const only = o.layer === undefined ? null : layerPath(sprite.layers, o.layer);
   const maxColors = o.maxColors ?? DEFAULT_MAX_COLORS;
   const palette = paletteKeys(o.palette);
   const tiles = checkTiles(sprite, o.tiles, chosen.has("edges"));
   const layers = only === null ? sprite.layers : [only];
-  const frames =
-    o.frame === undefined ? sprite.durations.map((_, f) => f) : [o.frame];
   // The result lists warnings, then infos, each in the order found; neither list needs more than MAX_ISSUES.
   const kept: Record<LintSeverity, LintIssue[]> = { info: [], warning: [] };
   const counts: Record<string, number> = {};
@@ -689,6 +818,7 @@ export const lint = (sprite: LintSprite, o: LintOptions = {}): LintResult => {
       let uses: ColorUses | undefined;
       const ctx: CelContext = {
         cv,
+        erase: null,
         maxColors,
         palette,
         tiles,
@@ -698,8 +828,30 @@ export const lint = (sprite: LintSprite, o: LintOptions = {}): LintResult => {
         },
       };
       for (const [check, { run, severity }] of celChecks) {
-        add(check, severity, layer, frame, run(ctx, room(severity)));
+        const erase = fixes.has(check) ? eraser(layer, frame) : null;
+        add(
+          check,
+          severity,
+          layer,
+          frame,
+          run({ ...ctx, erase }, room(severity))
+        );
       }
+    }
+  }
+  const frameChecks = Object.entries(FRAME_CHECKS).filter(([n]) =>
+    chosen.has(n)
+  );
+  for (const frame of frameChecks.length ? frames : []) {
+    const fctx: FrameContext = {
+      cel: (layer) => sprite.cel(layer, frame),
+      composite: sprite.flatten(frame),
+      layers: sprite.shown,
+      only,
+    };
+    for (const [check, { run, severity }] of frameChecks) {
+      // Each finding names its own layer.
+      add(check, severity, null, frame, run(fctx, room(severity)));
     }
   }
   for (const [check, { run, severity }] of Object.entries(SPRITE_CHECKS)) {
@@ -709,6 +861,7 @@ export const lint = (sprite: LintSprite, o: LintOptions = {}): LintResult => {
   }
   return {
     counts,
+    ...(o.fix === undefined ? {} : { fixed }),
     issues: [...kept.warning, ...kept.info].slice(0, MAX_ISSUES),
     total: Object.values(counts).reduce((sum, n) => sum + n, 0),
   };

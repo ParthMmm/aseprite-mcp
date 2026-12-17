@@ -18,6 +18,7 @@ MCP server that lets an AI agent draw pixel art live in Aseprite. The agent send
 - `src/palettes.ts` - built-in palettes for `palette(name)`, copied from Lospec with source and author
 - `src/lint.ts` - `s.lint()` checks: stray and semi-alpha pixels, off-palette colours, frame durations and tags
 - `src/mask.ts` - masked drawing: the `mask` option on Cel drawing methods and `c.mask()` selections
+- `src/shape-lint.ts` - craft lint checks: jaggies, doubles, banding, contrast, near-colors and layer merge
 - `src/motion.ts` - `s.motion()` and `s.diff()`: per-frame bbox, centre, area and change counts, animation notes, changed regions
 - `src/files.ts`, `src/library.ts` - Workspace storage (path sandboxing, tokens, views, backups, palettes) and saved libraries
 - `src/tailnet.ts` - Tailscale Serve and address discovery

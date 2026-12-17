@@ -25,13 +25,24 @@ const sprite = (
   const [layerCels] = Object.values(cels);
   const [first] = layerCels;
   const frames = layerCels.length;
+  const width = Math.max(...first.map((r) => r.length));
+  const height = first.length;
   return {
     cel: (layer, frame) => cel(cels[layer][frame]),
     durations: o.durations ?? Array.from({ length: frames }, () => 100),
-    height: first.length,
+    // The top layer's opaque pixels cover the ones below; enough for tests without blending.
+    flatten: (frame) => {
+      const cv = R.blank(width, height);
+      for (const layer of Object.keys(cels)) {
+        R.map(cv, P, cels[layer][frame]);
+      }
+      return cv;
+    },
+    height,
     layers: Object.keys(cels),
+    shown: Object.keys(cels),
     tags: o.tags ?? [],
-    width: Math.max(...first.map((r) => r.length)),
+    width,
   };
 };
 
@@ -176,8 +187,10 @@ test("past the cap, counts stay exact and the issues are the colours with most p
   const s: LintSprite = {
     cel: () => cv.data,
     durations: [100],
+    flatten: () => cv,
     height: 1,
     layers: ["a"],
+    shown: ["a"],
     tags: [],
     width,
   };
@@ -226,8 +239,10 @@ const painted = (
   return {
     cel: () => cv.data,
     durations: [100],
+    flatten: () => cv,
     height,
     layers: ["tile"],
+    shown: ["tile"],
     tags: [],
     width,
   };
@@ -339,4 +354,301 @@ test("edges reports variant tiles whose border differs from the first tile's", (
     () => lint(sheet, { checks: ["seam"], tiles: [[10, 0, 4, 4]] }),
     /tile 0 must be \[x, y, w, h\] in whole numbers inside the 12x4 canvas/u
   );
+});
+
+/** A one-layer, one-frame sprite of a canvas. */
+const ofCanvas = (cv: R.Canvas): LintSprite => ({
+  cel: () => cv.data,
+  durations: [100],
+  flatten: () => cv,
+  height: cv.height,
+  layers: ["a"],
+  shown: ["a"],
+  tags: [],
+  width: cv.width,
+});
+
+const shapes = (rows: string[], checks: string[]) =>
+  lint(sprite({ body: [rows] }), { checks });
+
+test("jaggies flags a run that breaks the rhythm and names the runs", () => {
+  // Row runs 2,2,4,2,2: the 4 sticks out.
+  const r = shapes(
+    [
+      "kk..........",
+      "..kk........",
+      "....kkkk....",
+      "........kk..",
+      "..........kk",
+    ],
+    ["jaggies"]
+  );
+  assert.equal(r.total, 1);
+  assert.deepEqual(r.issues[0].at, [4, 2]);
+  assert.equal(r.issues[0].severity, "info");
+  assert.match(r.issues[0].message, /row runs 2,2,4,2,2/u);
+  // A dip in a curve: 6,3,1,2,1 shrinks, then grows again.
+  const curve = shapes(
+    [
+      "kkkkkk.......",
+      "......kkk....",
+      ".........k...",
+      "..........kk.",
+      "............k",
+    ],
+    ["jaggies"]
+  );
+  assert.equal(curve.total, 1);
+  assert.deepEqual(curve.issues[0].at, [9, 2]);
+  // One odd run among equal runs: 2,2,1,2,2.
+  assert.equal(
+    shapes(
+      ["kk.......", "..kk.....", "....k....", ".....kk..", ".......kk"],
+      ["jaggies"]
+    ).total,
+    1
+  );
+});
+
+test("jaggies passes regular slopes, steady curves and the repo's lines and ellipses", () => {
+  // 2,3,2,3 is a 5:2 slope; 6,3,2,1 is a curve that shrinks steadily.
+  assert.equal(
+    shapes(
+      ["kk........", "..kkk.....", ".....kk...", ".......kkk"],
+      ["jaggies"]
+    ).total,
+    0
+  );
+  assert.equal(
+    shapes(
+      ["kkkkkk.....", "......kkk..", ".........kk", "...........k"],
+      ["jaggies"]
+    ).total,
+    0
+  );
+  for (const [x1, y1] of [
+    [7, 3],
+    [8, 3],
+    [3, 7],
+    [9, 6],
+    [6, 9],
+    [10, 10],
+    [12, 3],
+  ]) {
+    const cv = R.blank(16, 16);
+    R.line(cv, 0, 0, x1, y1, "#000");
+    assert.equal(
+      lint(ofCanvas(cv), { checks: ["jaggies"] }).total,
+      0,
+      `${x1},${y1}`
+    );
+  }
+  // From 26 px, ellipse() draws runs such as 6,3,1,2,1, which jaggies flags; this loop stops below that.
+  for (let n = 4; n <= 24; n += 1) {
+    for (const [m, fill] of [
+      [n, false],
+      [n, true],
+      [Math.max(3, Math.round(n * 0.6)), false],
+      [Math.max(3, Math.round(n * 0.6)), true],
+    ] as const) {
+      const cv = R.blank(32, 32);
+      R.ellipse(cv, [2, 2, n, m], "#c33", { fill });
+      if (fill) {
+        R.outline(cv, "#000", { mode: "outside" });
+      }
+      const { total } = lint(ofCanvas(cv), {
+        checks: ["jaggies", "doubles", "banding"],
+      });
+      assert.equal(total, 0, `ellipse ${n}x${m} fill ${fill}`);
+    }
+  }
+});
+
+test("doubles flags an L-corner on a 1-px line, not a rect corner", () => {
+  const r = shapes(["k...", "kk..", "..k.", "...k"], ["doubles"]);
+  assert.equal(r.total, 1);
+  assert.deepEqual(r.issues[0].at, [0, 1]);
+  assert.match(r.issues[0].message, /L-corner on a 1-px line/u);
+  assert.equal(
+    shapes(["kkkkk", "k...k", "k...k", "kkkkk"], ["doubles"]).total,
+    0
+  );
+  // A filled block's corners are not strokes.
+  assert.equal(shapes(["kkk", "kkk", "kkk"], ["doubles"]).total, 0);
+});
+
+test("doubles fix removes every other step of a doubled staircase and leaves a 1:1 line", () => {
+  const cv = R.blank(4, 4);
+  R.map(cv, P, ["kk..", ".kk.", "..kk", "...k"]);
+  const erased: [string, number, [number, number][]][] = [];
+  const s: LintSprite = {
+    ...ofCanvas(cv),
+    erase: (layer, frame, points) => {
+      erased.push([layer, frame, points]);
+      R.px(
+        cv,
+        points.map(([x, y]): R.Point => [x, y, "#00000000"])
+      );
+    },
+  };
+  const r = lint(s, { checks: ["doubles"], fix: ["doubles"] });
+  assert.equal(r.fixed, 3);
+  assert.deepEqual(erased, [
+    [
+      "a",
+      0,
+      [
+        [1, 0],
+        [2, 1],
+        [3, 2],
+      ],
+    ],
+  ]);
+  assert.deepEqual(R.read(cv, { palette: P }).rows, ["k", ".k", "..k", "...k"]);
+  assert.equal(lint(s, { checks: ["doubles"] }).total, 0);
+  assert.throws(
+    () => lint(s, { fix: ["doubles"] }),
+    /needs that check in checks/u
+  );
+  assert.throws(
+    () => lint(s, { checks: ["jaggies"], fix: ["jaggies"] }),
+    /fix takes an array of "doubles"/u
+  );
+});
+
+test("banding counts equal runs of two colours side by side, not an outline on a flat edge", () => {
+  // Two 4-px runs of red and green start and end together, inside a black frame.
+  const r = shapes(["kkkkkk", "krrrrk", "kggggk", "kkkkkk"], ["banding"]);
+  assert.equal(r.total, 1);
+  assert.equal(r.issues[0].count, 1);
+  assert.deepEqual(r.issues[0].at, [1, 1]);
+  assert.match(
+    r.issues[0].message,
+    /1 banding pair: .*4 px of #ff0000 over #00ff00 at \(1, 1\)/u
+  );
+  // On its own, at the canvas edge, and three bands deep.
+  assert.equal(shapes(["rrrr", "gggg"], ["banding"]).issues[0]?.count, 1);
+  assert.equal(
+    shapes(["....", "rrrr", "gggg", "...."], ["banding"]).issues[0]?.count,
+    1
+  );
+  assert.equal(
+    shapes(["rrrr", "gggg", "kkkk"], ["banding"]).issues[0]?.count,
+    2
+  );
+  // Offset by one pixel: no pair.
+  assert.equal(
+    shapes(["kkkkkk", "krrrrk", "kgggkk", "kkkkkk"], ["banding"]).total,
+    0
+  );
+});
+
+test("contrast names two colours of nearly the same lightness that share a border", () => {
+  // #ff0000 and #8a8a8a have about the same OKLab lightness.
+  const P2 = { a: "#8a8a8a", k: "#000000", r: "#ff0000" };
+  const run = (rows: string[]) => {
+    const cv = R.blank(rows[0].length, rows.length);
+    R.map(cv, P2, rows);
+    return lint(ofCanvas(cv), { checks: ["contrast"] });
+  };
+  const r = run(["rrrrrrrr", "rrrrrrrr", "aaaaaaaa"]);
+  assert.equal(r.total, 1);
+  assert.deepEqual([r.issues[0].at, r.issues[0].count], [[0, 1], 8]);
+  assert.match(
+    r.issues[0].message,
+    /#8a8a8a and #ff0000 touch along 8 px from \(0, 1\)/u
+  );
+  // A border under 6 px, and a dark neighbour, pass.
+  assert.equal(run(["rrrr", "aaaa"]).total, 0);
+  assert.equal(run(["rrrrrrrr", "kkkkkkkk"]).total, 0);
+});
+
+test("merge names a layer that touches a lower layer with the same value", () => {
+  const P2 = { a: "#8a8a8a", k: "#000000", r: "#ff0000" };
+  const layered = (arm: string): LintSprite => {
+    const body = R.blank(10, 8);
+    R.rect(body, [0, 0, 8, 8], P2.r, { fill: true });
+    const top = R.blank(10, 8);
+    R.rect(top, [8, 0, 2, 8], arm, { fill: true });
+    const flat = R.blank(10, 8);
+    R.rect(flat, [0, 0, 8, 8], P2.r, { fill: true });
+    R.rect(flat, [8, 0, 2, 8], arm, { fill: true });
+    const cels: Record<string, R.Canvas> = { arm: top, body };
+    return {
+      cel: (layer) => cels[layer].data,
+      durations: [100],
+      flatten: () => flat,
+      height: 8,
+      layers: ["body", "arm"],
+      shown: ["body", "arm"],
+      tags: [],
+      width: 10,
+    };
+  };
+  const r = lint(layered(P2.a), { checks: ["merge"] });
+  assert.equal(r.total, 1);
+  assert.deepEqual(
+    [r.issues[0].layer, r.issues[0].frame, r.issues[0].at, r.issues[0].count],
+    ["arm", 0, [8, 0], 8]
+  );
+  assert.match(r.issues[0].message, /"arm" merges into "body" for 8 px/u);
+  assert.equal(lint(layered(P2.k), { checks: ["merge"] }).total, 0);
+  // A hidden arm does not merge.
+  assert.equal(
+    lint({ ...layered(P2.a), shown: ["body"] }, { checks: ["merge"] }).total,
+    0
+  );
+  assert.equal(
+    lint(layered(P2.a), { checks: ["merge"], layer: "body" }).total,
+    1
+  );
+});
+
+test("near-colors pairs colours too close to tell apart", () => {
+  const cv = R.blank(4, 1);
+  R.px(cv, [
+    [0, 0, "#ff0000"],
+    [1, 0, "#ff0000"],
+    [2, 0, "#fe0101"],
+    [3, 0, "#00ff00"],
+  ]);
+  const r = lint(ofCanvas(cv), { checks: ["near-colors"] });
+  assert.equal(r.total, 1);
+  assert.deepEqual(r.issues[0].at, [2, 0]);
+  assert.match(
+    r.issues[0].message,
+    /^#fe0101 \(1 pixel, first at \(2, 0\)\) and #ff0000 \(2 pixels\)/u
+  );
+});
+
+test("loop flags a last frame equal to the first and a jump at the wrap", () => {
+  const blank = ["....", "....", "....", "...."];
+  const bar = (row: number) => blank.map((r, y) => (y === row ? "kkkk" : r));
+  const fill = (rows: number) => blank.map((r, y) => (y < rows ? "kkkk" : r));
+  const repeat = lint(sprite({ a: [bar(0), bar(1), bar(0)] }), {
+    checks: ["loop"],
+  });
+  assert.equal(repeat.total, 1);
+  assert.match(repeat.issues[0].message, /frame 2 is identical to frame 0/u);
+  // Each step adds a row (4 px); the wrap removes 3 rows (12 px) after 3 steps of 4.
+  const pop = sprite({ a: [fill(1), fill(2), fill(3), fill(4), fill(4)] });
+  assert.equal(lint(pop, { checks: ["loop"] }).total, 0);
+  const grow = sprite({ a: [fill(0), fill(1), fill(2), fill(3), fill(4)] });
+  const popped = lint(grow, { checks: ["loop"] });
+  assert.equal(popped.total, 1);
+  assert.match(
+    popped.issues[0].message,
+    /frame 4 -> 0 changes 16 px, over 3x the median step \(4 px\)/u
+  );
+  // A smooth cycle passes, and a pingpong tag never wraps.
+  assert.equal(
+    lint(sprite({ a: [bar(0), bar(1), bar(2), bar(1)] }), { checks: ["loop"] })
+      .total,
+    0
+  );
+  const pingpong = sprite(
+    { a: [bar(0), bar(1), bar(0)] },
+    { tags: [{ direction: "pingpong", from: 0, name: "bob", to: 2 }] }
+  );
+  assert.equal(lint(pingpong, { checks: ["loop"] }).total, 0);
 });
