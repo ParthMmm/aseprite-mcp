@@ -31,7 +31,7 @@ Sprite { id, name, width, height, colorMode
   setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned one
   quantize(colors | Palette, o?: { layer?, dry? }): { pixels, cels, offColors, off }
   commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint
-  undo(n = 1); redo(n = 1): Promise<void>
+  undo(n = 1); redo(n = 1)
   changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // artist edits since last call
   save(nameOrPath?): Promise<string>  // "slime" -> the sprites folder; help("files")
   export(name, o?: { scale?, tag?, sheet? = true, gif?, columns?, json?: "aseprite" }): Promise<{ sheet?, json?, gif?, ... }> }
