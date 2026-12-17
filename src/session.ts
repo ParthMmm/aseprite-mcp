@@ -1,6 +1,8 @@
 // The deep Sprite Session module: owns the host-side mirror of open sprites, compare-and-swap commits,
 // 3-way conflict merging, raw sprite-mode base bytes, extension version gating, and artist-change tracking
 // directly over the Link seam.
+import { randomUUID } from "node:crypto";
+
 import type { SheetLayer } from "./aseprite-json.ts";
 import { BLEND_MODES, isBlendMode } from "./blend.ts";
 import type { BlendMode } from "./blend.ts";
@@ -136,7 +138,32 @@ export interface OpenSpriteOptions {
   colorMode?: ColorMode;
   openPath?: string;
   id?: number;
+  /** With `new`, the new sprite's tab title; otherwise an open sprite to pick. */
   name?: string;
+  /** With `new`: false keeps the artist's active sprite. */
+  activate?: boolean;
+}
+
+export interface DuplicateOptions {
+  name?: string;
+  activate?: boolean;
+}
+export const DUPLICATE_OPTIONS = {
+  activate: true,
+  name: true,
+} satisfies OptionKeys<DuplicateOptions>;
+
+export interface CloseOptions {
+  discard?: boolean;
+}
+export const CLOSE_OPTIONS = {
+  discard: true,
+} satisfies OptionKeys<CloseOptions>;
+
+/** The selection's shape: rows over `rect`, "#" selected and "." not. */
+export interface SelectionMask {
+  rect: R.Rect;
+  rows: string[];
 }
 
 export type Dither = "none" | "ordered" | "error";
@@ -179,6 +206,8 @@ export interface SpriteDraft {
   readonly height: number;
   readonly colorMode: ColorMode;
   readonly selection: R.Rect | null;
+  /** The selection with its exact shape; null when nothing is selected. */
+  selectionMask: () => SelectionMask | null;
   readonly durations: readonly number[];
   readonly tags: readonly Tag[];
   /** The connected Aseprite's version, for export metadata. */
@@ -218,6 +247,10 @@ export interface SpriteDraft {
   redo: (n?: number) => Promise<void>;
   save: (absPath?: string) => Promise<unknown>;
   changes: () => Promise<ArtistChange[]>;
+  /** A full copy in Aseprite, opened in this session; pending edits commit first. */
+  duplicate: (o?: DuplicateOptions) => Promise<SpriteDraft>;
+  /** Closes the sprite in Aseprite without committing or saving; the draft is unusable after. */
+  close: (o?: CloseOptions) => Promise<void>;
 }
 
 export interface SpriteSession {
@@ -269,6 +302,8 @@ interface SpriteInfo {
   transparentIndex: number;
   palette: string[];
   selection: R.Rect | null;
+  /** Rows over `selection` when it is not a plain rectangle (extension 0.5.0). */
+  selectionMask: string[] | null;
 }
 
 /**
@@ -306,9 +341,11 @@ export interface WireCheck {
 }
 
 interface SnapshotReply {
-  sprite: Omit<SpriteInfo, "palette" | "selection">;
+  sprite: Omit<SpriteInfo, "palette" | "selection" | "selectionMask">;
   palette: string[];
   selection?: R.Rect | null;
+  /** Missing before extension 0.5.0, and for a plain rectangle. */
+  selectionMask?: string[] | null;
   frames: { duration: number }[];
   layers: (Pick<Layer, "path" | "visible" | "opacity" | "group"> & {
     blend: string;
@@ -358,6 +395,7 @@ const COLOR_MODES = new Set<string>(["rgb", "indexed", "gray"]);
 const DITHERS = new Set<string>(["none", "ordered", "error"]);
 const SLICES_EXTENSION = "0.4.0";
 const PINGPONG_REVERSE_EXTENSION = "0.4.0";
+const LIFECYCLE_EXTENSION = "0.5.0";
 const AUTO_LABEL = "program";
 const TAG_DIRECTIONS = new Set<string>([
   "forward",
@@ -546,6 +584,10 @@ const buildDraft = (
       palette: [...reply.palette],
       path: s.path ?? null,
       selection: reply.selection ?? null,
+      selectionMask:
+        reply.selection && Array.isArray(reply.selectionMask)
+          ? reply.selectionMask.map(String)
+          : null,
     },
     structure,
   };
@@ -1507,6 +1549,24 @@ const highestIndex = (d: DraftState): number => {
   return top;
 };
 
+/** A tab title: a file name without a folder. */
+const checkSpriteName = (what: string, name: unknown): void => {
+  if (
+    name !== undefined &&
+    (typeof name !== "string" || name === "" || /[/\\]/u.test(name))
+  ) {
+    throw new Error(
+      `${what}: name must be a file name without a folder, such as "hero", got ${JSON.stringify(name)}.`
+    );
+  }
+};
+
+const checkFlag = (what: string, v: unknown): void => {
+  if (v !== undefined && typeof v !== "boolean") {
+    throw new TypeError(`${what} must be true or false, got ${JSON.stringify(v)}.`);
+  }
+};
+
 const checkPaletteChange = (change: PaletteChange): void => {
   if ("from" in change) {
     if (change.from !== "art") {
@@ -1570,6 +1630,8 @@ export const createSpriteStore = ({
 }): SpriteStore => {
   /** sprite id -> cel key -> RGBA this daemon last saw in Aseprite (for changes()). */
   const lastSeen = new Map<number, Map<CelKey, Uint8Array>>();
+  /** Marks the sprites this daemon makes, so the extension lets close() drop their unsaved changes. */
+  const owner = randomUUID();
 
   const needExtension = (what: string, version: string): void => {
     const { extension } = link.status();
@@ -1617,13 +1679,24 @@ export const createSpriteStore = ({
   };
 
   const openRef = async (o: OpenSpriteOptions): Promise<unknown> => {
+    if (o.activate !== undefined && !o.new) {
+      throw new Error("sprite({ activate }) needs new: [w, h].");
+    }
     if (o.new) {
       const [w, h] = o.new;
       checkCanvasSize("sprite({ new: [w, h] })", w, h);
+      checkSpriteName("sprite({ new, name })", o.name);
+      checkFlag("sprite({ activate })", o.activate);
+      if (o.name !== undefined || o.activate === false) {
+        needExtension("sprite({ new, name, activate })", LIFECYCLE_EXTENSION);
+      }
       const { result } = await link.request("new_sprite", {
         colorMode: o.colorMode ?? "rgb",
         height: h,
+        owner,
         width: w,
+        ...(o.name !== undefined && { name: o.name }),
+        ...(o.activate === false && { activate: false }),
       });
       return record("new_sprite", result).spriteId;
     }
@@ -1878,6 +1951,50 @@ export const createSpriteStore = ({
       return out.toSorted(byLayerThenFrame);
     };
 
+    const duplicate = async (
+      st: { d: DraftState },
+      o: DuplicateOptions = {}
+    ): Promise<SpriteDraft> => {
+      needExtension("duplicate", LIFECYCLE_EXTENSION);
+      checkSpriteName("duplicate", o.name);
+      checkFlag("duplicate({ activate })", o.activate);
+      // The copy starts from what Aseprite holds, so this program's edits go in first.
+      await commitState(st, AUTO_LABEL);
+      const { result } = await link.request("duplicate", {
+        owner,
+        sprite: st.d.sprite.id,
+        ...(o.name !== undefined && { name: o.name }),
+        ...(o.activate === false && { activate: false }),
+      });
+      const id = Number(record("duplicate", result).spriteId);
+      return open({ id });
+    };
+
+    const close = async (
+      st: { d: DraftState },
+      o: CloseOptions = {}
+    ): Promise<void> => {
+      needExtension("close", LIFECYCLE_EXTENSION);
+      checkFlag("close({ discard })", o.discard);
+      const { id, name } = st.d.sprite;
+      // The extension treats uncommitted edits like unsaved changes; close never commits them.
+      await link.request("close", {
+        owner,
+        pending: pendingOf(st.d).dirty,
+        sprite: id,
+        ...(o.discard === true && { discard: true }),
+      });
+      states.delete(id);
+      lastSeen.delete(id);
+      Object.defineProperty(st, "d", {
+        get: () => {
+          throw new Error(
+            `Sprite '${name}' (id ${id}) is closed. Open another with sprite().`
+          );
+        },
+      });
+    };
+
     const makeDraft = (st: { d: DraftState }): SpriteDraft => ({
       get asepriteVersion() {
         return link.status().aseprite ?? null;
@@ -1890,6 +2007,7 @@ export const createSpriteStore = ({
           st.d.sprite.height
         ),
       changes: () => changesOf(st),
+      close: (o) => close(st, o),
       get colorMode() {
         return st.d.sprite.colorMode;
       },
@@ -1903,6 +2021,7 @@ export const createSpriteStore = ({
           pixels: 0,
           sprite: st.d.sprite.id,
         },
+      duplicate: (o) => duplicate(st, o),
       get durations() {
         return st.d.structure.durations;
       },
@@ -1996,6 +2115,17 @@ export const createSpriteStore = ({
       },
       get selection() {
         return st.d.sprite.selection;
+      },
+      selectionMask: () => {
+        needExtension("selection({ mask: true })", LIFECYCLE_EXTENSION);
+        const { selection: rect, selectionMask: rows } = st.d.sprite;
+        if (!rect) {
+          return null;
+        }
+        return {
+          rect: [...rect],
+          rows: rows ? [...rows] : Array.from({ length: rect[3] }, () => "#".repeat(rect[2])),
+        };
       },
       setColorMode: async (mode, { dither = "none" } = {}) => {
         if (!COLOR_MODES.has(mode)) {

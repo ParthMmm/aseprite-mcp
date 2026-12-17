@@ -42,20 +42,25 @@ import {
   tileCanvas,
 } from "./render.ts";
 import {
+  CLOSE_OPTIONS,
   createSpriteStore,
+  DUPLICATE_OPTIONS,
   FRAME_OPTIONS,
   LAYER_OPTIONS,
   QUANTIZE_OPTIONS,
 } from "./session.ts";
 import type {
   ArtistChange,
+  CloseOptions,
   CommitInfo,
   DiscardedSprite,
   Dither,
+  DuplicateOptions,
   FrameOptions,
   LayerOptions,
   QuantizeOptions,
   QuantizeResult,
+  SelectionMask,
   SpriteDraft,
   SpriteSession,
   SpriteSummary,
@@ -266,6 +271,11 @@ const SPRITE_READ_OPTIONS = {
   rect: true,
 } satisfies OptionKeys<SpriteReadOptions>;
 
+export interface SelectionOptions {
+  mask?: boolean;
+}
+const SELECTION_OPTIONS = { mask: true } satisfies OptionKeys<SelectionOptions>;
+
 /** A tag as s.tags() lists it; color is null until Aseprite reports one. */
 export type TagInfo = Omit<Tag, "color"> & { color: string | null };
 
@@ -278,8 +288,10 @@ export interface SpriteHandle {
   cel: (layer: string, frame?: number) => CelHandle;
   cels: (layer: string) => CelHandle[];
   changes: () => Promise<ArtistChange[]>;
+  close: (o?: CloseOptions) => Promise<void>;
   commit: (label?: unknown) => Promise<CommitInfo>;
   diff: (o: DiffOptions) => DiffResult;
+  duplicate: (o?: DuplicateOptions) => Promise<SpriteHandle>;
   durations: () => number[];
   export: (nameOrPath: unknown, o?: ExportOptions) => Promise<ExportResult>;
   frame: (index: number, o?: FrameOptions) => void;
@@ -300,7 +312,7 @@ export interface SpriteHandle {
   redo: (n?: number) => Promise<void>;
   resize: (width: number, height: number, o?: ResizeOptions) => SpriteHandle;
   save: (path?: unknown) => Promise<unknown>;
-  selection: () => R.Rect | null;
+  selection: (o?: SelectionOptions) => R.Rect | SelectionMask | null;
   setColorMode: (
     mode: ColorMode,
     o?: ColorModeOptions
@@ -334,8 +346,10 @@ export interface SpriteOptions {
   open?: unknown;
   id?: number;
   name?: string;
+  activate?: boolean;
 }
 const SPRITE_OPTIONS = {
+  activate: true,
   colorMode: true,
   id: true,
   name: true,
@@ -922,11 +936,23 @@ export const createRuntime = ({
         );
       },
       changes: () => draft.changes(),
+      close: async (o) => {
+        checkOptions("close", o, CLOSE_OPTIONS);
+        await draft.close(o ?? {});
+        run.handles.delete(id);
+      },
       colorMode,
       commit: (label = "checkpoint") => draft.commit(String(label)),
       diff: (o) => {
         checkOptions("diff", o, DIFF_OPTIONS);
         return spriteDiff(draft, o);
+      },
+      duplicate: async (o) => {
+        checkOptions("duplicate", o, DUPLICATE_OPTIONS);
+        const copy = await draft.duplicate(o ?? {});
+        const handle = spriteHandle(run, copy);
+        run.handles.set(copy.id, handle);
+        return handle;
       },
       durations: () => [...draft.durations],
       export: (nameOrPath, o) => exportSprite(draft, nameOrPath, o),
@@ -994,7 +1020,10 @@ export const createRuntime = ({
           path === undefined ? undefined : await workspace.resolvePath(path);
         return draft.save(abs);
       },
-      selection: () => draft.selection,
+      selection: (o) => {
+        checkOptions("selection", o, SELECTION_OPTIONS);
+        return o?.mask ? draft.selectionMask() : draft.selection;
+      },
       setColorMode: async (mode, o) => {
         checkOptions("setColorMode", o, COLOR_MODE_OPTIONS);
         await draft.setColorMode(mode, o ?? {});
@@ -1080,6 +1109,7 @@ export const createRuntime = ({
       const openPath =
         o.open === undefined ? undefined : await workspace.resolvePath(o.open);
       const draft = await run.session.open({
+        activate: o.activate,
         colorMode: o.colorMode,
         id: o.id,
         name: o.name,
