@@ -886,6 +886,46 @@ case("close removes the sprite from app.sprites; unsaved changes need the owner 
   failsWith(function() call("close", {}) end, "close needs a sprite id")
 end)
 
+case("a commit to a sprite that is not active changes only it, as one undo step, or not at all", function()
+  local a = call("new_sprite", { width = 4, height = 4 }).spriteId
+  local artist = app.activeSprite
+  local b = call("new_sprite", { width = 4, height = 4, activate = false }).spriteId
+  check(app.activeSprite == artist, "a stays active")
+  local r = call("commit", { sprite = b, label = "bg", ops = { { op = "layer.add", path = "top" } },
+    writes = { { layer = "top", frame = 0, base = nil, next = 0 } } }, { rgbaCanvas(4, 4, { { 1, 1, RED } }) })
+  check(r.applied, "applied")
+  check(app.activeSprite == artist, "still a")
+  check(not artist.isModified and #snap(a).result.layers == 1, "a untouched")
+  check(#snap(b).result.layers == 2 and celBytes(snap(b), "top", 0) ~= nil, "b changed")
+  local bad = call("commit", { sprite = b, label = "bad", ops = {
+    { op = "layer.add", path = "more" }, { op = "layer.remove", path = "missing" },
+  } })
+  check(bad.applied == false and bad.reason == "structure", "bad op fails")
+  check(#snap(b).result.layers == 2, "a failed commit leaves b unchanged")
+  call("history", { sprite = b, action = "undo" })
+  same(snap(b).result.layers, { { path = "Layer 1", visible = true, opacity = 255, blend = "normal", group = false } },
+    "one undo reverts the whole commit")
+  check(not artist.isModified and #snap(a).result.layers == 1, "a still untouched")
+end)
+
+case("a name is not a file: path stays nil and save needs a path, even when the name exists on disk", function()
+  local f = assert(io.open("mcp-name-probe.txt", "w"))
+  f:write("x")
+  f:close()
+  local id = call("new_sprite", { width = 2, height = 2, name = "mcp-name-probe.txt" }).spriteId
+  check(snap(id).result.sprite.path == nil, "no path")
+  failsWith(function() call("save", { sprite = id }) end, "pass a path")
+  os.remove("mcp-name-probe.txt")
+  local saved = app.fs.joinPath(dir, "dup-source.aseprite")
+  local src = call("new_sprite", { width = 2, height = 2 }).spriteId
+  call("save", { sprite = src, path = saved })
+  check(snap(src).result.sprite.path == saved, "source has its file")
+  local copy = call("duplicate", { sprite = src })
+  check(copy.name == "dup-source Copy.aseprite", "copy name: " .. tostring(copy.name))
+  check(snap(copy.spriteId).result.sprite.path == nil, "the copy has no file")
+  failsWith(function() call("save", { sprite = copy.spriteId }) end, "pass a path")
+end)
+
 case("snapshot sends the selection's shape only when it is not a plain rectangle", function()
   local id = call("new_sprite", { width = 6, height = 5 }).spriteId
   local sprite = app.activeSprite
