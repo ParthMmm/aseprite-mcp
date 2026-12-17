@@ -247,8 +247,6 @@ export interface SpriteDraft {
   redo: (n?: number) => Promise<void>;
   save: (absPath?: string) => Promise<unknown>;
   changes: () => Promise<ArtistChange[]>;
-  /** A full copy in Aseprite, opened in this session; pending edits commit first. */
-  duplicate: (o?: DuplicateOptions) => Promise<SpriteDraft>;
   /** Closes the sprite in Aseprite without committing or saving; the draft is unusable after. */
   close: (o?: CloseOptions) => Promise<void>;
 }
@@ -256,6 +254,8 @@ export interface SpriteDraft {
 export interface SpriteSession {
   readonly commits: readonly CommitInfo[];
   open: (o?: OpenSpriteOptions) => Promise<SpriteDraft>;
+  /** A full copy in Aseprite of a sprite open in this session; its pending edits commit first. */
+  duplicate: (id: number, o?: DuplicateOptions) => Promise<SpriteDraft>;
   get: (id: number) => SpriteDraft | undefined;
   commitAll: (label?: string) => Promise<void>;
   discarded: () => DiscardedSprite[];
@@ -1951,25 +1951,6 @@ export const createSpriteStore = ({
       return out.toSorted(byLayerThenFrame);
     };
 
-    const duplicate = async (
-      st: { d: DraftState },
-      o: DuplicateOptions = {}
-    ): Promise<SpriteDraft> => {
-      needExtension("duplicate", LIFECYCLE_EXTENSION);
-      checkSpriteName("duplicate", o.name);
-      checkFlag("duplicate({ activate })", o.activate);
-      // The copy starts from what Aseprite holds, so this program's edits go in first.
-      await commitState(st, AUTO_LABEL);
-      const { result } = await link.request("duplicate", {
-        owner,
-        sprite: st.d.sprite.id,
-        ...(o.name !== undefined && { name: o.name }),
-        ...(o.activate === false && { activate: false }),
-      });
-      const id = Number(record("duplicate", result).spriteId);
-      return open({ id });
-    };
-
     const close = async (
       st: { d: DraftState },
       o: CloseOptions = {}
@@ -2021,7 +2002,6 @@ export const createSpriteStore = ({
           pixels: 0,
           sprite: st.d.sprite.id,
         },
-      duplicate: (o) => duplicate(st, o),
       get durations() {
         return st.d.structure.durations;
       },
@@ -2192,6 +2172,28 @@ export const createSpriteStore = ({
       return entry.api;
     };
 
+    const duplicate = async (
+      source: number,
+      o: DuplicateOptions = {}
+    ): Promise<SpriteDraft> => {
+      needExtension("duplicate", LIFECYCLE_EXTENSION);
+      checkSpriteName("duplicate", o.name);
+      checkFlag("duplicate({ activate })", o.activate);
+      const st = states.get(source);
+      if (!st) {
+        throw new Error(`duplicate: sprite ${source} is not open in this program.`);
+      }
+      // The copy starts from what Aseprite holds, so this program's edits go in first.
+      await commitState(st, AUTO_LABEL);
+      const { result } = await link.request("duplicate", {
+        owner,
+        sprite: source,
+        ...(o.name !== undefined && { name: o.name }),
+        ...(o.activate === false && { activate: false }),
+      });
+      return open({ id: Number(record("duplicate", result).spriteId) });
+    };
+
     const commitAll = async (label = AUTO_LABEL): Promise<void> => {
       const entries = [...states.values()];
       const step = async (index: number): Promise<void> => {
@@ -2219,6 +2221,7 @@ export const createSpriteStore = ({
       commitAll,
       commits,
       discarded,
+      duplicate,
       get: (id) => states.get(id)?.api,
       open,
     };
