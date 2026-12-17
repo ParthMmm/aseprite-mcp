@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-17
 
 - Masked drawing. Every Cel drawing method (`map`, `px`, `line`, `rect`, `ellipse`, `fill`, `dither`, `copy`, `recolor`, `shift`, `outline`, `clear`) takes a `mask` option and changes only the pixels inside it: `"alpha"` (this cel's opaque pixels, Aseprite's lock alpha), `"selection"` (the artist's real lasso or magic-wand shape), a `Cel` or `{ layer, frame? }` (that cel's opaque pixels, so a multiply shading layer stays inside the body), or a `Mask`. `px`, `line`, `fill` and `clear` take a new options object as their last argument; `clear({ mask })` also works. Pixels outside the mask keep their value and do not count as changed. Shading, texture and highlight passes no longer spill past the silhouette, and need no per-pixel loop.
 - `c.mask({ color, tolerance, at, contiguous, alpha, invert })` returns a `Mask` `{ mask, count, bounds }`: pixels by colour (OKLab distance; 0 is exact), a magic wand from `at` (contiguous by default), or the opaque pixels.

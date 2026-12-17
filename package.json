@@ -1,6 +1,6 @@
 {
   "name": "aseprite-mcp",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "MCP server that lets an AI agent draw pixel art live in Aseprite by writing JavaScript programs",
   "keywords": [
     "ai-agent",
