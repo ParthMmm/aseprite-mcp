@@ -16,6 +16,7 @@ MCP server that lets an AI agent draw pixel art live in Aseprite. The agent send
 - `src/aseprite-json.ts` - Aseprite's own JSON-array sheet data (`export({ json: "aseprite" })`)
 - `src/raster.ts`, `src/rotsprite.ts`, `src/color.ts` - per-pixel ops (dither, copy transforms, RotSprite free rotation) and OKLCH/hex color math
 - `src/lint.ts` - `s.lint()` checks: stray and semi-alpha pixels, off-palette colours, frame durations and tags
+- `src/mask.ts` - masked drawing: the `mask` option on Cel drawing methods and `c.mask()` selections
 - `src/motion.ts` - `s.motion()` and `s.diff()`: per-frame bbox, centre, area and change counts, animation notes, changed regions
 - `src/files.ts`, `src/library.ts` - Workspace storage (path sandboxing, tokens, views, backups, palettes) and saved libraries
 - `src/tailnet.ts` - Tailscale Serve and address discovery

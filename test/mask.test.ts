@@ -85,6 +85,25 @@ test("a { layer } mask keeps a shade layer inside the body; a Cel handle works t
   });
 });
 
+test("a { layer } mask reads the drawing cel's frame unless frame is given", async () => {
+  const { run } = await setup();
+  const r = pass(
+    await run(`${BODY}
+      s.setFrames(2)
+      s.layer("shade")
+      const one = s.cel("Layer 1", 1)
+      one.clear()
+      one.px([[0, 0, P.r]])
+      const sh = s.cel("shade", 1)
+      const same = sh.rect([0, 0, 6, 4], P.k, { fill: true, mask: { layer: "Layer 1" } })
+      sh.clear()
+      const first = sh.rect([0, 0, 6, 4], P.k, { fill: true, mask: { layer: "Layer 1", frame: 0 } })
+      return { same, first }
+    `)
+  );
+  assert.deepEqual(r.value, { first: 5, same: 1 });
+});
+
 test('"selection" clips to the lasso shape; rect: "selection" fills the shape, not its bounding rect', async () => {
   const { link, run } = await setup();
   pass(await run(`await sprite({ new: [6, 4] })`));
@@ -102,13 +121,17 @@ test('"selection" clips to the lasso shape; rect: "selection" fills the shape, n
       const filled = c.rect("selection", P.b, { fill: true })
       const shape = c.read({ palette: P }).rows
       const cleared = c.clear("selection")
-      return { n, masked, filled, shape, cleared }
+      c.rect([1, 0, 3, 3], P.r, { fill: true })
+      const moved = c.shift(0, 1, { rect: "selection" })
+      return { n, masked, filled, shape, cleared, moved, after: c.read({ palette: P }).rows }
     `)
   );
   assert.deepEqual(r.value, {
+    after: ["", ".rrr", ".rrr", ".rrr"],
     cleared: 6,
     filled: 6,
     masked: [".r", ".rr", ".rrr", ""],
+    moved: 6,
     n: 6,
     shape: [".b", ".bb", ".bbb", ""],
   });
@@ -216,14 +239,16 @@ test("masked shift, copy, px, map, dither, outline and recolor count only pixels
       fx.clear({ mask: keep })
       const dither = fx.dither([0, 0, 6, 4], P.k, P.g, { ratio: 0, mask: keep })
       const recolor = fx.recolor({ "#000000": "#0000ff" }, { mask: { layer: "fx" }, rect: [0, 0, 2, 4] })
+      const ellipse = fx.ellipse([0, 0, 6, 4], P.g, { fill: true, mask: keep })
       const outline = c.outline(P.k, { mode: "outside", mask: "alpha" })
-      return { copy, copied, shift, shifted, px, map, dither, recolor, outline }
+      return { copy, copied, shift, shifted, px, map, dither, recolor, ellipse, outline }
     `)
   );
   assert.deepEqual(r.value, {
     copied: ["", "..r", "..r", ""],
     copy: 2,
     dither: 5,
+    ellipse: 5,
     map: 4,
     outline: 0,
     px: 1,

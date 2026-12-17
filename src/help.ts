@@ -132,8 +132,8 @@ const TOPICS: Record<HelpTopic, string> = {
   undo, redo, setPalette and setColorMode re-read the sprite, so changes() then misses artist edits made
   before them. Call s.changes() first if you need those edits.
 - "this part" or "here": the artist's selection is s.selection(); pass rect: "selection" to any method.
-  Both use the selection's bounding rect, but clear, dither, recolor, outline, shift and rect with fill also keep
-  to its exact shape, and mask: "selection" clips any drawing call to it (help("maps")).
+  Both use the selection's bounding rect, but clear, dither, recolor, outline and rect with fill also keep to
+  its exact shape, and mask: "selection" clips any drawing call to it (help("maps")).
   s.selection({ mask: true }) returns { rect, rows } with the exact shape of a lasso or magic-wand selection: one
   string per row of rect, "#" selected and "." not; null when nothing is selected. The shape and
   selection({ mask: true }) need extension 0.5.0; older extensions use the bounding rect.
@@ -320,7 +320,8 @@ const TOPICS: Record<HelpTopic, string> = {
   mask: "alpha": only where this cel already has a pixel (alpha > 0), like Aseprite's lock alpha.
   mask: "selection": the artist's selection with its exact lasso or magic-wand shape.
   mask: a Cel or { layer: "body", frame? }: only where that cel has a pixel; frame defaults to this cel's frame.
-  mask: a Mask from c.mask(). fill floods only through pixels inside the mask.
+  mask: a Mask from c.mask(). fill floods only through pixels inside the mask. With shift or copy, pixels that
+  land outside the mask are dropped.
 - c.mask(o) selects pixels of the cel and returns a Mask { mask, count, bounds }; pass it whole as mask. It holds
   the cel as it is now and works only on a canvas of the same size in this program.
   { color: "#b13e53", tolerance: 0.05 }: pixels within that OKLab distance of the colour or of any in a list

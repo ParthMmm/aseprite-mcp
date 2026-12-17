@@ -881,11 +881,11 @@ const celHandle = (
     },
     shift: (dx, dy, o) => {
       checkOptions("shift", o, MASKED.shift);
+      // rect: "selection" moves the bounding rect: clipping a move to the shape would lose the pixels that leave it.
       return draw(
         "shift",
         (c) => R.shift(c, dx, dy, { ...o, rect: rectIn(draft, o) }),
-        o,
-        o?.rect
+        o
       );
     },
     sprite: draft.id,
