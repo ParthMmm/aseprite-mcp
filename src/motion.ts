@@ -134,7 +134,7 @@ const shapeOf = (cv: Canvas, bounds: Bounds): Shape => {
 };
 
 const median = (values: readonly number[]): number => {
-  const s = [...values].sort((a, b) => a - b);
+  const s = values.toSorted((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 };
@@ -177,7 +177,8 @@ const easingNotes = (
   const flush = (): void => {
     if (run.length + 1 >= EASING_MIN_FRAMES) {
       const from = frames[run[0].k - 1].f;
-      const to = frames[run[run.length - 1].k].f;
+      // Steps in a run are consecutive, so the last one ends run.length frames after the first starts.
+      const to = frames[run[0].k - 1 + run.length].f;
       const mean = run.reduce((sum, s) => sum + s.len, 0) / run.length;
       notes.push(
         `Frames ${from}-${to}: the centre moves ${mean.toFixed(1)} px every frame; constant spacing reads as no easing.`
@@ -386,7 +387,7 @@ const pictureOf =
       return draft.flatten(f);
     }
     if (typeof layer !== "string") {
-      throw new Error(
+      throw new TypeError(
         `${label}: layer must be a layer path such as "body", got ${JSON.stringify(layer)}.`
       );
     }
