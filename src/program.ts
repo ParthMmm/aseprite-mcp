@@ -162,7 +162,7 @@ export interface CelHandle {
 /** What view({ compare }) draws next to this sprite: another sprite, a loaded image, or another frame. */
 interface CompareRef {
   sprite?: number;
-  /** A Sprite handle crosses as its plain fields, so its id stands for { sprite: id }. */
+  /** A Sprite handle's id stands for { sprite: id }. */
   id?: number;
   image?: number;
   frame?: number;
@@ -497,11 +497,18 @@ const compareWith = (
   r: R.Rect | null
 ): R.Canvas => {
   const crop = (cv: R.Canvas) => (r ? R.crop(cv, r) : cv);
-  if (ref?.image !== undefined) {
-    return compareImage(run.loaded[ref.image], draft, r);
+  // A Sprite handle arrives with its methods, so its frame() is a function: read number fields only.
+  const field = (key: keyof CompareRef): number | undefined => {
+    const v: unknown = ref?.[key];
+    return typeof v === "number" ? v : undefined;
+  };
+  const image = field("image");
+  if (image !== undefined) {
+    return compareImage(run.loaded[image], draft, r);
   }
-  const id = ref?.sprite ?? ref?.id;
-  if (id === undefined && ref?.frame === undefined) {
+  const id = field("sprite") ?? field("id");
+  const ownFrame = field("frame");
+  if (id === undefined && ownFrame === undefined) {
     throw new Error(
       "view: compare takes { sprite: id, frame? }, an image from image(path), or { frame: n }."
     );
@@ -512,7 +519,7 @@ const compareWith = (
       `view: compare sprite ${id} is not open in this program; call sprite({ id: ${id} }) first.`
     );
   }
-  const f = ref?.frame ?? frame;
+  const f = ownFrame ?? frame;
   const m = other.frames();
   if (!Number.isInteger(f) || f < 0 || f >= m) {
     throw new Error(

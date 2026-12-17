@@ -128,9 +128,10 @@ test("12-frame animation commits one undo step; undo restores one frame", async 
     "frame 3 shifted 3 px right"
   );
   assert.deepEqual(pixel(cel(link, id, "Layer 1", 3), 16, 2, 2), [0, 0, 0, 0]);
+  // A contact sheet: 12 frames in 4 columns with 4 px gaps.
   assert.equal(
     (rOk.value as { strip: { width: number } }).strip.width,
-    12 * 16 + 11
+    4 * 16 + 5 * 4
   );
 
   const u = await run(
