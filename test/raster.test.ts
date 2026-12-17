@@ -538,11 +538,12 @@ test("method picks the sampler: rotsprite and nearest give different pixels", ()
   );
 });
 
+const turnedSword = (rotate: number) =>
+  R.read(R.transform(sword(), { rotate }), { palette: SWORD_PALETTE }).rows;
+
 test("rotsprite turns the sword with an unbroken outline", () => {
-  const at = (rotate: number) =>
-    R.read(R.transform(sword(), { rotate }), { palette: SWORD_PALETTE }).rows;
   // 16x5 at 30 degrees: a 17x13 box; rows 0-1 and 11-12 are empty.
-  assert.deepEqual(at(30).slice(2, 11), [
+  assert.deepEqual(turnedSword(30).slice(2, 11), [
     "..k.kk",
     "..kbyy",
     "...kyk",
@@ -553,7 +554,7 @@ test("rotsprite turns the sword with an unbroken outline", () => {
     "...........kkgk",
     "..............k",
   ]);
-  assert.deepEqual(at(45).slice(2, 13), [
+  assert.deepEqual(turnedSword(45).slice(2, 13), [
     "..kk.k",
     "..kbyk",
     "...yyk",
