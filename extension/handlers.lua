@@ -1,6 +1,6 @@
 -- The commands the daemon sends. Pixels cross only as Image.bytes strings: full-canvas, in the sprite's mode.
 
-local M = { VERSION = "0.4.0" }
+local M = { VERSION = "0.5.0" }
 
 local STRUCTURE = "\0structure:"
 
@@ -149,15 +149,71 @@ local function spriteInfo(sprite)
   return { spriteId = spriteId(sprite), name = nameOf(sprite), width = sprite.width, height = sprite.height }
 end
 
+-- sprite id -> the daemon instance that made the sprite (new_sprite, duplicate). Ids are never reused while the
+-- extension runs, and a restarted daemon sends a new owner, so close only skips the unsaved check for its own sprites.
+local owners = {}
+
+local function checkName(name)
+  if name == nil then return end
+  if type(name) ~= "string" or name == "" or name:find("[/\\]") then
+    fail("A sprite name must be a file name without a folder, got '" .. tostring(name) .. "'.")
+  end
+end
+
+-- Creates a sprite with `make`, which Aseprite makes active; activate = false gives the artist's sprite back.
+local function created(args, make)
+  checkName(args.name)
+  local active = app.activeSprite
+  local sprite = make()
+  if args.name ~= nil then sprite.filename = args.name end
+  if args.activate == false and active then app.activeSprite = active end
+  local info = spriteInfo(sprite)
+  if type(args.owner) == "string" then owners[info.spriteId] = args.owner end
+  info.sprite = true
+  return info
+end
+
 local handlers = {}
 
 function handlers.new_sprite(args)
   local mode = MODES[args.colorMode or "rgb"] or fail("Unknown colour mode '" .. tostring(args.colorMode) .. "'.")
-  local sprite = Sprite(args.width, args.height, mode)
-  app.activeSprite = sprite
-  local info = spriteInfo(sprite)
-  info.sprite = true
-  return info
+  return created(args, function()
+    local sprite = Sprite(args.width, args.height, mode)
+    app.activeSprite = sprite
+    return sprite
+  end)
+end
+
+-- Aseprite's own exact copy: layers, groups, frames, tags, slices, palette, cels and their properties. The copy
+-- is named like Aseprite's Duplicate Sprite ("hero Copy.aseprite") and has no file until it is saved.
+function handlers.duplicate(args)
+  local source = resolve(args.sprite)
+  return created(args, function()
+    local sprite = Sprite(source)
+    if args.name == nil then
+      local name = nameOf(source)
+      local title, ext = name:match("^(.*)(%.[^.]*)$")
+      sprite.filename = (title or name) .. " Copy" .. (ext or "")
+    end
+    return sprite
+  end)
+end
+
+-- Sprite:close() never asks to save. A sprite with unsaved changes, or with edits the daemon has not committed
+-- (pending), closes only when this daemon made it or the daemon passes discard.
+function handlers.close(args)
+  if args.sprite == nil then fail("close needs a sprite id.") end
+  local sprite = resolve(args.sprite)
+  local id = spriteId(sprite)
+  local owned = type(args.owner) == "string" and owners[id] == args.owner
+  if (sprite.isModified or args.pending) and not owned and not args.discard then
+    local what = sprite.isModified and "unsaved changes" or "uncommitted edits"
+    fail("close: '" .. nameOf(sprite) .. "' has " .. what .. ". Save it first, or pass { discard: true } to lose them.")
+  end
+  sprite:close()
+  owners[id] = nil
+  openSprites()
+  return { closed = id }
 end
 
 function handlers.open(args)
@@ -216,6 +272,20 @@ function handlers.history(args)
   local steps = args.steps or 1
   for _ = 1, steps do step() end
   return { done = action, steps = steps }
+end
+
+-- The selection's shape as rows over its bounds ("#" selected, "." not), or nil for a plain rectangle.
+local function selectionMask(sel)
+  local b = sel.bounds
+  local outside = Selection(b)
+  outside:subtract(sel)
+  if outside.isEmpty then return nil end
+  local rows, row = {}, {}
+  for y = b.y, b.y + b.height - 1 do
+    for x = b.x, b.x + b.width - 1 do row[x - b.x + 1] = sel:contains(x, y) and "#" or "." end
+    rows[#rows + 1] = table.concat(row)
+  end
+  return rows
 end
 
 function handlers.snapshot(args)
@@ -291,6 +361,7 @@ function handlers.snapshot(args)
   if not sprite.selection.isEmpty then
     local b = sprite.selection.bounds
     result.selection = { b.x, b.y, b.width, b.height }
+    result.selectionMask = selectionMask(sprite.selection)
   end
   return result, blobs
 end
