@@ -948,6 +948,143 @@ case("snapshot sends the selection's shape only when it is not a plain rectangle
   check(none.selection == nil and none.selectionMask == nil, "no selection")
 end)
 
+case("snapshot reports layer kinds and flags, layer and cel user data, cel opacity and z-index, and tag repeats", function()
+  local id = call("new_sprite", { width = 2, height = 1 }).spriteId
+  local sprite = app.activeSprite
+  sprite:newEmptyFrame(2)
+  local body = sprite.layers[1]
+  body.name = "body"
+  body.color = Color { r = 255, g = 0, b = 0, a = 255 }
+  body.data = "layer-data"
+  local cel = sprite:newCel(body, 1)
+  cel.image:putPixel(0, 0, Color { r = 0, g = 255, b = 0, a = 255 })
+  cel.opacity, cel.zIndex, cel.data = 128, 2, "event:Hit"
+  cel.color = Color { r = 0, g = 0, b = 255, a = 255 }
+  local plain = sprite:newCel(body, 2)
+  plain.image:putPixel(1, 0, Color { r = 0, g = 255, b = 0, a = 255 })
+  app.command.NewLayer { reference = true, name = "ref" }
+  app.command.NewLayer { tilemap = true, name = "tiles" }
+  local locked = sprite:newLayer()
+  locked.name = "locked"
+  locked.isEditable = false
+  local tag = sprite:newTag(1, 2)
+  tag.name, tag.repeats = "attack", 3
+  local s = snap(id).result
+  local byPath = {}
+  for _, l in ipairs(s.layers) do byPath[l.path] = l end
+  check(byPath.body.color == "#ff0000ff" and byPath.body.data == "layer-data", "layer user data")
+  check(byPath.body.locked == nil and byPath.body.reference == nil, "unset flags are left out")
+  check(byPath.ref.reference == true and byPath.tiles.tilemap == true and byPath.locked.locked == true, "flags")
+  local cels = {}
+  for _, c in ipairs(s.cels) do cels[c.layer .. "@" .. c.frame] = c end
+  local c0, c1 = cels["body@0"], cels["body@1"]
+  check(c0.opacity == 128 and c0.z == 2 and c0.data == "event:Hit" and c0.color == "#0000ffff", "cel props")
+  check(c1.opacity == nil and c1.z == nil and c1.data == nil and c1.color == nil, "default props are left out")
+  check(s.tags[1].repeats == 3, "tag repeats")
+  app.activeLayer = body
+  app.command.BackgroundFromLayer()
+  local bg = false
+  for _, l in ipairs(snap(id).result.layers) do bg = bg or l.background == true end
+  check(bg, "background flag")
+end)
+
+case("commit sets tag colour, repeats, rename and remove, layer lock and user data, and cel props after the writes, as one undo step", function()
+  local id = call("new_sprite", { width = 2, height = 1 }).spriteId
+  local sprite = app.activeSprite
+  sprite:newEmptyFrame(2)
+  local old = sprite:newTag(2, 2)
+  old.name = "gone"
+  local before = snap(id)
+  local px = rgbaCanvas(2, 1, { { 0, 0, RED } })
+  local r = call("commit", {
+    sprite = id, label = "meta",
+    ops = {
+      { op = "layer.add", path = "top" },
+      { op = "layer.set", path = "Layer 1", locked = true, color = "#112233ff", data = "body" },
+      { op = "tag.set", name = "walk", from = 0, to = 1, direction = "forward", color = "#ff0000ff", repeats = 2 },
+      { op = "tag.set", name = "walk", from = 0, to = 1, direction = "forward", rename = "run" },
+      { op = "tag.remove", name = "gone" },
+    },
+    writes = { { layer = "top", frame = 0, next = 0 }, { layer = "Layer 1", frame = 1, next = 0 } },
+    props = { { layer = "top", frame = 0, opacity = 100, z = -1, data = "event:Step", color = "#00ff00ff" } },
+  }, { px })
+  check(r.applied, "applied: " .. tostring(r.message))
+  local s = snap(id).result
+  same(s.tags, { { name = "run", from = 0, to = 1, direction = "forward", color = "#ff0000ff", repeats = 2 } }, "tags")
+  local l1
+  for _, l in ipairs(s.layers) do if l.path == "Layer 1" then l1 = l end end
+  check(l1.locked == true and l1.color == "#112233ff" and l1.data == "body", "layer set")
+  check(celBytes(snap(id), "Layer 1", 1) == px, "a write lands on a layer the same commit locks")
+  local c
+  for _, x in ipairs(s.cels) do if x.layer == "top" then c = x end end
+  check(c.layer == "top" and c.opacity == 100 and c.z == -1 and c.data == "event:Step" and c.color == "#00ff00ff", "cel props")
+  call("history", { action = "undo", steps = 1 })
+  same(snap(id), before, "one undo restores everything")
+  local miss = call("commit", {
+    sprite = id, label = "x", ops = {}, writes = {}, props = { { layer = "Layer 1", frame = 1, z = 1 } },
+  })
+  check(miss.applied == false and miss.reason == "structure" and miss.message:find("has no pixels", 1, true), "props on a missing cel")
+  local clear = call("commit", {
+    sprite = id, label = "x", ops = { { op = "layer.set", path = "Layer 1", color = "#00000000", data = "" } }, writes = {},
+  })
+  check(clear.applied, "clear applied")
+  check(snap(id).result.layers[1].color == nil, "#00000000 clears the colour")
+end)
+
+-- Aseprite's render order for cel z-index and cel opacity, one 1x1 pixel per scenario: four half-alpha layers
+-- (L2 and L3 inside group G when spec.group), compared with the daemon's composite in Node.
+local ZORDER = {
+  { name = "flat" },
+  { name = "L1 z1", z = { 1 } },
+  { name = "L1 z3", z = { 3 } },
+  { name = "L4 z-1", z = { [4] = -1 } },
+  { name = "L2 z1, L3 z-1", z = { [2] = 1, [3] = -1 } },
+  { name = "hidden L2 keeps its place", z = { 2 }, hide = { [2] = true } },
+  { name = "group takes a place before its children", group = true, z = { 2 } },
+  { name = "group z4", group = true, z = { 4 } },
+  { name = "hidden group", group = true, hideGroup = true, z = { 3 } },
+  { name = "cel opacity times layer opacity", celOpacity = { 100, [3] = 128 }, layerOpacity = { [3] = 200 } },
+}
+local ZCOLORS = { { 255, 0, 0, 128 }, { 0, 255, 0, 128 }, { 0, 0, 255, 128 }, { 255, 255, 0, 128 } }
+
+local function zorderFixture()
+  local out = {}
+  for _, spec in ipairs(ZORDER) do
+    local sprite = Sprite(1, 1)
+    local L = { sprite.layers[1] }
+    for i = 2, 4 do L[i] = sprite:newLayer() end
+    for i = 1, 4 do L[i].name = "L" .. i end
+    if spec.group then
+      local g = sprite:newGroup()
+      g.name = "G"
+      -- One at a time: each goes on top inside the group, so L2 stays below L3.
+      L[2].parent = g
+      L[3].parent = g
+      g.stackIndex = 2
+      g.isVisible = not spec.hideGroup
+    end
+    -- Full lists, so the JSON has plain arrays.
+    local full = { name = spec.name, group = spec.group == true, hideGroup = spec.hideGroup == true,
+      z = {}, celOpacity = {}, layerOpacity = {}, visible = {} }
+    for i = 1, 4 do
+      full.z[i] = (spec.z or {})[i] or 0
+      full.celOpacity[i] = (spec.celOpacity or {})[i] or 255
+      full.layerOpacity[i] = (spec.layerOpacity or {})[i] or 255
+      full.visible[i] = not (spec.hide or {})[i]
+      local c = sprite:newCel(L[i], 1)
+      c.image:putPixel(0, 0, Color { r = ZCOLORS[i][1], g = ZCOLORS[i][2], b = ZCOLORS[i][3], a = ZCOLORS[i][4] })
+      c.zIndex, c.opacity = full.z[i], full.celOpacity[i]
+      L[i].opacity, L[i].isVisible = full.layerOpacity[i], full.visible[i]
+    end
+    local flat = Image(sprite.spec)
+    flat:drawSprite(sprite, 1)
+    local px = Color(flat:getPixel(0, 0))
+    out[#out + 1] = { spec = full, rgba = { px.red, px.green, px.blue, px.alpha } }
+    sprite:close()
+  end
+  return { colors = ZCOLORS, cases = out }
+end
+
 for _, c in ipairs(cases) do
   local ok, err = pcall(c.fn)
   results[#results + 1] = { name = c.name, ok = ok, error = ok and "" or tostring(err) }
@@ -969,5 +1106,6 @@ out:write(wire.encode({
   hmac = sha256.hmacHex("token-1234567890abcd", "client|a|b"),
   hmacLongKey = sha256.hmacHex(string.rep("k", 100), "server|b|a"),
   blend = blendFixture(),
+  zorder = zorderFixture(),
 }))
 out:close()

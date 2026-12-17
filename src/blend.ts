@@ -62,7 +62,7 @@ const blue = (p: Pixel): number => (p >>> 16) & 255;
 const alpha = (p: Pixel): number => p >>> 24;
 
 /** pixman MUL_UN8: a * b / 255, rounded; arithmetic shifts keep its rounding for negative a. */
-const mul = (a: number, b: number): number => {
+export const mul = (a: number, b: number): number => {
   const t = a * b + 128;
   return ((t >> 8) + t) >> 8;
 };

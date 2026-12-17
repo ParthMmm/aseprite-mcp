@@ -35,9 +35,26 @@ interface BlendFixture {
   grouped: number[];
 }
 
+interface ZorderFixture {
+  colors: number[][];
+  cases: {
+    spec: {
+      name: string;
+      group: boolean;
+      hideGroup: boolean;
+      z: number[];
+      celOpacity: number[];
+      layerOpacity: number[];
+      visible: boolean[];
+    };
+    rgba: number[];
+  }[];
+}
+
 interface LuaResult {
   cases: { name: string; ok: boolean; error?: string }[];
   blend?: BlendFixture;
+  zorder?: ZorderFixture;
   [key: string]: unknown;
 }
 
@@ -158,6 +175,46 @@ describe("extension handlers in Aseprite", { skip }, () => {
       }
     }
     assert.equal(worst, 0, `max channel difference ${worst}`);
+  });
+
+  test("views draw cel z-index and cel opacity in Aseprite's order", async () => {
+    const f = result.zorder as ZorderFixture;
+    assert.ok(f.cases.length >= 10);
+    const check = async ({ spec, rgba }: ZorderFixture["cases"][number]) => {
+      const store = createSpriteStore({
+        draftBytes: 64 * 1024 * 1024,
+        link: createFakeLink({ extension: "0.6.0" }),
+      });
+      const d = await store.openSession().open({ new: [1, 1] });
+      d.layer("Layer 1", { rename: "L1" });
+      const paths = spec.group
+        ? ["L1", "G/L2", "G/L3", "L4"]
+        : ["L1", "L2", "L3", "L4"];
+      if (spec.group) {
+        d.layer("G", { group: true });
+      }
+      for (const p of paths.slice(1)) {
+        d.layer(p);
+      }
+      for (const [i, p] of paths.entries()) {
+        d.writable(p, 0).set(f.colors[i]);
+        d.layer(p, {
+          opacity: spec.layerOpacity[i],
+          visible: spec.visible[i],
+        });
+        d.celProps(p, 0, { opacity: spec.celOpacity[i], z: spec.z[i] });
+      }
+      if (spec.hideGroup) {
+        d.layer("G", { visible: false });
+      }
+      assert.deepEqual(
+        d.layers(),
+        spec.group ? ["L1", "G/L2", "G/L3", "G", "L4"] : paths,
+        spec.name
+      );
+      assert.deepEqual([...d.flatten(0).data], rgba, spec.name);
+    };
+    await Promise.all(f.cases.map(check));
   });
 
   test("Node decodes the binary frame Lua encoded", () => {

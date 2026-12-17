@@ -65,21 +65,26 @@ import {
   tileCanvas,
 } from "./render.ts";
 import {
+  CEL_OPTIONS,
   CLOSE_OPTIONS,
   createSpriteStore,
   DUPLICATE_OPTIONS,
   FRAME_OPTIONS,
   LAYER_OPTIONS,
   QUANTIZE_OPTIONS,
+  TAG_OPTIONS,
 } from "./session.ts";
 import type {
   ArtistChange,
+  CelOptions,
+  CelProps,
   CloseOptions,
   CommitInfo,
   DiscardedSprite,
   Dither,
   DuplicateOptions,
   FrameOptions,
+  LayerInfo,
   LayerOptions,
   QuantizeOptions,
   QuantizeResult,
@@ -88,7 +93,7 @@ import type {
   SpriteSession,
   SpriteSummary,
   Tag,
-  TagDirection,
+  TagOptions,
 } from "./session.ts";
 import { SLICE_OPTIONS } from "./slices.ts";
 import type { Slice, SliceOptions } from "./slices.ts";
@@ -278,7 +283,7 @@ const exportParts = (
       return only === undefined;
     };
     parts = info
-      .filter((l) => !l.group && shown(l.path))
+      .filter((l) => l.kind === "image" && shown(l.path))
       .map((l) => ({ name: l.path, only: [l.path] }));
   }
   if (parts.length === 0) {
@@ -327,6 +332,8 @@ export interface CelHandle {
   px: (points: R.Point[], o?: MaskOption) => number;
   bounds: () => R.Rect | null;
   read: (o?: WithRect<R.ReadOptions>) => R.PixelRows;
+  /** Sets opacity, z-index and user data; returns the cel's properties. No argument only reads them. */
+  set: (o?: CelOptions) => CelProps;
   recolor: (
     mapping: Record<string, string>,
     o?: Masked<WithRect<R.RectOptions>>
@@ -408,10 +415,12 @@ export interface SetPaletteOptions {
 const SET_PALETTE_OPTIONS = {
   remap: true,
 } satisfies OptionKeys<SetPaletteOptions>;
-export interface TagOptions {
-  direction?: TagDirection;
+export interface LayersOptions {
+  info?: boolean;
 }
-const TAG_OPTIONS = { direction: true } satisfies OptionKeys<TagOptions>;
+const LAYERS_OPTIONS = { info: true } satisfies OptionKeys<LayersOptions>;
+/** A layer as s.layers({ info: true }) lists it. */
+export type LayerSummary = Omit<LayerInfo, "cels" | "group">;
 
 export interface ViewResult {
   path: string;
@@ -446,8 +455,11 @@ const COLORS_OPTIONS = {
   layer: true,
 } satisfies OptionKeys<ColorsOptions>;
 
-/** A tag as s.tags() lists it; color is null until Aseprite reports one. */
-export type TagInfo = Omit<Tag, "color"> & { color: string | null };
+/** A tag as s.tags() lists it; color is null until Aseprite reports one; repeats 0 plays forever. */
+export type TagInfo = Omit<Tag, "color" | "repeats"> & {
+  color: string | null;
+  repeats: number;
+};
 
 export interface SpriteHandle {
   id: number;
@@ -468,7 +480,7 @@ export interface SpriteHandle {
   frame: (index: number, o?: FrameOptions) => void;
   frames: () => number;
   layer: (name: string, o?: LayerOptions) => void;
-  layers: () => string[];
+  layers: (o?: LayersOptions) => string[] | LayerSummary[];
   lint: (o?: LintOptions) => LintResult;
   motion: (o?: WithRect<MotionOptions>) => MotionResult;
   palette: () => string[];
@@ -493,7 +505,12 @@ export interface SpriteHandle {
     colors: readonly string[] | PaletteFromArt,
     o?: SetPaletteOptions
   ) => Promise<string[]>;
-  tag: (name: string, from: number, to: number, o?: TagOptions) => void;
+  tag: (
+    name: string,
+    from?: number | TagOptions,
+    to?: number,
+    o?: TagOptions
+  ) => void;
   tags: () => TagInfo[];
   undo: (n?: number) => Promise<void>;
   view: (o?: ViewOptions) => Promise<ViewResult>;
@@ -1030,6 +1047,10 @@ const celHandle = (
         o?.fill ? r : undefined
       );
     },
+    set: (o) => {
+      checkOptions("set", o, CEL_OPTIONS);
+      return draft.celProps(layer, frame, o ?? {});
+    },
     shift: (dx, dy, o) => {
       checkOptions("shift", o, MASKED.shift);
       // rect: "selection" moves the bounding rect: clipping a move to the shape would lose the pixels that leave it.
@@ -1399,7 +1420,15 @@ export const createRuntime = ({
         checkOptions("layer", o, LAYER_OPTIONS);
         draft.layer(layerName, o ?? {});
       },
-      layers: () => draft.layers(),
+      layers: (o) => {
+        checkOptions("layers", o, LAYERS_OPTIONS);
+        if (!o?.info) {
+          return draft.layers();
+        }
+        return draft
+          .layerInfo()
+          .map(({ cels: _cels, group: _group, ...l }) => l);
+      },
       lint: (o) => {
         checkOptions("lint", o, LINT_OPTIONS);
         const info = draft.layerInfo();
@@ -1504,17 +1533,26 @@ export const createRuntime = ({
       },
       slices: () => draft.slices(),
       tag: (tagName, from, to, o) => {
+        // s.tag(name, o) changes a tag that exists without naming its frames again.
+        if (from !== undefined && typeof from !== "number") {
+          checkOptions("tag", from, TAG_OPTIONS);
+          draft.tag(tagName, undefined, undefined, from);
+          return;
+        }
         checkOptions("tag", o, TAG_OPTIONS);
         draft.tag(tagName, from, to, o ?? {});
       },
       tags: () =>
-        draft.tags.map(({ name: tagName, from, to, direction, color }) => ({
-          color: color ?? null,
-          direction,
-          from,
-          name: tagName,
-          to,
-        })),
+        draft.tags.map(
+          ({ name: tagName, from, to, direction, color, repeats }) => ({
+            color: color ?? null,
+            direction,
+            from,
+            name: tagName,
+            repeats: repeats ?? 0,
+            to,
+          })
+        ),
       undo: (n) => draft.undo(n),
       view: (o) => view(run, draft, o),
       width,

@@ -14,15 +14,15 @@ use(name): void  // top-level use("style") loads a saved library; help("lib")
 help(topic?): string  // maps, animation, layers, critique, lint, view, conflicts, files, export, lib, palette
 
 Sprite { id, name, width, height, colorMode
-  layers(): string[]  // paths, bottom to top; "group/child"
+  layers(o?: { info? }): string[]  // bottom to top; info: flags
   frames(): number; selection(o?: { mask? }): Rect | { rect, rows } | null
   duplicate(o?: { name?, activate? }): Promise<Sprite>; close(o?: { discard? })  // help("files")
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
-  layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), blend?, rename?, remove?, recursive? }): void  // new name = new layer; help("layers")
+  layer(name, o?: { below?, parent?, group?, visible?, opacity?, blend?, locked?, color?, data?, rename?, remove?, recursive? })  // help("layers")
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
   frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert: empty frames before i
-  tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
-  slice(name, o?: { bounds?, center?, pivot?: [x, y], color?, data?, rename?, remove? }): void; slices(): Slice[]  // help("export")
+  tag(name, from?, to?, o?: { direction?, color?, repeats?, rename?, remove? })
+  slice(name, o?: { bounds?, center?, pivot?, color?, data?, rename?, remove? }); slices()  // help("export")
   lint(o?: { frame?, layer?, checks?, palette?, tiles?, fix? }): { total, counts, issues }  // help("lint")
   tags(); durations(); motion(o?); read(o?); diff({ frame, to })  // help("animation")
   view(o?: { frame?: n | "all" | tag | [from, to]; columns?; labels?; compare?; rect?; scale?; critique?; background?; grid?; rulers?; onion?; tile? }): Promise<{ path, width, height }>
@@ -36,6 +36,7 @@ Sprite { id, name, width, height, colorMode
   save(nameOrPath?): Promise<{ path, url? }>  // "slime" -> sprites folder; help("files")
   export(name, o?: { scale?, tag?, gif?, json?: "aseprite", split?, trim?, ... }): Promise<{ sheet?, json?, gif?, parts? }> }
 Cel { layer, frame
+  set(o?: { opacity?, z?, color?, data? }): props  // help("layers")
   map(palette, rows, o?: { x?, y?, flip?: "h"|"v"|"hv" }): number  // one char per pixel; "." and " " skip; "#00000000" erases
   px(points: [x, y, color][]): number; line(x0, y0, x1, y1, color, o?: { slope? }): number
   rect(r, color, o?: { fill? }): number; ellipse(r, color, o?: { fill? }): number; fill(x, y, color): number
@@ -89,7 +90,12 @@ const TOPICS: Record<HelpTopic, string> = {
 - for (const c of s.cels("body")) c.shift(0, c.frame % 2) moves one layer per frame; copy(), map() with x/y,
   and recolor() work the same way per cel.
 - Put parts that move independently (head, arm, effect) on their own layer: s.layer("arm") creates it.
-- s.tag("run", 0, 7, { direction: "pingpong" }) names a frame range. "pingpong_reverse" needs extension 0.4.0.
+- s.tag("run", 0, 7, { direction: "pingpong" }) names a frame range. direction is "forward" (default), "reverse",
+  "pingpong" or "pingpong_reverse"; "pingpong_reverse" needs extension 0.4.0.
+  s.tag("attack", 0, 3, { repeats: 1, color: "#d04040" }): repeats is how many times the tag plays (0, the default,
+  plays forever; engines read it, e.g. an attack that plays once). s.tag(name, o) changes a tag that exists without
+  its frames: s.tag("attack", { rename: "slash" }), s.tag("old", { remove: true }). Options left out keep their
+  value. color, repeats, rename and remove need extension 0.6.0.
 - s.frame(2, { insert: 1 }) puts one empty frame before frame 2; later frames, their cels and tags move up by one.
   s.frame(2, { remove: true }) deletes frame 2; s.frame(0, { moveTo: 3 }) moves frame 0 so it becomes frame 3;
   s.frame(1, { duration: 200 }) sets one frame's duration. With insert, duration applies to the new frames.
@@ -97,7 +103,7 @@ const TOPICS: Record<HelpTopic, string> = {
   frames are all removed is deleted. moveTo is a remove then an insert, so a moved cel loses its links to other
   frames. Check s.tags() and fix with s.tag().
 - Check your work as text. These include edits staged earlier in the same program:
-  s.tags() lists { name, from, to, direction, color } (color is null until Aseprite reports one);
+  s.tags() lists { name, from, to, direction, color, repeats } (color is null until Aseprite reports one);
   s.durations() lists each frame's duration in ms.
 - s.motion({ tag?, layer?, rect? }) returns { frames, notes }: one row per frame of the tag (default all frames) with
   f, ms, bbox ([x, y, w, h] of the opaque pixels, or null), center (their mean position), area (opaque pixel count),
@@ -180,6 +186,8 @@ const TOPICS: Record<HelpTopic, string> = {
 - json: "aseprite" writes Aseprite's own json-array data instead, for game engines: frames ({ filename, frame,
   sourceSize, duration, ... }) and meta { frameTags, layers, slices, size, scale: "1" }. Slice bounds, center and
   pivot are multiplied by scale. Like Aseprite, frameTags keep sprite frame numbers even with tag. Needs extension 0.4.0.
+  Like Aseprite, tags carry repeat (a string, only when not 0) and color; layers carry color and data when set, and
+  cels: { frame, opacity, zIndex, color, data } for each cel with user data or a z-index.
   meta.version lacks the build suffix Aseprite adds ("1.3.18.6", not "1.3.18.6-x64").
 - Slices: s.slice("button", { bounds: [0, 0, 16, 8], center: [3, 3, 10, 2], pivot: [8, 8], color: "#0080ff", data: "ui" })
   creates the slice or changes the given fields. center (the 9-patch middle) and pivot are relative to bounds; center
@@ -247,7 +255,17 @@ const TOPICS: Record<HelpTopic, string> = {
 - view() and export() draw each mode with Aseprite's own formulas, so they show what Aseprite shows.
 - { remove: true } removes a layer or an empty group. A group with layers inside needs
   { remove: true, recursive: true }, which removes everything in it; or move the layers out first.
-- blend, groups, moves and frame(i, { insert, remove, moveTo }) need Aseprite extension 0.4.0.`,
+- blend, groups, moves and frame(i, { insert, remove, moveTo }) need Aseprite extension 0.4.0.
+- s.layers({ info: true }) lists { path, kind, visible, locked, background, opacity, blend, color, data }. kind is
+  "image", "group", "tilemap" or "reference". Drawing on a locked layer (or a layer in a locked group) throws until
+  you unlock it: s.layer("body", { locked: false }). Lock it again when done if the artist locked it.
+  Tilemap layers cannot be drawn on yet. Reference layers stay out of view() and export(), as in Aseprite's export.
+- s.layer("body", { color: "#ff0000", data: "hitbox" }) sets the layer's colour and user data; color null clears it.
+- Cel properties: c.set({ opacity: 128, z: 1, data: "event:Step", color: "#00ff00" }) returns the cel's
+  { opacity, z, color, data }; c.set() only reads them. opacity (0-255) multiplies the layer's; z draws the cel as if
+  its layer were z places higher (a group counts as a place). data is free text: Unity's importer reads
+  "event:Name" as an animation event. The cel must have pixels. Linked cels share opacity, colour and data.
+- locked, color, data and c.set need extension 0.6.0.`,
 
   lib: `Saved helper code (lib / use)
 - await lib("style", code) saves code as a library (a-z, 0-9, _ and -, at most 40 characters). The code is parsed
