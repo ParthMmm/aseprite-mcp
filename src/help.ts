@@ -1,11 +1,11 @@
 // The execute tool description (API digest + rules) and the long-form help(topic) texts.
 
-export const DESCRIPTION = `Draw pixel art live in the user's Aseprite by running a JavaScript program. Coordinates and frames are 0-based, (0,0) top-left.
+export const DESCRIPTION = `Draw pixel art live in the user's Aseprite with a JavaScript program. Coordinates and frames are 0-based, (0,0) top-left.
 
 Globals:
 sprite(o?: { new?: [w, h]; colorMode?: "rgb"|"indexed"|"gray"; open?; id?; name?; activate?: false }): Promise<Sprite>  // no args = the active sprite
 sprites(): Promise<{ id, name, width, height, frames, active }[]>
-image(path): Promise<Image>  // a PNG reference: Image { image, width, height, read(o?), colors(max = 32), downscale(factor) }
+image(path): Promise<Image>  // PNG: Image { image, width, height, read(o?), colors(max = 32), downscale(factor) }
 ramp(base, keys: string, o?: { hueShift? }): Record<string, string>  // OKLCH shades, dark to light, one per key
 palette(name, colors?): Promise<Record<string, string>>  // load, or save with colors, a named palette
 lib(name?, code?): Promise<string[] | string>  // save helper code: lib(name, code); read: lib(name); list: lib()
@@ -17,7 +17,7 @@ Sprite { id, name, width, height, colorMode
   frames(): number; selection(o?: { mask? }): Rect | { rect, rows } | null
   duplicate(o?: { name?, activate? }): Promise<Sprite>; close(o?: { discard? })  // help("files")
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
-  layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), blend?, rename?, remove?, recursive? }): void  // unknown name = new layer; see help("layers")
+  layer(name, o?: { below?, parent?: group | null, group?: true, visible?, opacity? (0-255), blend?, rename?, remove?, recursive? }): void  // new name = new layer; help("layers")
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
   frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert n empty frames before i
   tag(name, from, to, o?: { direction?: "forward"|"reverse"|"pingpong"|"pingpong_reverse" }): void
@@ -28,34 +28,36 @@ Sprite { id, name, width, height, colorMode
   resize(w, h, o?: { x?, y? }): Sprite  // canvas size, not scale; art moves by (x, y), default bottom-centred; use the returned handle
   palette(): string[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // help("palette")
   setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned handle
-  quantize(colors | Palette, o?: { layer?, dry? }): { pixels, cels, offColors, off }  // snap art to colors
+  quantize(colors | Palette, o?: { layer?, dry? }): { pixels, cels, offColors, off }
   commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint now
   undo(n = 1); redo(n = 1): Promise<void>
-  changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // the artist's edits since you last looked
-  save(nameOrPath?): Promise<string>  // save("slime") -> ~/Pictures/aseprite-mcp/slime.aseprite
-  export(name, o?: { scale?, tag?, sheet? = true, gif?, columns?, json?: "aseprite" }): Promise<{ sheet?, json?, gif?, frames, width, height }> }  // sprite sheet PNG + JSON, GIF
+  changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // artist edits since you last looked
+  save(nameOrPath?): Promise<string>  // "slime" -> ~/Pictures/aseprite-mcp/slime.aseprite
+  export(name, o?: { scale?, tag?, sheet? = true, gif?, columns?, json?: "aseprite" }): Promise<{ sheet?, json?, gif?, frames, width, height }> }
 Cel { layer, frame
   map(palette, rows, o?: { x?, y?, flip?: "h"|"v"|"hv" }): number  // one char per pixel; "." and " " skip; "#00000000" erases
   px(points: [x, y, color][]): number; line(x0, y0, x1, y1, color): number
   rect(r, color, o?: { fill? }): number; ellipse(r, color, o?: { fill? }): number; fill(x, y, color): number
   outline(color?, o?: { mode?: "selective"|"outside"|"inside"; rect? }): number  // selective needs no colour
   shift(dx, dy, o?: { rect?, wrap? }): number
-  copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: deg, scale?, pivot?, method? }): number  // flip, rotate cw, scale
+  copy(from: Cel | Image | { layer, frame?, sprite? } | { image }, o?: { rect?, x?, y?, flip?, rotate?: deg, scale?, pivot?, method? }): number
   dither(r, colorA, colorB, o?: { ratio?, gradient?: "h"|"v", pattern? }): number  // help("maps")
   recolor(map: { "#from": "#to" }, o?: { rect? }): number; clear(r?): number
-  bounds(): Rect | null  // of the non-transparent pixels; null when empty
-  read(o?: { rect?; palette? }): { palette, rows } }  // same format as map; pass your palette to keep its keys
+  mask(o: { color?, tolerance?, at?, contiguous?, alpha?, invert? }): Mask  // { count, bounds }
+  bounds(): Rect | null  // of the opaque pixels; null when empty
+  read(o?: { rect?; palette? }): { palette, rows } }  // map format; pass your palette to keep its keys
 Rect = [x, y, w, h] | "selection". Colours are "#rgb", "#rrggbb" or "#rrggbbaa". Drawing methods return pixels changed.
+o.mask on drawing methods (px/line/fill/clear: last arg) changes only: "alpha" (opaque here), "selection", a Cel or { layer, frame? } (its opaque pixels), a Mask. help("maps")
 
 Rules:
-- Edits go to a draft. When the program returns, each touched sprite commits as ONE undo step ("MCP: program").
-- A throw or timeout commits nothing; the result lists what it discarded. await s.commit("label") is a checkpoint that survives a later throw.
-- Pixel loops belong in methods: map/rect/fill/shift run natively; a JS loop per pixel is slow.
-- Return only what you need (counts, a few rows), never whole sprites or handles.
-- view() writes a PNG and returns its path; open the file to look. Use critique: true to judge colour, values and silhouette.
-- Warnings name each drawing call that dropped pixels outside the canvas; move the art or s.resize().
+- Edits go to a draft; when the program returns, each touched sprite commits as ONE undo step.
+- A throw or timeout commits nothing (the result lists what it discarded); await s.commit("label") checkpoints.
+- No per-pixel JS loops (slow): use map/rect/fill/shift and mask.
+- Return only what you need (counts, a few rows), never handles.
+- view() writes a PNG and returns its path; open it to look. critique: true judges colour, values and silhouette.
+- Warnings name drawing calls that dropped pixels off the canvas; move the art or s.resize().
 - Unknown option keys throw.
-- The commit list reports merged and lost: if the artist drew on your cels meanwhile, both edits are kept and the artist wins where you overlap.
+- If the artist drew on your cels meanwhile, both edits merge and the artist wins overlaps; the commit reports merged and lost.
 
 Example:
 const s = await sprite({ new: [32, 32] })
@@ -130,9 +132,11 @@ const TOPICS: Record<HelpTopic, string> = {
   undo, redo, setPalette and setColorMode re-read the sprite, so changes() then misses artist edits made
   before them. Call s.changes() first if you need those edits.
 - "this part" or "here": the artist's selection is s.selection(); pass rect: "selection" to any method.
-  Both use the selection's bounding rect. s.selection({ mask: true }) returns { rect, rows } with the exact shape
-  of a lasso or magic-wand selection: one string per row of rect, "#" selected and "." not; null when nothing is
-  selected. Needs extension 0.5.0.
+  Both use the selection's bounding rect, but clear, dither, recolor, outline and rect with fill also keep to
+  its exact shape, and mask: "selection" clips any drawing call to it (help("maps")).
+  s.selection({ mask: true }) returns { rect, rows } with the exact shape of a lasso or magic-wand selection: one
+  string per row of rect, "#" selected and "." not; null when nothing is selected. The shape and
+  selection({ mask: true }) need extension 0.5.0; older extensions use the bounding rect.
 - undo/redo refuse to run while you have uncommitted edits; commit first. They act on whole undo steps,
   and each of your programs is one step.`,
 
@@ -218,7 +222,8 @@ const TOPICS: Record<HelpTopic, string> = {
   Modes: normal, multiply, screen, overlay, darken, lighten, color_dodge, color_burn, hard_light, soft_light,
   difference, exclusion, hue, saturation, color, luminosity, addition, subtract, divide.
 - Shading layer: paint one flat colour on a multiply layer to darken what is under it; screen or addition lightens.
-  The base colours stay unchanged on their own layer, so you can change the shading later.
+  The base colours stay unchanged on their own layer, so you can change the shading later. Pass
+  mask: { layer: "body" } so the shade stays inside the body (help("maps")).
 - view() and export() draw each mode with Aseprite's own formulas, so they show what Aseprite shows.
 - { remove: true } removes a layer or an empty group. A group with layers inside needs
   { remove: true, recursive: true }, which removes everything in it; or move the layers out first.
@@ -308,7 +313,27 @@ const TOPICS: Record<HelpTopic, string> = {
   c.shift(8, 8, { wrap: true }) moves every pixel by half a tile and brings the pixels that leave one edge back on the
   other, so the seams cross the middle: repaint them there, then shift(-8, -8, { wrap: true }) back.
   s.lint({ checks: ["seam"] }) names edges that differ more than the inside. Variants: keep the border, change only
-  the middle; s.lint({ checks: ["edges"], tiles: [[0, 0, 16, 16], [16, 0, 16, 16]] }) reports borders that differ.`,
+  the middle; s.lint({ checks: ["edges"], tiles: [[0, 0, 16, 16], [16, 0, 16, 16]] }) reports borders that differ.
+- Masks keep shading, texture and highlights inside a shape, with no pixel loop. Every drawing method takes mask in
+  its options; px, line, fill and clear take the options object last (clear({ mask }) clears what the mask holds).
+  Pixels outside the mask keep their value and do not count. The mask is read once, when the call starts.
+  mask: "alpha": only where this cel already has a pixel (alpha > 0), like Aseprite's lock alpha.
+  mask: "selection": the artist's selection with its exact lasso or magic-wand shape.
+  mask: a Cel or { layer: "body", frame? }: only where that cel has a pixel; frame defaults to this cel's frame.
+  mask: a Mask from c.mask(). fill floods only through pixels inside the mask. With shift or copy, pixels that
+  land outside the mask are dropped.
+- c.mask(o) selects pixels of the cel and returns a Mask { mask, count, bounds }; pass it whole as mask. It holds
+  the cel as it is now and works only on a canvas of the same size in this program.
+  { color: "#b13e53", tolerance: 0.05 }: pixels within that OKLab distance of the colour or of any in a list
+  (default 0, exact; black to white is 1). { at: [x, y] }: a magic wand, the pixels of that pixel's colour
+  connected to it (add tolerance; contiguous: false takes every such pixel). { alpha: true }: every pixel with
+  alpha > 0. invert: true flips any of these. Transparent pixels match only a transparent colour.
+- Shading recipe:
+  s.layer("shade", { blend: "multiply", opacity: 160 })
+  s.cel("shade").ellipse([12, 16, 20, 14], "#5a4e8c", { fill: true, mask: { layer: "body" } })  // stays on the body
+  const c = s.cel("body")
+  c.dither([8, 8, 24, 8], P.s, P.t, { gradient: "v", mask: c.mask({ color: P.s }) })  // texture on one colour
+  c.px([[14, 10, P.u], [15, 10, P.u]], { mask: "alpha" })  // highlights never spill past the silhouette`,
 
   palette: `Sprite palette, colour mode and quantize
 - s.palette() returns the sprite's palette as "#rrggbbaa", index 0 first. It is not the same as palette(name),

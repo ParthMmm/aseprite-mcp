@@ -208,6 +208,8 @@ export interface SpriteDraft {
   readonly selection: R.Rect | null;
   /** The selection with its exact shape; null when nothing is selected. */
   selectionMask: () => SelectionMask | null;
+  /** Rows over `selection` when it is not a plain rectangle; null otherwise or before extension 0.5.0. */
+  readonly selectionRows: readonly string[] | null;
   readonly durations: readonly number[];
   readonly tags: readonly Tag[];
   /** The connected Aseprite's version, for export metadata. */
@@ -2110,6 +2112,9 @@ export const createSpriteStore = ({
             ? [...rows]
             : Array.from({ length: rect[3] }, () => "#".repeat(rect[2])),
         };
+      },
+      get selectionRows() {
+        return st.d.sprite.selectionMask;
       },
       setColorMode: async (mode, { dither = "none" } = {}) => {
         if (!COLOR_MODES.has(mode)) {

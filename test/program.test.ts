@@ -906,23 +906,23 @@ test("an unknown option key throws with the method, the key and the valid keys",
     ],
     [
       'c.map({ a: "#fff" }, ["a"], { dx: 1, flp: "h" })',
-      "map: unknown options 'dx', 'flp'. Valid options: flip, x, y. Did you mean 'x' for 'dx'? Did you mean 'flip' for 'flp'?",
+      "map: unknown options 'dx', 'flp'. Valid options: flip, x, y, mask. Did you mean 'x' for 'dx'? Did you mean 'flip' for 'flp'?",
     ],
     [
       "c.copy(c, { rotation: 90 })",
-      "copy: unknown option 'rotation'. Valid options: flip, method, pivot, rect, rotate, scale, x, y.",
+      "copy: unknown option 'rotation'. Valid options: flip, method, pivot, rect, rotate, scale, x, y, mask.",
     ],
     [
       'c.outline({ color: "#000" })',
-      "outline: unknown option 'color'. Valid options: mode, rect, strength.",
+      "outline: unknown option 'color'. Valid options: mode, rect, strength, mask.",
     ],
     [
       'c.outline("#000", { mode: "outside", width: 2 })',
-      "outline: unknown option 'width'. Valid options: mode, rect, strength.",
+      "outline: unknown option 'width'. Valid options: mode, rect, strength, mask.",
     ],
     [
       'c.rect([0, 0, 2, 2], "#000", { filled: true })',
-      "rect: unknown option 'filled'. Valid options: fill. Did you mean 'fill'?",
+      "rect: unknown option 'filled'. Valid options: fill, mask. Did you mean 'fill'?",
     ],
     [
       'ramp("#b13e53", "rst", { shift: 10 })',

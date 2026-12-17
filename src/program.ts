@@ -20,6 +20,17 @@ import type { Link } from "./link.ts";
 import { LINT_OPTIONS, lint } from "./lint.ts";
 import type { LintOptions, LintResult } from "./lint.ts";
 import {
+  clipTo,
+  intersect,
+  MASK_OPTION,
+  opaqueBits,
+  select,
+  SELECT_OPTIONS,
+  selectionBits,
+  summary,
+} from "./mask.ts";
+import type { Bits, MaskHandle, MaskOption, SelectOptions } from "./mask.ts";
+import {
   DIFF_OPTIONS,
   frameArg,
   MOTION_OPTIONS,
@@ -89,6 +100,18 @@ export interface RuntimeOptions {
 /** A rect, or "selection" for the artist's selection. */
 type RectArg = R.Rect | "selection";
 type WithRect<O> = Omit<O, "rect"> & { rect?: RectArg };
+/** A drawing call's options with `mask`, which limits the pixels it may change. */
+type Masked<O> = O & MaskOption;
+const MASKED = {
+  copy: { ...R.COPY_OPTIONS, ...MASK_OPTION },
+  dither: { ...R.DITHER_OPTIONS, ...MASK_OPTION },
+  ellipse: { ...R.FILL_OPTIONS, ...MASK_OPTION },
+  map: { ...R.MAP_OPTIONS, ...MASK_OPTION },
+  outline: { ...R.OUTLINE_OPTIONS, ...MASK_OPTION },
+  recolor: { ...R.RECT_OPTIONS, ...MASK_OPTION },
+  rect: { ...R.FILL_OPTIONS, ...MASK_OPTION },
+  shift: { ...R.SHIFT_OPTIONS, ...MASK_OPTION },
+};
 
 /**
  * What a program passes as `from` to copy(): a CelHandle, an ImageHandle, { layer, frame?, sprite? }, or { image }.
@@ -142,41 +165,50 @@ export interface CelHandle {
   layer: string;
   frame: number;
   sprite: number;
-  clear: (r?: RectArg) => number;
-  copy: (from: CelRef | undefined, o?: WithRect<R.CopyOptions>) => number;
+  clear: (r?: RectArg | MaskOption, o?: MaskOption) => number;
+  copy: (
+    from: CelRef | undefined,
+    o?: Masked<WithRect<R.CopyOptions>>
+  ) => number;
   dither: (
     r: RectArg,
     colorA: string,
     colorB: string,
-    o?: R.DitherOptions
+    o?: Masked<R.DitherOptions>
   ) => number;
-  ellipse: (r: RectArg, color: string, o?: R.FillOptions) => number;
-  fill: (x: number, y: number, color: string) => number;
+  ellipse: (r: RectArg, color: string, o?: Masked<R.FillOptions>) => number;
+  fill: (x: number, y: number, color: string, o?: MaskOption) => number;
   line: (
     x0: number,
     y0: number,
     x1: number,
     y1: number,
-    color: string
+    color: string,
+    o?: MaskOption
   ) => number;
   map: (
     palette: R.Palette | undefined,
     rows: unknown,
-    o?: R.MapOptions
+    o?: Masked<R.MapOptions>
   ) => number;
+  mask: (o: SelectOptions) => MaskHandle;
   outline: (
-    color?: string | WithRect<R.OutlineOptions>,
-    o?: WithRect<R.OutlineOptions>
+    color?: string | Masked<WithRect<R.OutlineOptions>>,
+    o?: Masked<WithRect<R.OutlineOptions>>
   ) => number;
-  px: (points: R.Point[]) => number;
+  px: (points: R.Point[], o?: MaskOption) => number;
   bounds: () => R.Rect | null;
   read: (o?: WithRect<R.ReadOptions>) => R.PixelRows;
   recolor: (
     mapping: Record<string, string>,
-    o?: WithRect<R.RectOptions>
+    o?: Masked<WithRect<R.RectOptions>>
   ) => number;
-  rect: (r: RectArg, color: string, o?: R.FillOptions) => number;
-  shift: (dx: number, dy: number, o?: WithRect<R.ShiftOptions>) => number;
+  rect: (r: RectArg, color: string, o?: Masked<R.FillOptions>) => number;
+  shift: (
+    dx: number,
+    dy: number,
+    o?: Masked<WithRect<R.ShiftOptions>>
+  ) => number;
 }
 
 /** What view({ compare }) draws next to this sprite: another sprite, a loaded image, or another frame. */
@@ -333,6 +365,8 @@ interface Run {
   handles: Map<number, SpriteHandle>;
   /** Pictures loaded by image() in this run, indexed by ImageHandle.image. */
   loaded: R.Canvas[];
+  /** Masks made by c.mask() in this run, indexed by MaskHandle.mask. */
+  masks: Bits[];
   images: string[];
   /** "map on \"body\"@0" -> opaque pixels dropped outside the canvas and the canvas size then. */
   clips: Map<string, { pixels: number; size: string }>;
@@ -638,9 +672,73 @@ const celHandle = (
   });
   const cv = () => canvas(draft.writable(layer, frame));
   const ro = () => canvas(draft.readable(layer, frame));
-  const draw = (method: string, fn: (c: R.Canvas) => number): number => {
+  const maskOf = (m: unknown): Bits => {
+    if (m === "alpha") {
+      return opaqueBits(ro());
+    }
+    if (m === "selection") {
+      const sel = draft.selection;
+      if (!sel) {
+        throw new Error(
+          `mask: "selection": nothing is selected in '${draft.name}'. Select an area in Aseprite, or pass another mask.`
+        );
+      }
+      return selectionBits(draft.width, draft.height, sel, draft.selectionRows);
+    }
+    const ref = (m && typeof m === "object" ? m : {}) as CelRef & {
+      mask?: unknown;
+    };
+    if (typeof ref.mask === "number" && run.masks[ref.mask]) {
+      return run.masks[ref.mask];
+    }
+    if (typeof ref.layer === "string") {
+      const src =
+        ref.sprite === undefined ? draft : run.session.get(ref.sprite);
+      if (!src) {
+        throw new Error(
+          `mask: sprite ${ref.sprite} is not open in this program; call sprite({ id: ${ref.sprite} }) first.`
+        );
+      }
+      try {
+        return opaqueBits({
+          data: src.readable(ref.layer, ref.frame ?? frame),
+          height: src.height,
+          width: src.width,
+        });
+      } catch (error) {
+        throw new Error(`mask: ${messageOf(error)}`, { cause: error });
+      }
+    }
+    throw new Error(
+      `mask takes "alpha", "selection", a Cel, { layer, frame? } or a Mask from c.mask(), got ${JSON.stringify(m)}.`
+    );
+  };
+  /** The pixels a call may change: its mask, and the selection's shape when rect is "selection"; null = all. */
+  const limit = (o: MaskOption | undefined, r: unknown): Bits | null => {
+    const m: unknown = o?.mask;
+    const own = m === undefined || m === null || m === false ? null : maskOf(m);
+    const sel = draft.selection;
+    if (r !== "selection" || !sel || !draft.selectionRows) {
+      return own;
+    }
+    const shape = selectionBits(
+      draft.width,
+      draft.height,
+      sel,
+      draft.selectionRows
+    );
+    return own ? intersect(own, shape) : shape;
+  };
+  /** Runs a drawing op; with a mask, pixels outside it keep their value and do not count. */
+  const draw = (
+    method: string,
+    fn: (c: R.Canvas, within?: Uint8Array) => number,
+    o?: MaskOption,
+    r?: unknown
+  ): number => {
+    const bits = limit(o, r);
     const c = cv();
-    const n = fn(c);
+    const n = bits ? clipTo(c, bits, (cc) => fn(cc, bits.bits)) : fn(c);
     if (c.clipped) {
       noteClip(
         run,
@@ -653,9 +751,22 @@ const celHandle = (
   };
   return {
     bounds: () => draft.bounds(layer, frame),
-    clear: (r) => R.clear(cv(), r === undefined ? undefined : rectOf(draft, r)),
+    clear: (r, o) => {
+      // clear({ mask }) is clear(undefined, { mask }).
+      const [area, opts] =
+        r && typeof r === "object" && !Array.isArray(r)
+          ? [undefined, r]
+          : [r, o];
+      checkOptions("clear", opts, MASK_OPTION);
+      return draw(
+        "clear",
+        (c) => R.clear(c, area === undefined ? undefined : rectOf(draft, area)),
+        opts,
+        area
+      );
+    },
     copy: (from, o) => {
-      checkOptions("copy", o, R.COPY_OPTIONS);
+      checkOptions("copy", o, MASKED.copy);
       if (from?.image !== undefined) {
         const picture = run.loaded[from.image];
         const rect = o?.rect;
@@ -664,7 +775,7 @@ const celHandle = (
             "copy: pass an image handle from image(path) (or { image: img.image }); rect is [x, y, w, h] in the image."
           );
         }
-        return draw("copy", (c) => R.copy(c, picture, { ...o, rect }));
+        return draw("copy", (c) => R.copy(c, picture, { ...o, rect }), o);
       }
       const src =
         from?.sprite === undefined ? draft : run.session.get(from.sprite);
@@ -674,59 +785,107 @@ const celHandle = (
         );
       }
       const data = src.readable(from.layer, from.frame ?? 0);
-      return draw("copy", (c) =>
-        R.copy(
-          c,
-          { data, height: src.height, width: src.width },
-          { ...o, rect: rectIn(src, o) }
-        )
+      return draw(
+        "copy",
+        (c) =>
+          R.copy(
+            c,
+            { data, height: src.height, width: src.width },
+            { ...o, rect: rectIn(src, o) }
+          ),
+        o
       );
     },
     dither: (r, colorA, colorB, o) => {
-      checkOptions("dither", o, R.DITHER_OPTIONS);
-      return draw("dither", (c) =>
-        R.dither(c, rectOf(draft, r), colorA, colorB, o)
+      checkOptions("dither", o, MASKED.dither);
+      return draw(
+        "dither",
+        (c) => R.dither(c, rectOf(draft, r), colorA, colorB, o),
+        o,
+        r
       );
     },
     ellipse: (r, color, o) => {
-      checkOptions("ellipse", o, R.FILL_OPTIONS);
-      return draw("ellipse", (c) => R.ellipse(c, rectOf(draft, r), color, o));
+      checkOptions("ellipse", o, MASKED.ellipse);
+      return draw(
+        "ellipse",
+        (c) => R.ellipse(c, rectOf(draft, r), color, o),
+        o
+      );
     },
-    fill: (x, y, color) => R.fill(cv(), x, y, color),
+    fill: (x, y, color, o) => {
+      checkOptions("fill", o, MASK_OPTION);
+      return draw(
+        "fill",
+        (c, within) =>
+          within && !within[y * c.width + x]
+            ? 0
+            : R.fill(c, x, y, color, within),
+        o
+      );
+    },
     frame,
     layer,
-    line: (x0, y0, x1, y1, color) =>
-      draw("line", (c) => R.line(c, x0, y0, x1, y1, color)),
+    line: (x0, y0, x1, y1, color, o) => {
+      checkOptions("line", o, MASK_OPTION);
+      return draw("line", (c) => R.line(c, x0, y0, x1, y1, color), o);
+    },
     map: (palette, rows, o) => {
-      checkOptions("map", o, R.MAP_OPTIONS);
+      checkOptions("map", o, MASKED.map);
       checkMap(palette, rows);
-      return draw("map", (c) => R.map(c, palette, rows, o));
+      return draw("map", (c) => R.map(c, palette, rows, o), o);
+    },
+    mask: (o) => {
+      checkOptions("mask", o, SELECT_OPTIONS);
+      const bits = select(ro(), o ?? {});
+      run.masks.push(bits);
+      return { mask: run.masks.length - 1, ...summary(bits) };
     },
     outline: (color, o) => {
       const [col, opts] =
         color && typeof color === "object" ? [undefined, color] : [color, o];
-      checkOptions("outline", opts, R.OUTLINE_OPTIONS);
-      return draw("outline", (c) =>
-        R.outline(c, col, { ...opts, rect: rectIn(draft, opts) })
+      checkOptions("outline", opts, MASKED.outline);
+      return draw(
+        "outline",
+        (c) => R.outline(c, col, { ...opts, rect: rectIn(draft, opts) }),
+        opts,
+        opts?.rect
       );
     },
-    px: (points) => draw("px", (c) => R.px(c, points)),
+    px: (points, o) => {
+      checkOptions("px", o, MASK_OPTION);
+      return draw("px", (c) => R.px(c, points), o);
+    },
     read: (o) => {
       checkOptions("read", o, R.READ_OPTIONS);
       return R.read(ro(), { ...o, rect: rectIn(draft, o) });
     },
     recolor: (mapping, o) => {
-      checkOptions("recolor", o, R.RECT_OPTIONS);
-      return R.recolor(cv(), mapping, { ...o, rect: rectIn(draft, o) });
+      checkOptions("recolor", o, MASKED.recolor);
+      return draw(
+        "recolor",
+        (c) => R.recolor(c, mapping, { ...o, rect: rectIn(draft, o) }),
+        o,
+        o?.rect
+      );
     },
     rect: (r, color, o) => {
-      checkOptions("rect", o, R.FILL_OPTIONS);
-      return draw("rect", (c) => R.rect(c, rectOf(draft, r), color, o));
+      checkOptions("rect", o, MASKED.rect);
+      // A filled rect over "selection" fills the selection's shape; its border stays the bounding rect.
+      return draw(
+        "rect",
+        (c) => R.rect(c, rectOf(draft, r), color, o),
+        o,
+        o?.fill ? r : undefined
+      );
     },
     shift: (dx, dy, o) => {
-      checkOptions("shift", o, R.SHIFT_OPTIONS);
-      return draw("shift", (c) =>
-        R.shift(c, dx, dy, { ...o, rect: rectIn(draft, o) })
+      checkOptions("shift", o, MASKED.shift);
+      // rect: "selection" moves the bounding rect: clipping a move to the shape would lose the pixels that leave it.
+      return draw(
+        "shift",
+        (c) => R.shift(c, dx, dy, { ...o, rect: rectIn(draft, o) }),
+        o
       );
     },
     sprite: draft.id,
@@ -1151,6 +1310,7 @@ export const createRuntime = ({
       images: [],
       libraries: new Set(),
       loaded: [],
+      masks: [],
       session: store.openSession(),
     };
     const done = <E extends object>(e: E) => ({ ...e, ms: Date.now() - t0 });
