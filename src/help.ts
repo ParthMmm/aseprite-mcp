@@ -70,7 +70,7 @@ c.map(P, ["..tt", ".tsst"], { x: 12, y: 10 })
 c.outline()
 return await s.view({ critique: true })`;
 
-type HelpTopic =
+export type HelpTopic =
   | "animation"
   | "conflicts"
   | "critique"
@@ -83,7 +83,7 @@ type HelpTopic =
   | "palette"
   | "view";
 
-const TOPICS: Record<HelpTopic, string> = {
+export const TOPICS: Record<HelpTopic, string> = {
   animation: `Animation
 - s.setFrames(n, { duration: 100 }) sets the frame count. New frames copy the last frame, so draw frame 0
   fully first, then change only what moves in later frames. duration is in milliseconds, one number or one per frame.
@@ -488,7 +488,7 @@ const TOPICS: Record<HelpTopic, string> = {
 };
 
 // Most useful first; the agent reads this list in order.
-const TOPIC_ORDER: readonly HelpTopic[] = [
+export const TOPIC_ORDER: readonly HelpTopic[] = [
   "maps",
   "animation",
   "layers",
