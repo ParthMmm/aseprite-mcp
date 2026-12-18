@@ -754,7 +754,6 @@ const streamEvents = (
   res.on("close", cleanup);
   res.on("error", cleanup);
   req.on("aborted", cleanup);
-  req.on("close", cleanup);
   write({
     jsonrpc: "2.0",
     method: "notifications/events/active",
