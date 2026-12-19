@@ -313,7 +313,7 @@ function handlers.read_file(args)
   local active = app.activeSprite
   local sprite, opened = openFile(args.path)
   local id = spriteId(sprite)
-  local ok, result, blobs = pcall(handlers.snapshot, { sprite = id })
+  local ok, result, blobs = pcall(handlers.snapshot, { sprite = id, tiles = args.tiles })
   if opened then
     sprite:close()
     ledgers[id] = nil
@@ -385,6 +385,20 @@ function handlers.snapshot(args)
 
   local blank = blankBytes(sprite)
   local layers, cels, blobs = {}, {}, {}
+  local tilesets, tilemaps = {}, {}
+  -- Tile images and cells go only to a daemon that asks, so older daemons see the reply they know.
+  local function tilesetIndex(ts)
+    for i, t in ipairs(tilesets) do
+      if t.ts == ts then return i - 1 end
+    end
+    local entry = { grid = { ts.grid.tileSize.width, ts.grid.tileSize.height }, origin = { ts.grid.origin.x, ts.grid.origin.y }, tiles = {} }
+    for i = 1, #ts - 1 do
+      blobs[#blobs + 1] = ts:tile(i).image.bytes
+      entry.tiles[i] = #blobs - 1
+    end
+    tilesets[#tilesets + 1] = { ts = ts, entry = entry }
+    return #tilesets - 1
+  end
   for _, entry in ipairs(layerList(sprite)) do
     local layer = entry.layer
     local l = {
@@ -398,6 +412,23 @@ function handlers.snapshot(args)
     if not layer.isEditable then l.locked = true end
     putUserData(l, layer)
     layers[#layers + 1] = l
+    if layer.isTilemap and args.tiles then
+      l.tileset = tilesetIndex(layer.tileset)
+      for f = 1, #sprite.frames do
+        local cel = layer:cel(f)
+        if cel then
+          blobs[#blobs + 1] = cel.image.bytes
+          local t = {
+            layer = entry.path, frame = f - 1, x = cel.position.x, y = cel.position.y, cols = cel.image.width,
+            rows = cel.image.height, blob = #blobs - 1,
+          }
+          if cel.opacity ~= 255 then t.opacity = cel.opacity end
+          if cel.zIndex ~= 0 then t.z = cel.zIndex end
+          putUserData(t, cel)
+          tilemaps[#tilemaps + 1] = t
+        end
+      end
+    end
     if layer.isImage and not layer.isTilemap then
       -- Linked cels share one image; `link` names the first frame of the group.
       local first, count = {}, {}
@@ -455,6 +486,11 @@ function handlers.snapshot(args)
   local result = {
     sprite = info, palette = palette, layers = layers, frames = frames, tags = tags, slices = slices, cels = cels,
   }
+  if args.tiles then
+    result.tilemaps = tilemaps
+    result.tilesets = {}
+    for i, t in ipairs(tilesets) do result.tilesets[i] = t.entry end
+  end
   if not sprite.selection.isEmpty then
     local b = sprite.selection.bounds
     result.selection = { b.x, b.y, b.width, b.height }
@@ -622,7 +658,19 @@ ops["layer.add"] = function(sprite, op)
   if below and parentPath(op.below) ~= home then
     structure("layer '" .. op.below .. "' is not inside '" .. home .. "'")
   end
-  local layer = op.group and sprite:newGroup() or sprite:newLayer()
+  local layer
+  if op.tilemap then
+    -- Only the New Layer command makes a tilemap layer and its tileset. It puts the layer above the active one.
+    local active = app.activeLayer
+    app.command.NewLayer { tilemap = true, gridBounds = Rectangle(0, 0, op.tilemap.grid[1], op.tilemap.grid[2]) }
+    layer = app.activeLayer
+    if not layer or not layer.isTilemap then structure("Aseprite did not make tilemap layer '" .. op.path .. "'") end
+    if active then app.activeLayer = active end
+    layer.name = name
+    place(layer, parent, below)
+    return
+  end
+  layer = op.group and sprite:newGroup() or sprite:newLayer()
   layer.name = name
   if below or home ~= "" then place(layer, parent, below) end
 end
@@ -876,6 +924,64 @@ local function splitLinks(targets, nexts)
   return split
 end
 
+local function tilemapLayer(byPath, path)
+  local layer = byPath[path] or structure("layer '" .. tostring(path) .. "' does not exist")
+  if not layer.isTilemap then structure("layer '" .. path .. "' is not a tilemap layer") end
+  return layer
+end
+
+-- Tileset tiles first, so the cells can name tiles the commit adds. Each write carries what the daemon saw
+-- (base); a tile or cel the artist changed since is a structure failure, and nothing applies.
+local function applyTiles(sprite, tiles, byPath, blobs)
+  for _, t in ipairs(tiles.tilesets or {}) do
+    local ts = tilemapLayer(byPath, t.layer).tileset
+    for _, w in ipairs(t.tiles) do
+      local same
+      if w.base == nil then same = w.index >= #ts else same = w.index < #ts and ts:tile(w.index).image.bytes == blobs[w.base + 1] end
+      if not same then
+        structure("tile " .. w.index .. " of '" .. t.layer .. "' changed in Aseprite after the program read it")
+      end
+    end
+    for _, w in ipairs(t.tiles) do
+      while #ts <= w.index do sprite:newTile(ts) end
+      local img = Image(ts:tile(w.index).image.spec)
+      img.bytes = blobs[w.next + 1]
+      ts:tile(w.index).image = img
+    end
+  end
+  for _, m in ipairs(tiles.maps or {}) do
+    local layer = tilemapLayer(byPath, m.layer)
+    if math.type(m.frame) ~= "integer" or m.frame < 0 or m.frame >= #sprite.frames then
+      structure("frame " .. tostring(m.frame) .. " does not exist")
+    end
+    local cel = layer:cel(m.frame + 1)
+    local b = m.base
+    local same
+    if cel and b then
+      local img, pos = cel.image, cel.position
+      same = pos.x == b.x and pos.y == b.y and img.width == b.cols and img.height == b.rows and img.bytes == blobs[b.blob + 1]
+    else
+      same = cel == nil and b == nil
+    end
+    if not same then
+      structure("tiles on '" .. m.layer .. "'@" .. m.frame .. " changed in Aseprite after the program read them")
+    end
+    local n = m.next
+    if n == nil then
+      if cel then sprite:deleteCel(cel) end
+    else
+      local img = Image(n.cols, n.rows, ColorMode.TILEMAP)
+      img.bytes = blobs[n.blob + 1]
+      if cel then
+        cel.image = img
+        cel.position = Point(n.x, n.y)
+      else
+        sprite:newCel(layer, m.frame + 1, img, Point(n.x, n.y))
+      end
+    end
+  end
+end
+
 function handlers.commit(args, blobs)
   local sprite = resolve(args.sprite)
   local writes = args.writes or {}
@@ -923,6 +1029,7 @@ function handlers.commit(args, blobs)
     for _, entry in ipairs(layerList(sprite)) do
       layersByPath[entry.path] = entry.layer
     end
+    if args.tiles then applyTiles(sprite, args.tiles, layersByPath, blobs) end
     local targets = {}
     for i, w in ipairs(writes) do
       local layer = layersByPath[w.layer] or structure("layer '" .. tostring(w.layer) .. "' does not exist")
@@ -960,7 +1067,10 @@ function handlers.commit(args, blobs)
     end
   end)
 
-  if ok then return { applied = true, label = args.label, cels = #writes } end
+  if ok then
+    local maps = args.tiles and args.tiles.maps or {}
+    return { applied = true, label = args.label, cels = #writes + #maps }
+  end
   if conflict then return { applied = false, reason = "conflict", conflicts = conflict.conflicts }, conflict.current end
   if type(err) == "string" and err:sub(1, #STRUCTURE) == STRUCTURE then
     return { applied = false, reason = "structure", message = err:sub(#STRUCTURE + 1) }

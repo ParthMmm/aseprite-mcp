@@ -11,14 +11,15 @@ color: { oklch(c), hex(L, C, h, a?), mix(a, b, t), shift(c, { l?, c?, h? }), nea
 await palette(name, colors?|null); await palettes()  // load, save, null deletes; built-ins such as "pico8"; help("palette")
 lib(name?, code?): Promise<string[] | string>  // save: lib(name, code); read: lib(name); list: lib()
 use(name): void  // top-level use("style") loads a saved library; help("lib")
-help(topic?): string  // maps, animation, layers, critique, lint, view, conflicts, files, export, lib, palette
+help(topic?): string  // maps, animation, layers, critique, lint, view, conflicts, files, export, lib, palette, tiles
 
 Sprite { id, name, width, height, colorMode
   layers(o?: { info? }): string[]  // bottom to top; info: flags
   frames(): number; selection(o?: { mask? }): Rect | { rect, rows } | null
   duplicate(o?: { name?, activate? }): Promise<Sprite>; close(o?: { discard? })  // help("files")
   cel(layer, frame = 0): Cel; cels(layer): Cel[]  // one per frame
-  layer(name, o?: { below?, parent?, group?, visible?, opacity?, blend?, locked?, color?, data?, rename?, remove?, recursive? })  // help("layers")
+  layer(name, o?: { group?, blend?, opacity?, ... })  // help("layers")
+  tileset(layer); c.tiles(keys, rows)  // tilemaps: help("tiles")
   setFrames(count, o?: { duration?: ms | ms[] }): void  // new frames copy the last frame
   frame(i, o: { insert?: n, remove?: true, moveTo?: j, duration?: ms }): void  // insert: empty frames before i
   tag(name, from?, to?, o?: { direction?, color?, repeats?, rename?, remove? })
@@ -81,6 +82,7 @@ export type HelpTopic =
   | "lint"
   | "maps"
   | "palette"
+  | "tiles"
   | "view";
 
 export const TOPICS: Record<HelpTopic, string> = {
@@ -265,6 +267,8 @@ export const TOPICS: Record<HelpTopic, string> = {
 - Keep sprites small: 16x16 to 64x64 is typical pixel art.`,
 
   layers: `Layers, groups and blend modes
+- s.layer(name, o) options: below, parent, group, tilemap (help("tiles")), visible, opacity, blend, locked, color,
+  data, rename, remove, recursive. Options left out keep their value.
 - s.layers() lists paths bottom to top; a group follows its children: ["body/leg", "body/arm", "body", "bg"].
 - s.layer(name) takes a path: "arm" is a top-level layer, "body/arm" is inside body. It makes the layer when
   that path is new, even if "body/arm" exists. s.layer("body", { group: true }) makes a group;
@@ -291,7 +295,8 @@ export const TOPICS: Record<HelpTopic, string> = {
 - s.layers({ info: true }) lists { path, kind, visible, locked, background, opacity, blend, color, data }. kind is
   "image", "group", "tilemap" or "reference". Drawing on a locked layer (or a layer in a locked group) throws until
   you unlock it: s.layer("body", { locked: false }). Lock it again when done if the artist locked it.
-  Tilemap layers cannot be drawn on yet. Reference layers stay out of view() and export(), as in Aseprite's export.
+  Tilemap layers hold tiles, not pixels: help("tiles"). Reference layers stay out of view() and export(), as in
+  Aseprite's export.
 - s.layer("body", { color: "#ff0000", data: "hitbox" }) sets the layer's colour and user data; color null clears it.
 - Cel properties: c.set({ opacity: 128, z: 1, data: "event:Step", color: "#00ff00" }) returns the cel's
   { opacity, z, color, data }; c.set() only reads them. opacity (0-255) multiplies the layer's; z draws the cel as if
@@ -487,6 +492,30 @@ export const TOPICS: Record<HelpTopic, string> = {
   color.distance(a, b) is the OKLab distance, alpha ignored: 0 is the same colour, about 0.02 a just-visible step,
   1 black to white.`,
 
+  tiles: `Tilemaps (tile-based levels)
+- s.layer("ground", { tilemap: { grid: [16, 16] } }) makes a tilemap layer with its own tileset of 16x16 tiles.
+  Tile 0 is always the empty tile. Needs extension 0.6.0.
+- const ts = s.tileset("ground") returns { grid, count(), read(i, o?), map(i, palette, rows, o?) }.
+  ts.map(1, P, rows) sets tile 1's pixels in the map format (help("maps")); ts.map(ts.count(), P, rows) adds a
+  tile. ts.read(i, { palette }) reads a tile back. Changing a tile changes every cell that uses it.
+- c.tiles(keys, rows, { x, y }) places tiles, one character per grid cell: keys maps a character to a tile index
+  or { tile, flip }. "." and space skip a cell; tile 0 clears it. x and y count whole tiles; cell (0, 0) holds
+  pixel (0, 0). Returns the cells changed; cells outside the canvas are dropped with a warning.
+  const c = s.cel("ground")
+  c.tiles({ g: 1, w: 2, W: { tile: 2, flip: "h" } }, ["gggg", "wggW"], { y: 3 })
+- flip holds any of "h" (mirror), "v" (upside down) and "d" (swap x and y; square tiles only): "hd" turns a tile
+  90 degrees clockwise, "hv" 180, "vd" 270. Aseprite draws them the same way.
+- c.readTiles() returns { rows, flips }: tile indexes per grid row over the canvas, and [col, row, flip] for each
+  flipped cell.
+- view(), export(), s.read() and c.read() draw tilemap layers as pixels, as Aseprite does; export split: "layers"
+  keeps them. Pixel drawing methods (map, px, rect, ...) throw on a tilemap cel.
+- New frames from setFrames copy the last frame's tiles. resize moves tilemap cels by whole pixels, as Aseprite does,
+  so after an offset that is not a multiple of the tile size the cel keeps its own grid: cell (0, 0) is still the
+  cell that holds pixel (0, 0).
+- If the artist changes a tile or a tilemap cel that this program also changed, the commit fails and changes
+  nothing; run the program again.
+- Not supported: tileset names and user data, giving a new layer another layer's tileset, and linking tilemap cels.`,
+
   view: `Views: contact sheet, compare, grid, rulers, onion skin, tiles
 - Contact sheet: frame: "all", a tag name (s.view({ frame: "walk" })) or an inclusive range [from, to] draws those
   frames in a grid that wraps. Without columns the grid is near square; without scale each cell is up to 256 px
@@ -532,6 +561,7 @@ export const TOPIC_ORDER: readonly HelpTopic[] = [
   "export",
   "lib",
   "palette",
+  "tiles",
 ];
 
 const isTopic = (key: string): key is HelpTopic => Object.hasOwn(TOPICS, key);

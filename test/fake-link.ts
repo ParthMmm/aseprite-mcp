@@ -26,6 +26,40 @@ interface FakeLayer {
   locked?: boolean;
   color?: string;
   data?: string;
+  /** A tilemap layer's own tileset: raw sprite-mode tile images, tile 0 a blank placeholder. */
+  tileset?: { grid: [number, number]; tiles: Uint8Array[] };
+  /** Tilemap cels by frame: cells as little-endian uint32 bytes. */
+  tilemaps?: Map<number, FakeTileMap>;
+}
+
+interface FakeTileMap {
+  x: number;
+  y: number;
+  cols: number;
+  rows: number;
+  bytes: Uint8Array;
+}
+
+/** A tile map as it travels on the wire: blob indexes the blob list. */
+interface WireTileMap {
+  x: number;
+  y: number;
+  cols: number;
+  rows: number;
+  blob: number;
+}
+
+interface WireTiles {
+  tilesets?: {
+    layer: string;
+    tiles: { index: number; base: number | null; next: number }[];
+  }[];
+  maps?: {
+    layer: string;
+    frame: number;
+    base: WireTileMap | null;
+    next: WireTileMap | null;
+  }[];
 }
 
 /** A cel's properties as extension 0.6.0 sends them: only those that are not the default. */
@@ -154,7 +188,23 @@ const clone = (s: State): State => ({
   ...s,
   cels: new Map([...s.cels].map(([k, v]) => [k, Uint8Array.from(v)])),
   frames: s.frames.map((f) => ({ ...f })),
-  layers: s.layers.map((l) => ({ ...l })),
+  layers: s.layers.map((l) => ({
+    ...l,
+    ...(l.tileset && {
+      tileset: {
+        ...l.tileset,
+        tiles: l.tileset.tiles.map((t) => Uint8Array.from(t)),
+      },
+    }),
+    ...(l.tilemaps && {
+      tilemaps: new Map(
+        [...l.tilemaps].map(([f, m]) => [
+          f,
+          { ...m, bytes: Uint8Array.from(m.bytes) },
+        ])
+      ),
+    }),
+  })),
   links: new Map(s.links),
   palette: [...s.palette],
   props: new Map([...(s.props ?? [])].map(([k, v]) => [k, { ...v }])),
@@ -227,6 +277,18 @@ const shiftFrames = (s: State, to: (f: number) => number | null): void => {
   };
   s.cels = move(s.cels, (v) => v);
   s.links = move(s.links, (v) => to(v) ?? v);
+  for (const l of s.layers) {
+    if (l.tilemaps) {
+      const next = new Map<number, FakeTileMap>();
+      for (const [f, m] of l.tilemaps) {
+        const g = to(f);
+        if (g !== null) {
+          next.set(g, m);
+        }
+      }
+      l.tilemaps = next;
+    }
+  }
 };
 
 // Aseprite's tag rules, one frame at a time (see the frames.insert case in aseprite-handlers.lua).
@@ -259,6 +321,13 @@ const resizeState = (
   op: Extract<Op, { op: "canvas.resize" }>
 ): void => {
   const fill = s.colorMode === "indexed" ? s.transparentIndex : 0;
+  // Aseprite's crop moves tilemap cels by whole pixels and keeps their cells.
+  for (const l of s.layers) {
+    for (const m of l.tilemaps?.values() ?? []) {
+      m.x += op.x;
+      m.y += op.y;
+    }
+  }
   for (const [k, v] of s.cels.entries().toArray()) {
     const moved = moveCanvas(
       v,
@@ -302,13 +371,22 @@ const addLayer = (
   if (op.below !== undefined) {
     find(op.below);
   }
-  const l = {
+  const l: FakeLayer = {
     blend: "normal",
     group: Boolean(op.group),
     opacity: 255,
     path: op.path,
     visible: true,
   };
+  if (op.tilemap) {
+    const [w, h] = op.tilemap.grid;
+    l.tilemap = true;
+    l.tileset = {
+      grid: [w, h],
+      tiles: [new Uint8Array(w * h * bppOf(s.colorMode))],
+    };
+    l.tilemaps = new Map();
+  }
   s.layers.push(l);
   placeBlock(s, [l], parent, op.below);
 };
@@ -531,6 +609,83 @@ const applyOp = (s: State, op: Op) => {
   }
 };
 
+const checkWrites = (s: State, writes: WireWrite[]): void => {
+  for (const w of writes) {
+    const l = s.layers.find((x) => x.path === w.layer);
+    if (!l || l.group) {
+      throw new StructureError(`layer '${w.layer}' does not exist`);
+    }
+    if (w.frame >= s.frames.length) {
+      throw new StructureError(`frame ${w.frame} does not exist`);
+    }
+  }
+};
+
+/** Like handlers.lua's applyTiles: tiles first, each checked against what the daemon saw. */
+const applyTiles = (s: State, tiles: WireTiles, blobs: Uint8Array[]): void => {
+  const tilemapLayer = (path: string): FakeLayer => {
+    const l = s.layers.find((x) => x.path === path);
+    if (!l) {
+      throw new StructureError(`layer '${path}' does not exist`);
+    }
+    if (!l.tilemap || !l.tileset) {
+      throw new StructureError(`layer '${path}' is not a tilemap layer`);
+    }
+    return l;
+  };
+  for (const t of tiles.tilesets ?? []) {
+    const ts = tilemapLayer(t.layer).tileset as NonNullable<
+      FakeLayer["tileset"]
+    >;
+    for (const w of t.tiles) {
+      const same =
+        w.base === null
+          ? w.index >= ts.tiles.length
+          : w.index < ts.tiles.length &&
+            equal(ts.tiles[w.index], blobs[w.base]);
+      if (!same) {
+        throw new StructureError(
+          `tile ${w.index} of '${t.layer}' changed in Aseprite after the program read it`
+        );
+      }
+    }
+    for (const w of t.tiles) {
+      ts.tiles[w.index] = Uint8Array.from(blobs[w.next]);
+    }
+  }
+  for (const m of tiles.maps ?? []) {
+    const l = tilemapLayer(m.layer);
+    l.tilemaps ??= new Map();
+    const now = l.tilemaps.get(m.frame);
+    const b = m.base;
+    const same =
+      now && b
+        ? now.x === b.x &&
+          now.y === b.y &&
+          now.cols === b.cols &&
+          now.rows === b.rows &&
+          equal(now.bytes, blobs[b.blob])
+        : !now && !b;
+    if (!same) {
+      throw new StructureError(
+        `tiles on '${m.layer}'@${m.frame} changed in Aseprite after the program read them`
+      );
+    }
+    if (m.next) {
+      const { x, y, cols, rows, blob } = m.next;
+      l.tilemaps.set(m.frame, {
+        bytes: Uint8Array.from(blobs[blob]),
+        cols,
+        rows,
+        x,
+        y,
+      });
+    } else {
+      l.tilemaps.delete(m.frame);
+    }
+  }
+};
+
 export const createFakeLink = ({
   extension: initialExtension = "0.5.0",
 }: FakeLinkOptions = {}): FakeLink => {
@@ -588,9 +743,40 @@ export const createFakeLink = ({
   };
 
   /** handlers.lua's snapshot reply for one sprite state. */
-  const snapshotOf = (s: State): Reply => {
+  const snapshotOf = (s: State, tiles = false): Reply => {
     const blobs: Uint8Array[] = [];
     const cels = [];
+    const withTiles = tiles && compareVersions(extension, "0.6.0") >= 0;
+    const tilesets: {
+      grid: [number, number];
+      origin: [number, number];
+      tiles: number[];
+    }[] = [];
+    const tilemaps: Record<string, unknown>[] = [];
+    const layers = s.layers.map(({ tileset, tilemaps: maps, ...l }) => {
+      if (!withTiles || !tileset) {
+        return { ...l };
+      }
+      tilesets.push({
+        grid: [...tileset.grid],
+        origin: [0, 0],
+        tiles: tileset.tiles
+          .slice(1)
+          .map((t) => blobs.push(Uint8Array.from(t)) - 1),
+      });
+      for (const [frame, m] of maps ?? []) {
+        tilemaps.push({
+          blob: blobs.push(Uint8Array.from(m.bytes)) - 1,
+          cols: m.cols,
+          frame,
+          layer: l.path,
+          rows: m.rows,
+          x: m.x,
+          y: m.y,
+        });
+      }
+      return { ...l, tileset: tilesets.length - 1 };
+    });
     for (const [k, bytes] of s.cels) {
       const at = k.lastIndexOf("@");
       const linkFrame = s.links.get(k);
@@ -607,8 +793,9 @@ export const createFakeLink = ({
     const result = {
       cels,
       frames: s.frames.map((f) => ({ ...f })),
-      layers: s.layers.map((l) => ({ ...l })),
+      layers,
       palette: [...s.palette],
+      ...(withTiles && { tilemaps, tilesets }),
       slices: structuredClone(s.slices),
       sprite: {
         colorMode,
@@ -700,12 +887,14 @@ export const createFakeLink = ({
         ops,
         writes,
         props,
+        tiles,
       }: {
         sprite?: number | string;
         label: string;
         ops: Op[];
         writes: WireWrite[];
         props?: (FakeCelProps & { layer: string; frame: number })[];
+        tiles?: WireTiles;
       },
       blobs: Uint8Array[]
     ): Reply {
@@ -737,15 +926,10 @@ export const createFakeLink = ({
           }
           applyOp(next, op);
         }
-        for (const w of writes) {
-          const l = next.layers.find((x) => x.path === w.layer);
-          if (!l || l.group) {
-            throw new StructureError(`layer '${w.layer}' does not exist`);
-          }
-          if (w.frame >= next.frames.length) {
-            throw new StructureError(`frame ${w.frame} does not exist`);
-          }
+        if (tiles) {
+          applyTiles(next, tiles, blobs);
         }
+        checkWrites(next, writes);
       } catch (error) {
         if (error instanceof StructureError) {
           return {
@@ -797,7 +981,13 @@ export const createFakeLink = ({
       entry.undo.push({ agent: true, label, state: entry.state });
       entry.redo = [];
       entry.state = next;
-      return { result: { applied: true, cels: writes.length, label } };
+      return {
+        result: {
+          applied: true,
+          cels: writes.length + (tiles?.maps?.length ?? 0),
+          label,
+        },
+      };
     },
     duplicate({
       sprite,
@@ -970,12 +1160,12 @@ export const createFakeLink = ({
       entry.state = s;
       return { result: { palette: s.palette } };
     },
-    read_file({ path }: { path: string }): Reply {
+    read_file({ path, tiles }: { path: string; tiles?: boolean }): Reply {
       const saved = files.get(path);
       if (!saved) {
         throw new Error(`File not found: ${path}`);
       }
-      return snapshotOf(saved);
+      return snapshotOf(saved, tiles === true);
     },
     save({ path, sprite }: { path?: string; sprite?: number | string }): Reply {
       const { state } = need(sprite);
@@ -987,8 +1177,14 @@ export const createFakeLink = ({
       state.modified = false;
       return { result: { copy: false, saved } };
     },
-    snapshot({ sprite }: { sprite?: number | string }): Reply {
-      return snapshotOf(need(sprite).state);
+    snapshot({
+      sprite,
+      tiles,
+    }: {
+      sprite?: number | string;
+      tiles?: boolean;
+    }): Reply {
+      return snapshotOf(need(sprite).state, tiles === true);
     },
     sprites({ select }: { select?: number | string } = {}): Reply {
       if (select !== undefined) {
