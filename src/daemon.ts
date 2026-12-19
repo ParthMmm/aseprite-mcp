@@ -15,6 +15,7 @@ import {
   ListToolsRequestSchema,
   McpError,
   ErrorCode,
+  SUPPORTED_PROTOCOL_VERSIONS,
 } from "@modelcontextprotocol/sdk/types.js";
 
 import {
@@ -613,14 +614,9 @@ const discoverResult = (version: string) => ({
   capabilities: structuredClone(CAPABILITIES),
   instructions: INSTRUCTIONS,
   resultType: "complete",
-  supportedVersions: [
-    "2026-07-28",
-    "2025-11-25",
-    "2025-06-18",
-    "2025-03-26",
-    "2024-11-05",
-    "2024-10-07",
-  ],
+  // Only versions the SDK transport accepts. A modern (2026-07-28) client that finds none it speaks
+  // falls back to initialize; listing a version the transport rejects breaks every later request.
+  supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
   ttlMs: DISCOVER_CACHE_MS,
 });
 

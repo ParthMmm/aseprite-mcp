@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `server/discover` no longer lists protocol version `2026-07-28`, which the daemon does not implement. It now lists only the versions the MCP SDK transport accepts. Claude Code 2.1.352, which speaks `2026-07-28`, chose that version from the list and then had every `tools/list` refused with "Unsupported protocol version". It now falls back to `initialize` with `2025-11-25`.
+
 ## 0.5.0 - 2026-12-19
 
 - MCP Skills (`io.modelcontextprotocol/skills`, SEP-2640): the daemon and the stdio proxy serve `skill://aseprite/aseprite-codemode/SKILL.md` and one `references/<topic>.md` per `help()` topic, with `skills/list`, `skills/get`, `resources/list`, `resources/read` and `resources/directory/read`.
