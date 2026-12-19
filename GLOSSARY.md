@@ -32,9 +32,13 @@ Aseprite MCP lets an AI agent edit pixel art live in a running Aseprite instance
 
 ### Host storage & execution
 
-**Workspace**: The host directories and files the daemon owns or admits: allowed folders, sprites folder, views cache, inbox, saved palettes, saved libraries, pairing token, and autosave backups. _Avoid_: Storage service, file system, config dirs
+**Workspace**: The host directories and files the daemon owns or admits: allowed folders, sprites folder, views cache, inbox, saved palettes, saved libraries, pairing token, autosave backups and checkpoints. _Avoid_: Storage service, file system, config dirs
 
 **Inbox**: The workspace folder that `POST /files` uploads go to, under names the daemon picks; programs read them by path and `GET /files/inbox/` serves them. _Avoid_: Uploads dir, drop folder
+
+**Checkpoint**: A named copy of a sprite that `s.checkpoint(name)` saves in the workspace's checkpoints folder, to compare with, restore from or open as a new sprite. _Avoid_: Snapshot, save point (and `commit()`, which only ends an undo step)
+
+**Undo Ledger**: The extension's record of which undo steps of a sprite the agent made, with their labels, so `s.history()` can name them and `s.undo()` can refuse the artist's. _Avoid_: Undo log, history cache
 
 **Built-in Palette**: A named palette shipped with the daemon (such as `pico8` or `db32`) that `palette(name)` returns without a saved file; its name cannot be saved over or deleted. _Avoid_: Preset, default palette
 

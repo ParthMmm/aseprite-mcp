@@ -196,7 +196,58 @@ export interface OpenSpriteOptions {
   name?: string;
   /** With `new`: false keeps the artist's active sprite. */
   activate?: boolean;
+  /** With `openPath`: open an unsaved copy with no file (backups and checkpoints). */
+  copy?: boolean;
 }
+
+/** One Aseprite undo step: label and agent come from the extension's ledger (Aseprite keeps no labels for Lua). */
+export interface HistoryStep {
+  /** The commit label (or "setPalette", "setColorMode") for the agent's steps; null for the rest. */
+  label: string | null;
+  /** Made through MCP; false for the artist's steps and for steps from before the extension watched the sprite. */
+  agent: boolean;
+  /** HH:MM:SS for the artist's steps. */
+  time?: string;
+}
+
+export interface UndoHistory {
+  /** Newest first, at most 20. */
+  undo: HistoryStep[];
+  /** The steps redo would apply, next first, at most 20. */
+  redo: HistoryStep[];
+  undoSteps: number;
+  redoSteps: number;
+}
+
+export interface UndoOptions {
+  /** Undo steps the agent did not make, such as the artist's stroke. */
+  force?: boolean;
+}
+export const UNDO_OPTIONS = { force: true } satisfies OptionKeys<UndoOptions>;
+
+export interface UndoResult {
+  /** Steps undone or redone; fewer than asked when the history runs out. */
+  steps: number;
+  /** What each step was, newest first for undo (extension 0.6.0). */
+  items?: HistoryStep[];
+  /** Cels whose pixels changed. */
+  cels: { layer: string; frame: number; rect: R.Rect; pixels: number }[];
+  /** The canvas size after, when it changed. */
+  size?: [width: number, height: number];
+}
+
+/** A sprite read from a file (a checkpoint): its layers, frames and pixels, without a draft. */
+export type SpriteReader = Pick<
+  SpriteDraft,
+  | "name"
+  | "width"
+  | "height"
+  | "colorMode"
+  | "frames"
+  | "flatten"
+  | "readable"
+  | "layers"
+>;
 
 export interface DuplicateOptions {
   name?: string;
@@ -298,8 +349,11 @@ export interface SpriteDraft {
   setColorMode: (mode: ColorMode, o?: { dither?: Dither }) => Promise<void>;
   quantize: (colors: readonly string[], o?: QuantizeOptions) => QuantizeResult;
   commit: (label?: string) => Promise<CommitInfo>;
-  undo: (n?: number) => Promise<void>;
-  redo: (n?: number) => Promise<void>;
+  undo: (n?: number, o?: UndoOptions) => Promise<UndoResult>;
+  redo: (n?: number) => Promise<UndoResult>;
+  history: () => Promise<UndoHistory>;
+  /** Commits, then saves a copy of the sprite to `absPath` for readFile. */
+  checkpoint: (absPath: string) => Promise<void>;
   save: (absPath?: string) => Promise<unknown>;
   changes: () => Promise<ArtistChange[]>;
   /** Closes the sprite in Aseprite without committing or saving; the draft is unusable after. */
@@ -314,6 +368,8 @@ export interface SpriteSession {
   get: (id: number) => SpriteDraft | undefined;
   commitAll: (label?: string) => Promise<void>;
   discarded: () => DiscardedSprite[];
+  /** A sprite file read through Aseprite without leaving it open; checkpoints this daemon wrote come from memory. */
+  readFile: (absPath: string) => Promise<SpriteReader>;
 }
 
 export interface SpriteStore {
@@ -484,6 +540,9 @@ const LIFECYCLE_EXTENSION = "0.5.0";
 const METADATA_EXTENSION = "0.6.0";
 const CLEAR = "#00000000";
 const DEFAULT_PROPS: CelProps = { color: null, data: "", opacity: 255, z: 0 };
+const HISTORY_EXTENSION = "0.6.0";
+/** Checkpoints kept in memory per daemon; older ones are read back from their files. */
+const CHECKPOINT_CACHE = 8;
 const AUTO_LABEL = "program";
 const TAG_DIRECTIONS = new Set<string>([
   "forward",
@@ -2100,6 +2159,63 @@ const applyCelProps = (
   return { ...propsOf(d, key) };
 };
 
+const readerOf = (d: DraftState): SpriteReader => ({
+  colorMode: d.sprite.colorMode,
+  flatten: (frame, only) => flattenDraft(d, frame, only),
+  frames: () => d.structure.durations.length,
+  height: d.sprite.height,
+  layers: ({ groups = true } = {}) =>
+    d.structure.layers.filter((l) => groups || !l.group).map((l) => l.path),
+  name: d.sprite.name,
+  readable: (layer, frame) => readableOf(d, layer, frame),
+  width: d.sprite.width,
+});
+
+/** The cels whose pixels differ between two snapshots of one sprite. */
+const celChanges = (
+  before: DraftState,
+  after: DraftState
+): Pick<UndoResult, "cels" | "size"> => {
+  const { width: w, height: h } = after.sprite;
+  if (w !== before.sprite.width || h !== before.sprite.height) {
+    return { cels: [], size: [w, h] };
+  }
+  const a = baseMap(before);
+  const b = baseMap(after);
+  const cels: UndoResult["cels"] = [];
+  for (const key of new Set([...a.keys(), ...b.keys()])) {
+    const rect = diffRect(a.get(key) ?? null, b.get(key) ?? null, w, h);
+    if (rect) {
+      const { layer, frame } = parseKey(key);
+      cels.push({
+        frame,
+        layer,
+        pixels: diffCount(a.get(key) ?? null, b.get(key) ?? null),
+        rect,
+      });
+    }
+  }
+  return {
+    cels: cels.toSorted(
+      (x, y) => x.layer.localeCompare(y.layer) || x.frame - y.frame
+    ),
+  };
+};
+
+const isHistoryStep = (v: unknown): boolean =>
+  isRecord(v) && typeof v.agent === "boolean";
+
+const historySteps = (v: unknown): HistoryStep[] => {
+  if (!Array.isArray(v) || !v.every(isHistoryStep)) {
+    throw new Error("Aseprite sent a malformed undo history.");
+  }
+  return v.map((x: Record<string, unknown>) => ({
+    agent: x.agent === true,
+    label: typeof x.label === "string" ? x.label : null,
+    ...(typeof x.time === "string" && { time: x.time }),
+  }));
+};
+
 export const createSpriteStore = ({
   link,
   draftBytes,
@@ -2135,11 +2251,18 @@ export const createSpriteStore = ({
     }
   };
 
-  const snapshot = async (ref?: unknown): Promise<DraftState> => {
-    const { result, blobs } = await link.request(
-      "snapshot",
-      ref === undefined ? {} : { sprite: ref }
-    );
+  /** Checkpoint path -> the sprite as it was saved there, newest last. */
+  const checkpoints = new Map<string, DraftState>();
+  const remember = (absPath: string, d: DraftState): void => {
+    checkpoints.delete(absPath);
+    checkpoints.set(absPath, d);
+    for (const old of [...checkpoints.keys()].slice(0, -CHECKPOINT_CACHE)) {
+      checkpoints.delete(old);
+    }
+  };
+
+  const read = async (cmd: string, args: object): Promise<DraftState> => {
+    const { result, blobs } = await link.request(cmd, args);
     if (!isSnapshot(result)) {
       throw new Error("Aseprite sent a malformed snapshot reply.");
     }
@@ -2150,7 +2273,11 @@ export const createSpriteStore = ({
         `Sprite '${s.name}' holds ${mb(bytes)} MB of cel pixels; the limit is ${mb(draftBytes)} MB. Work on a smaller sprite.`
       );
     }
-    const d = buildDraft(result, blobs);
+    return buildDraft(result, blobs);
+  };
+
+  const snapshot = async (ref?: unknown): Promise<DraftState> => {
+    const d = await read("snapshot", ref === undefined ? {} : { sprite: ref });
     if (!lastSeen.has(d.sprite.id)) {
       lastSeen.set(d.sprite.id, baseMap(d));
     }
@@ -2180,7 +2307,16 @@ export const createSpriteStore = ({
       return record("new_sprite", result).spriteId;
     }
     if (o.openPath !== undefined) {
-      const { result } = await link.request("open", { path: o.openPath });
+      if (o.copy) {
+        needExtension(
+          "sprite({ open }) of a backup or checkpoint",
+          HISTORY_EXTENSION
+        );
+      }
+      const { result } = await link.request("open", {
+        path: o.openPath,
+        ...(o.copy && { copy: true }),
+      });
       return record("open", result).spriteId;
     }
     return o.id ?? o.name;
@@ -2200,6 +2336,17 @@ export const createSpriteStore = ({
       name: String(name),
       width: Number(width),
     }));
+  };
+
+  const readFile = async (absPath: string): Promise<SpriteReader> => {
+    const known = checkpoints.get(absPath);
+    if (known) {
+      return readerOf(known);
+    }
+    needExtension("reading a checkpoint file", HISTORY_EXTENSION);
+    const d = await read("read_file", { path: absPath });
+    remember(absPath, d);
+    return readerOf(d);
   };
 
   const openSession = (): SpriteSession => {
@@ -2326,23 +2473,76 @@ export const createSpriteStore = ({
     const history = async (
       st: { d: DraftState },
       action: "undo" | "redo",
-      n = 1
-    ): Promise<void> => {
+      n = 1,
+      o: UndoOptions = {}
+    ): Promise<UndoResult> => {
       wholeNumber(`${action}(n): n`, n);
+      checkFlag(`${action}({ force })`, o.force);
       if (pendingOf(st.d).dirty) {
         throw new Error(
           `${action}() would drop this program's uncommitted edits; call await s.commit() first.`
         );
       }
       const { id } = st.d.sprite;
-      if (directTarget()) {
-        await link.request("history", { action, sprite: id, steps: n });
-      } else {
-        await activate(id);
-        await link.request("history", { action, steps: n });
+      const ledger =
+        compareVersions(link.status().extension, HISTORY_EXTENSION) >= 0;
+      const before = await snapshot(id);
+      if (action === "undo" && !ledger && o.force !== true) {
+        // An older extension cannot tell whose step is on top; an artist edit since the daemon last looked may be.
+        const seen = lastSeen.get(id) ?? new Map<CelKey, Uint8Array>();
+        const now = baseMap(before);
+        const { width: w, height: h } = before.sprite;
+        for (const key of new Set([...seen.keys(), ...now.keys()])) {
+          if (diffRect(seen.get(key) ?? null, now.get(key) ?? null, w, h)) {
+            throw new Error(
+              `undo: the artist changed ${parseKey(key).layer} since this daemon last looked, so the top step may be theirs. Pass { force: true } to undo anyway, or update the Aseprite extension to ${HISTORY_EXTENSION}, which can tell.`
+            );
+          }
+        }
       }
+      const direct = directTarget();
+      if (!direct) {
+        await activate(id);
+      }
+      const { result } = await link.request("history", {
+        action,
+        steps: n,
+        ...(direct && { sprite: id }),
+        ...(ledger && { guard: true }),
+        ...(o.force === true && { force: true }),
+      });
+      const reply = record("history", result);
       st.d = await snapshot(id);
       lastSeen.set(id, baseMap(st.d));
+      return {
+        steps: typeof reply.steps === "number" ? reply.steps : n,
+        ...(reply.items !== undefined && { items: historySteps(reply.items) }),
+        ...celChanges(before, st.d),
+      };
+    };
+
+    const undoHistory = async (st: { d: DraftState }): Promise<UndoHistory> => {
+      needExtension("history", HISTORY_EXTENSION);
+      const { result } = await link.request("undo_steps", {
+        sprite: st.d.sprite.id,
+      });
+      const r = record("undo_steps", result);
+      return {
+        redo: historySteps(r.redo),
+        redoSteps: Number(r.redoSteps),
+        undo: historySteps(r.undo),
+        undoSteps: Number(r.undoSteps),
+      };
+    };
+
+    const checkpoint = async (
+      st: { d: DraftState },
+      absPath: string
+    ): Promise<void> => {
+      await commitState(st, AUTO_LABEL);
+      const { id } = st.d.sprite;
+      await link.request("backup", { path: absPath, sprite: id });
+      remember(absPath, await snapshot(id));
     };
 
     /** Palette and colour mode changes apply in Aseprite now, as their own undo step, then the draft re-reads. */
@@ -2361,7 +2561,7 @@ export const createSpriteStore = ({
       }
       await commitState(st, AUTO_LABEL);
       const { id } = st.d.sprite;
-      await link.request(cmd, { ...args(st.d), sprite: id });
+      await link.request(cmd, { ...args(st.d), label: what, sprite: id });
       st.d = await snapshot(id);
       lastSeen.set(id, baseMap(st.d));
     };
@@ -2479,6 +2679,7 @@ export const createSpriteStore = ({
         return applyCelProps(st.d, layer, frame, o);
       },
       changes: () => changesOf(st),
+      checkpoint: (absPath) => checkpoint(st, absPath),
       close: (o) => close(st, o),
       get colorMode() {
         return st.d.sprite.colorMode;
@@ -2511,6 +2712,7 @@ export const createSpriteStore = ({
       get height() {
         return st.d.sprite.height;
       },
+      history: () => undoHistory(st),
       get id() {
         return st.d.sprite.id;
       },
@@ -2652,7 +2854,7 @@ export const createSpriteStore = ({
       get tags() {
         return st.d.structure.tags;
       },
-      undo: (n) => history(st, "undo", n),
+      undo: (n, o) => history(st, "undo", n, o),
       get width() {
         return st.d.sprite.width;
       },
@@ -2731,6 +2933,7 @@ export const createSpriteStore = ({
       duplicate,
       get: (id) => states.get(id)?.api,
       open,
+      readFile,
     };
   };
 
