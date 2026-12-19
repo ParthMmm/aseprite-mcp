@@ -112,6 +112,7 @@ let linkStatus: LinkStatus = {
 };
 let statusListener: ((status: LinkStatus) => void) | undefined;
 let changesResult: (() => unknown) | null = null;
+let changesGate: Promise<unknown> | null = null;
 const hub = new EventHub({ maxEvents: 4, now: () => clock });
 
 const link: Link = {
@@ -125,6 +126,9 @@ const link: Link = {
   },
   request<T = unknown>(cmd: string): Promise<LinkReply<T>> {
     if (cmd === "changes") {
+      if (changesGate) {
+        return changesGate.then(() => ({ blobs: [], result: null as T }));
+      }
       if (!changesResult) {
         return Promise.reject(new Error("Unknown command 'changes'."));
       }
@@ -909,3 +913,142 @@ test("the stdio proxy runs concurrent event streams and cancels one on notificat
     proxy.child.kill();
   }
 });
+
+test("an invalid cursor falls back to the oldest event and still applies maxAgeMs", () => {
+  let now = 1000;
+  const fresh = new EventHub({ now: () => now });
+  fresh.emit("aseprite.sprite.committed", { imageCount: 0, sprites: [] });
+  now = 10_000;
+  for (const cursor of ["bogus", "v1:99"]) {
+    const polled = fresh.poll({
+      arguments: {},
+      cursor,
+      maxAgeMs: 500,
+      maxEvents: 50,
+      name: "aseprite.sprite.committed",
+    });
+    assert.deepEqual(polled.events, [], cursor);
+    assert.equal(polled.truncated, true, cursor);
+    assert.equal(polled.cursor, "v1:1", cursor);
+
+    const opened = fresh.openStream(
+      {
+        arguments: {},
+        cursor,
+        maxAgeMs: 500,
+        name: "aseprite.sprite.committed",
+      },
+      () => null
+    );
+    opened.unsubscribe();
+    assert.deepEqual(opened.replay, [], cursor);
+    assert.equal(opened.truncated, true, cursor);
+    assert.equal(opened.activeCursor, "v1:1", cursor);
+  }
+});
+
+test(
+  "heartbeats keep flowing while an artist changes check is slow",
+  { timeout: 10_000 },
+  async () => {
+    const gate = Promise.withResolvers<null>();
+    changesGate = gate.promise;
+    setLinkStatus({
+      aseprite: "1.3.18",
+      connected: true,
+      error: null,
+      extension: "0.6.0",
+    });
+    const controller = new AbortController();
+    try {
+      const response = await fetch(`${base}/mcp`, {
+        body: JSON.stringify({
+          id: "slow-check",
+          jsonrpc: "2.0",
+          method: "events/stream",
+          params: {
+            cursor: null,
+            heartbeatMs: 20,
+            name: "aseprite.artist.edited",
+          },
+        }),
+        headers: {
+          accept: "text/event-stream",
+          "content-type": "application/json",
+        },
+        method: "POST",
+        signal: controller.signal,
+      });
+      const sse = createSseReader(response);
+      await sse.next(
+        (message) =>
+          message.method === "notifications/events/heartbeat" &&
+          sse.messages.filter(
+            (seen) => seen.method === "notifications/events/heartbeat"
+          ).length >= 2,
+        3000
+      );
+    } finally {
+      changesGate = null;
+      gate.resolve(null);
+      controller.abort();
+    }
+  }
+);
+
+test(
+  "events/stream refuses streams past the cap with ResourceExhausted",
+  { timeout: 10_000 },
+  async (t) => {
+    const capDir = mkdtempSync(nodePath.join(tmpdir(), "mcp-events-cap-"));
+    const capped = await startDaemon({
+      eventHub: new EventHub(),
+      httpPort: 0,
+      link,
+      maxEventStreams: 1,
+      program,
+      version: VERSION,
+      workspace: createWorkspace({
+        allowedDirs: [capDir],
+        autosaveDir: null,
+        libDir: null,
+        palettesFile: nodePath.join(capDir, "palettes.json"),
+        spritesDir: capDir,
+        tokenEnv: "t".repeat(48),
+        tokenFile: nodePath.join(capDir, "token"),
+        viewsDir: nodePath.join(capDir, "views"),
+      }),
+      wsPort: 0,
+    });
+    assert.ok(capped);
+    const controller = new AbortController();
+    t.after(async () => {
+      controller.abort();
+      await capped.close().catch(() => null);
+      rmSync(capDir, { force: true, recursive: true });
+    });
+    const open = (id: string, signal?: AbortSignal): Promise<Response> =>
+      fetch(`http://127.0.0.1:${capped.port}/mcp`, {
+        body: JSON.stringify({
+          id,
+          jsonrpc: "2.0",
+          method: "events/stream",
+          params: { cursor: null, name: "aseprite.sprite.committed" },
+        }),
+        headers: {
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+        },
+        method: "POST",
+        ...(signal && { signal }),
+      });
+    const first = await open("first", controller.signal);
+    await createSseReader(first).next(
+      (message) => message.method === "notifications/events/active"
+    );
+    const refused = await open("second", AbortSignal.timeout(3000));
+    const second = (await refused.json()) as StreamMessage;
+    assert.equal(second.error?.code, -32_025);
+    assert.deepEqual(second.error?.data, { limit: "streams", max: 1 });
+  }
+);

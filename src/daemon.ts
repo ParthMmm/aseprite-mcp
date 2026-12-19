@@ -93,6 +93,9 @@ const CUSTOM_METHODS = new Set([
   "skills/list",
 ]);
 const DISCOVER_CACHE_MS = 300_000;
+const MAX_EVENT_STREAMS = 64;
+// A stream whose client stops reading is closed once this much output waits in memory.
+const MAX_STREAM_BUFFER_BYTES = 1024 * 1024;
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const LOOPBACK_IPV4 = /^127(?:\.\d{1,3}){3}$/u;
 const BEARER = /^bearer\s+(?<token>\S+)$/iu;
@@ -122,6 +125,8 @@ export interface DaemonOptions {
   workspace?: Workspace;
   link?: Link;
   eventHub?: EventHub;
+  /** Cap on open events/stream requests; past it a stream request gets ResourceExhausted. */
+  maxEventStreams?: number;
   tailnet?: Tailnet | null;
   httpHost?: string;
   remoteToken?: string | null;
@@ -578,6 +583,7 @@ interface ExtensionContext {
   activeStreams: Set<() => void>;
   hub: EventHub;
   link: Link;
+  maxEventStreams: number;
   version: string;
 }
 
@@ -636,6 +642,18 @@ const streamEvents = (
     );
     return;
   }
+  if (ctx.activeStreams.size >= ctx.maxEventStreams) {
+    sendRpcError(
+      res,
+      id,
+      new RpcError(
+        ErrorCodes.ResourceExhausted,
+        `At most ${ctx.maxEventStreams} event streams may be open.`,
+        { limit: "streams", max: ctx.maxEventStreams }
+      )
+    );
+    return;
+  }
   const grantedHeartbeatMs = grantHeartbeatMs(request.heartbeatMs);
   res.writeHead(200, {
     "cache-control": "no-cache",
@@ -645,10 +663,10 @@ const streamEvents = (
   res.flushHeaders();
   let closed = false;
   let heartbeatTimer: NodeJS.Timeout | undefined;
-  let lastWriteAt = 0;
   let checking = false;
-  const stream: { opened?: ReturnType<EventHub["openStream"]> } = {};
   const meta = { [HEARTBEAT_META_KEY]: id };
+  const stream: { opened?: ReturnType<EventHub["openStream"]> } = {};
+  const shutdown = { stop: (): void => undefined };
   const cleanup = (): void => {
     if (closed) {
       return;
@@ -657,7 +675,7 @@ const streamEvents = (
     clearTimeout(heartbeatTimer);
     heartbeatTimer = undefined;
     stream.opened?.unsubscribe();
-    ctx.activeStreams.delete(cleanup);
+    ctx.activeStreams.delete(shutdown.stop);
     if (!(res.writableEnded || res.destroyed)) {
       try {
         res.end();
@@ -689,7 +707,10 @@ const streamEvents = (
       cleanup();
       return false;
     }
-    lastWriteAt = Date.now();
+    if (res.writableLength > MAX_STREAM_BUFFER_BYTES) {
+      cleanup();
+      return false;
+    }
     scheduleHeartbeat();
     return true;
   };
@@ -717,40 +738,42 @@ const streamEvents = (
       },
     });
   };
-  const runHeartbeatCheck = async (): Promise<void> => {
+  // Starts a changes check without waiting for it, so a slow Aseprite cannot delay heartbeats.
+  const runChangesCheck = async (): Promise<void> => {
     if (checking) {
-      scheduleHeartbeat();
       return;
     }
     checking = true;
-    const started = Date.now();
     try {
       await checkArtistChanges(ctx.link, ctx.hub);
     } catch {
       /* A missing changes command is ignored. */
-    }
-    checking = false;
-    if (closed) {
-      return;
-    }
-    if (lastWriteAt < started) {
-      sendHeartbeat();
+    } finally {
+      checking = false;
     }
   };
   const onHeartbeat = (): void => {
     if (closed) {
       return;
     }
-    if (request.name !== "aseprite.artist.edited") {
-      sendHeartbeat();
-      return;
+    sendHeartbeat();
+    if (request.name === "aseprite.artist.edited") {
+      void runChangesCheck();
     }
-    void runHeartbeatCheck();
   };
   heartbeat.run = onHeartbeat;
 
+  // Server-initiated close (daemon shutdown) ends the stream with the StreamEventsResult frame.
+  shutdown.stop = () => {
+    write({
+      id,
+      jsonrpc: "2.0",
+      result: { _meta: meta, resultType: "complete" },
+    });
+    cleanup();
+  };
   stream.opened = ctx.hub.openStream(request, sendEvent);
-  ctx.activeStreams.add(cleanup);
+  ctx.activeStreams.add(shutdown.stop);
   res.on("close", cleanup);
   res.on("error", cleanup);
   req.on("aborted", cleanup);
@@ -768,14 +791,7 @@ const streamEvents = (
     sendEvent(occurrence);
   }
   if (request.name === "aseprite.artist.edited") {
-    const refresh = async (): Promise<void> => {
-      try {
-        await checkArtistChanges(ctx.link, ctx.hub);
-      } catch {
-        /* A missing changes command is ignored. */
-      }
-    };
-    void refresh();
+    void runChangesCheck();
   }
 };
 
@@ -939,6 +955,7 @@ export const startDaemon = async ({
   workspace = createWorkspace(),
   link: injectedLink,
   eventHub,
+  maxEventStreams = MAX_EVENT_STREAMS,
   version,
   httpHost = HOST,
   httpPort,
@@ -1111,6 +1128,7 @@ export const startDaemon = async ({
         activeStreams,
         hub,
         link,
+        maxEventStreams,
         version,
       })
     ) {

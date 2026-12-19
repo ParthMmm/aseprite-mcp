@@ -199,6 +199,8 @@ export const runProxy = async ({
     const { id } = message;
     const key = streamKey(id);
     const controller = new AbortController();
+    // A reused request id replaces its earlier stream instead of leaking it.
+    eventStreams.get(key)?.abort();
     eventStreams.set(key, controller);
     try {
       const response = await fetch(`${base(port)}/mcp?images=inline`, {

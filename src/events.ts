@@ -520,20 +520,15 @@ export class EventHub {
     const requested = match?.groups?.seq
       ? Number(match.groups.seq)
       : Number.NaN;
-    if (!match || !Number.isSafeInteger(requested) || requested > snapshotSeq) {
-      const oldest = this.#events[0]?.seq ?? snapshotSeq + 1;
-      return {
-        activeCursor: cursorFor(
-          this.#events.length > 0 ? oldest - 1 : snapshotSeq
-        ),
-        snapshotSeq,
-        startSeq: oldest,
-        truncated: true,
-      };
-    }
-    let startSeq = requested + 1;
-    let truncated = false;
     const oldest = this.#events[0]?.seq ?? snapshotSeq + 1;
+    // An unreadable cursor, or one ahead of this process (a daemon restart), replays from the oldest
+    // retained event; the age cutoff below still applies.
+    const valid =
+      match !== null &&
+      Number.isSafeInteger(requested) &&
+      requested <= snapshotSeq;
+    let startSeq = valid ? requested + 1 : oldest;
+    let truncated = !valid;
     if (startSeq < oldest) {
       startSeq = oldest;
       truncated = true;
