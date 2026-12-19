@@ -170,10 +170,21 @@ test("skills/get returns one skill and rejects unknown URIs with -32602", async 
   assert.equal((reference.error as { code: number }).code, -32_602);
 });
 
+test("skills/list and resources/directory/read reject cursors they never issued", async () => {
+  const list = await rpc("skills/list", { cursor: "page-2" });
+  assert.equal((list.error as { code: number }).code, -32_602);
+  const directory = await rpc("resources/directory/read", {
+    cursor: "page-2",
+    uri: "skill://aseprite/aseprite-codemode",
+  });
+  assert.equal((directory.error as { code: number }).code, -32_602);
+});
+
 test("resources/list and resources/read serve exact bytes matching digest and size", async () => {
   const manifest = await rpc("skills/list", {});
   const { skills } = manifest.result as {
     skills: {
+      frontmatter: Record<string, unknown>;
       resources: { uri: string; digest: string; size: number }[];
     }[];
   };
@@ -231,6 +242,16 @@ test("resources/list and resources/read serve exact bytes matching digest and si
   const skillText = (skillRead.result as { contents: { text: string }[] })
     .contents[0]?.text;
   assert.ok(skillText?.startsWith("---\nname: aseprite-codemode\n"));
+  // The entry's frontmatter must equal the served SKILL.md frontmatter (plain `key: value` lines).
+  const block = /^---\n(?<yaml>[\s\S]*?)\n---\n/u.exec(skillText ?? "")?.groups
+    ?.yaml;
+  const served = Object.fromEntries(
+    (block ?? "").split("\n").map((line) => {
+      const colon = line.indexOf(": ");
+      return [line.slice(0, colon), line.slice(colon + 2)];
+    })
+  );
+  assert.deepEqual(served, skill.frontmatter);
   assert.match(skillText ?? "", /references\/maps\.md/u);
 
   await Promise.all(

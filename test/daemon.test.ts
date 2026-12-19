@@ -242,6 +242,23 @@ test("foreign Host headers and non-loopback Origins are rejected", async () => {
     403
   );
   assert.equal(await rawGet("/health", { host: `127.0.0.1:${port + 1}` }), 403);
+  // Extension methods the daemon answers itself sit behind the same Host check.
+  for (const method of [
+    "skills/list",
+    "resources/directory/read",
+    "events/poll",
+    "events/stream",
+  ]) {
+    // oxlint-disable-next-line no-await-in-loop
+    const res = await rawRequest(
+      port,
+      "POST",
+      "/mcp",
+      { "content-type": "application/json", host: `evil.example:${port}` },
+      { id: 1, jsonrpc: "2.0", method, params: {} }
+    );
+    assert.equal(res.status, 403, method);
+  }
 });
 
 test("POST /shutdown stops the daemon cleanly", async () => {
@@ -386,6 +403,88 @@ test("remote bearer mode authenticates remote callers, inlines views, blocks cro
       type: "image",
     });
     assert.deepEqual(extra, []);
+
+    // Extension methods the daemon answers itself get the same auth checks as the SDK handler.
+    const extensionCalls = [
+      { method: "skills/list", params: {} },
+      {
+        method: "skills/get",
+        params: { uri: "skill://aseprite/aseprite-codemode/SKILL.md" },
+      },
+      {
+        method: "resources/directory/read",
+        params: { uri: "skill://aseprite" },
+      },
+      {
+        method: "resources/read",
+        params: { uri: "skill://aseprite/aseprite-codemode/SKILL.md" },
+      },
+      { method: "server/discover", params: {} },
+      {
+        method: "events/poll",
+        params: { cursor: null, name: "aseprite.sprite.committed" },
+      },
+      {
+        method: "events/stream",
+        params: { cursor: null, name: "aseprite.sprite.committed" },
+      },
+    ];
+    const jsonHeaders = {
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+    };
+    for (const { method, params } of extensionCalls) {
+      const body = { id: 1, jsonrpc: "2.0", method, params };
+      // oxlint-disable-next-line no-await-in-loop
+      const noToken = await rawRequest(
+        port,
+        "POST",
+        "/mcp",
+        { ...jsonHeaders, host: remoteHost },
+        body
+      );
+      assert.equal(noToken.status, 401, method);
+      // oxlint-disable-next-line no-await-in-loop
+      const badToken = await rawRequest(
+        port,
+        "POST",
+        "/mcp",
+        {
+          ...jsonHeaders,
+          authorization: `Bearer ${"x".repeat(48)}`,
+          host: remoteHost,
+        },
+        body
+      );
+      assert.equal(badToken.status, 401, method);
+      // oxlint-disable-next-line no-await-in-loop
+      const crossOrigin = await rawRequest(
+        port,
+        "POST",
+        "/mcp",
+        {
+          ...jsonHeaders,
+          authorization: `Bearer ${remoteToken}`,
+          host: remoteHost,
+          origin: "https://evil.example",
+        },
+        body
+      );
+      assert.equal(crossOrigin.status, 403, method);
+    }
+    const skills = await rawRequest(
+      port,
+      "POST",
+      "/mcp",
+      {
+        ...jsonHeaders,
+        authorization: `Bearer ${remoteToken}`,
+        host: remoteHost,
+      },
+      { id: 1, jsonrpc: "2.0", method: "skills/list", params: {} }
+    );
+    assert.equal(skills.status, 200, skills.body);
+    assert.equal(JSON.parse(skills.body).result.resultType, "complete");
 
     // Cross-site Origin and Sec-Fetch-Site are rejected even with a valid bearer token.
     const foreignOrigin = await rawRequest(port, "GET", "/health", {

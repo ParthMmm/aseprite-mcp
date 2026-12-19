@@ -180,13 +180,17 @@ const withCache = <T extends Record<string, unknown>>(
   ttlMs: SKILL_TTL_MS,
 });
 
+// Every list fits one page and no nextCursor is ever issued, so any cursor is unknown.
+const rejectCursor = (params: unknown): void => {
+  if (paramsObject(params).cursor !== undefined) {
+    throw new RpcError(-32_602, "Unknown cursor.");
+  }
+};
+
 export const listSkills = (
   params?: unknown
 ): ReturnType<typeof withCache<{ skills: SkillEntry[] }>> => {
-  const { cursor } = paramsObject(params);
-  if (cursor !== undefined && typeof cursor !== "string") {
-    throw new RpcError(-32_602, "params.cursor must be a string.");
-  }
+  rejectCursor(params);
   return withCache({ skills: [skillEntry()] });
 };
 
@@ -242,6 +246,7 @@ export const readSkillDirectory = (
   params: unknown
 ): ReturnType<typeof withCache<{ resources: ResourceMetadata[] }>> => {
   const uri = uriParam(params);
+  rejectCursor(params);
   const resources = directoryChildren(uri);
   if (!resources) {
     throw new RpcError(-32_602, `Unknown directory: ${uri}`, { uri });

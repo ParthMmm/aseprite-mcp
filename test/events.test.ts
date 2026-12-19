@@ -2,7 +2,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  createServer as createHttpServer,
+  request as httpRequest,
+} from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import nodePath from "node:path";
 import { after, before, test } from "node:test";
@@ -1083,3 +1090,149 @@ test("grantHeartbeatMs clamps to 1 s and 60 s and defaults to 30 s", () => {
     [1000, 5000, 60_000, 30_000]
   );
 });
+
+test(
+  "events/stream drops a client that stops reading once 1 MiB waits in memory",
+  { timeout: 10_000 },
+  async (t) => {
+    const dropDir = mkdtempSync(nodePath.join(tmpdir(), "mcp-events-drop-"));
+    const dropHub = new EventHub({ maxEvents: 1 });
+    const dropped = await startDaemon({
+      eventHub: dropHub,
+      httpPort: 0,
+      // Without onStatusChange, so the main daemon keeps the shared status listener.
+      link: { request: link.request, status: link.status },
+      program,
+      version: VERSION,
+      workspace: createWorkspace({
+        allowedDirs: [dropDir],
+        autosaveDir: null,
+        libDir: null,
+        palettesFile: nodePath.join(dropDir, "palettes.json"),
+        spritesDir: dropDir,
+        tokenEnv: "t".repeat(48),
+        tokenFile: nodePath.join(dropDir, "token"),
+        viewsDir: nodePath.join(dropDir, "views"),
+      }),
+      wsPort: 0,
+    });
+    assert.ok(dropped);
+    t.after(async () => {
+      await dropped.close().catch(() => null);
+      rmSync(dropDir, { force: true, recursive: true });
+    });
+    const req = httpRequest({
+      headers: {
+        accept: "text/event-stream",
+        "content-type": "application/json",
+      },
+      host: "127.0.0.1",
+      method: "POST",
+      path: "/mcp",
+      port: dropped.port,
+    });
+    req.end(
+      JSON.stringify({
+        id: "slow-reader",
+        jsonrpc: "2.0",
+        method: "events/stream",
+        params: { cursor: null, name: "aseprite.sprite.committed" },
+      })
+    );
+    // The client never reads the body, so the daemon's socket buffer only grows.
+    const [res] = (await once(req, "response")) as [IncomingMessage];
+    assert.equal(res.statusCode, 200);
+    assert.equal(dropHub.subscriberCount, 1);
+    const name = "x".repeat(64 * 1024);
+    // 64 MiB is far past the 1 MiB cap plus what the kernel socket buffers hold.
+    for (let i = 0; i < 1024 && dropHub.subscriberCount > 0; i += 1) {
+      dropHub.emit("aseprite.sprite.committed", {
+        imageCount: 0,
+        sprites: [{ id: i, name }],
+      });
+    }
+    assert.equal(dropHub.subscriberCount, 0, "the stalled stream was dropped");
+    // The daemon destroyed the socket, so the client sees the response abort and close.
+    const closed = Promise.withResolvers<null>();
+    res.on("error", () => null);
+    res.on("close", () => closed.resolve(null));
+    res.resume();
+    await closed.promise;
+  }
+);
+
+test(
+  "the stdio proxy closes the earlier stream when a request id is reused",
+  { timeout: 15_000 },
+  async (t) => {
+    // A fake daemon that holds every events/stream open and records it.
+    const streams: ServerResponse[] = [];
+    let arrived = Promise.withResolvers<null>();
+    const fake = createHttpServer((req, res) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({ name: "aseprite-mcp", pid: 0, version: "999.0.0" })
+        );
+        return;
+      }
+      let body = "";
+      req.on("data", (chunk: Buffer) => (body += chunk));
+      req.on("end", () => {
+        const { id } = JSON.parse(body) as { id: string };
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          `data: ${JSON.stringify({
+            jsonrpc: "2.0",
+            method: "notifications/events/active",
+            params: { _meta: { [SUBSCRIPTION_META]: id }, cursor: "v1:0" },
+          })}\n\n`
+        );
+        streams.push(res);
+        arrived.resolve(null);
+      });
+    });
+    fake.listen(0, "127.0.0.1");
+    await once(fake, "listening");
+    const ctx = await isolatedEnv();
+    const proxy = startProxy({
+      ...ctx.env,
+      ASEPRITE_MCP_HTTP_PORT: String((fake.address() as AddressInfo).port),
+    });
+    t.after(async () => {
+      proxy.child.kill();
+      fake.closeAllConnections();
+      fake.close();
+      await ctx.cleanup();
+    });
+    const open = async (): Promise<ServerResponse> => {
+      arrived = Promise.withResolvers<null>();
+      proxy.send({
+        id: "dup",
+        jsonrpc: "2.0",
+        method: "events/stream",
+        params: { cursor: null, name: "aseprite.sprite.committed" },
+      });
+      await arrived.promise;
+      const res = streams.at(-1);
+      assert.ok(res);
+      return res;
+    };
+    const first = await open();
+    const firstClosed = once(first, "close");
+    const second = await open();
+    await firstClosed;
+    assert.equal(
+      second.destroyed,
+      false,
+      "the reused id's new stream stays open"
+    );
+    const secondClosed = once(second, "close");
+    proxy.send({
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId: "dup" },
+    });
+    await secondClosed;
+  }
+);
