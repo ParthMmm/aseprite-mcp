@@ -262,12 +262,10 @@ const classifyRequest = (
     }
   }
   if (remoteToken) {
-    if (
-      !(
-        fetchSiteAllowed(req.headers["sec-fetch-site"]) &&
-        remoteOriginAllowed(origin, host)
-      )
-    ) {
+    if (!(
+      fetchSiteAllowed(req.headers["sec-fetch-site"]) &&
+      remoteOriginAllowed(origin, host)
+    )) {
       return {
         error: "Cross-origin browser requests are not allowed.",
         status: 403,
@@ -1037,7 +1035,7 @@ export const startDaemon = async ({
       const envelope = await runtime.execute(code, options);
       backups.schedule(envelope.commit ?? []);
       if (envelope.images?.length) {
-        Promise.allSettled([workspace.pruneViews()]);
+        void Promise.allSettled([workspace.pruneViews()]);
       }
       emitCommitEvents(hub, envelope);
       return envelope;
