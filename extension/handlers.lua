@@ -22,6 +22,51 @@ local function sameSprite(a, b)
   return ok and same
 end
 
+-- Undo ledger. Aseprite's Lua API counts undo steps but gives no labels, so the extension records who made each
+-- step: Sprite events fire "change" once per new step (fromUndo false) and once per undo or redo (fromUndo true).
+-- A step made while a daemon command runs is the agent's, with that command's label; any other is the artist's.
+-- Steps made before the extension watched the sprite are unknown ({}). ledgers[id].steps runs bottom to top.
+local ledgers = {}
+local agentLabel
+
+local function dropOldest(steps, n)
+  if n <= 0 then return steps end
+  local kept = {}
+  for i = n + 1, #steps do kept[#kept + 1] = steps[i] end
+  return kept
+end
+
+-- Aseprite's undo limit drops the oldest steps without an event, so the counts win over the ledger.
+local function reconcile(ledger, sprite)
+  local h = sprite.undoHistory
+  local total = h.undoSteps + h.redoSteps
+  local steps = dropOldest(ledger.steps, #ledger.steps - total)
+  if #steps < total then
+    local padded = {}
+    for i = 1, total - #steps do padded[i] = {} end
+    for _, step in ipairs(steps) do padded[#padded + 1] = step end
+    steps = padded
+  end
+  ledger.steps, ledger.top = steps, h.undoSteps
+end
+
+local function watch(sprite, id)
+  local ledger = { steps = {}, top = 0 }
+  ledgers[id] = ledger
+  reconcile(ledger, sprite)
+  sprite.events:on("change", function(ev)
+    local top = sprite.undoHistory.undoSteps
+    if not ev.fromUndo then
+      local steps = dropOldest(ledger.steps, ledger.top + 1 - top)
+      for i = #steps, top, -1 do steps[i] = nil end
+      for i = #steps + 1, top - 1 do steps[i] = {} end
+      steps[top] = agentLabel and { agent = true, label = agentLabel } or { agent = false, time = os.date("%H:%M:%S") }
+      ledger.steps = steps
+    end
+    ledger.top = top
+  end)
+end
+
 local function spriteId(sprite)
   for _, entry in ipairs(registry) do
     if sameSprite(entry.sprite, sprite) then return entry.id end
@@ -29,6 +74,7 @@ local function spriteId(sprite)
   local id = nextId
   nextId = nextId + 1
   registry[#registry + 1] = { sprite = sprite, id = id }
+  watch(sprite, id)
   return id
 end
 
@@ -54,7 +100,9 @@ end
 
 local function resolve(ref)
   if ref == nil then
-    return app.activeSprite or fail("No active sprite.")
+    local active = app.activeSprite or fail("No active sprite.")
+    spriteId(active)
+    return active
   end
   for _, entry in ipairs(openSprites()) do
     if entry.id == ref or nameOf(entry.sprite) == ref then return entry.sprite end
@@ -233,16 +281,46 @@ function handlers.close(args)
   end
   sprite:close()
   owners[id] = nil
+  ledgers[id] = nil
   openSprites()
   return { closed = id }
 end
 
+local function openFile(path)
+  if type(path) ~= "string" or not app.fs.isFile(path) then fail("File not found: " .. tostring(path)) end
+  for _, entry in ipairs(openSprites()) do
+    if entry.sprite.filename == path then return entry.sprite, false end
+  end
+  return app.open(path) or fail("Aseprite could not open " .. path), true
+end
+
+-- copy = true opens an unsaved copy with no file (named like the file), so saving it never writes over a backup.
 function handlers.open(args)
   local path = args.path
-  if type(path) ~= "string" or not app.fs.isFile(path) then fail("File not found: " .. tostring(path)) end
-  local sprite = app.open(path) or fail("Aseprite could not open " .. path)
+  local sprite, opened = openFile(path)
+  if args.copy then
+    local source = sprite
+    sprite = Sprite(source)
+    sprite.filename = app.fs.fileName(path)
+    if opened then source:close() end
+  end
   app.activeSprite = sprite
   return spriteInfo(sprite)
+end
+
+-- The snapshot of a file, read without leaving it open or changing the artist's active sprite.
+function handlers.read_file(args)
+  local active = app.activeSprite
+  local sprite, opened = openFile(args.path)
+  local id = spriteId(sprite)
+  local ok, result, blobs = pcall(handlers.snapshot, { sprite = id })
+  if opened then
+    sprite:close()
+    ledgers[id] = nil
+  end
+  if active then app.activeSprite = active end
+  if not ok then error(result, 0) end
+  return result, blobs
 end
 
 function handlers.save(args)
@@ -279,19 +357,6 @@ function handlers.sprites(args)
     }
   end
   return result
-end
-
-function handlers.history(args)
-  local action = args.action
-  local step = (action == "undo" and app.undo) or (action == "redo" and app.redo)
-    or fail("history action must be 'undo' or 'redo'.")
-  local sprite = resolve(args.sprite)
-  if args.sprite ~= nil and (app.activeSprite == nil or not sameSprite(app.activeSprite, sprite)) then
-    app.activeSprite = sprite
-  end
-  local steps = args.steps or 1
-  for _ = 1, steps do step() end
-  return { done = action, steps = steps }
 end
 
 -- The selection's shape as rows over its bounds ("#" selected, "." not), or nil for a plain rectangle.
@@ -406,6 +471,59 @@ local function withActive(sprite, fn)
   local ok, err = pcall(fn)
   if active then app.activeSprite = active end
   if not ok then error(err, 0) end
+end
+
+local function stepInfo(step)
+  return { agent = step.agent == true, label = step.label, time = step.time }
+end
+
+local function ledgerOf(sprite)
+  local ledger = ledgers[spriteId(sprite)]
+  reconcile(ledger, sprite)
+  return ledger
+end
+
+-- The newest undo steps first, then the steps redo would apply, at most `limit` (default 20) of each.
+function handlers.undo_steps(args)
+  local ledger = ledgerOf(resolve(args.sprite))
+  local limit = args.limit or 20
+  local undo, redo = {}, {}
+  for i = ledger.top, math.max(1, ledger.top - limit + 1), -1 do undo[#undo + 1] = stepInfo(ledger.steps[i]) end
+  for i = ledger.top + 1, math.min(#ledger.steps, ledger.top + limit) do redo[#redo + 1] = stepInfo(ledger.steps[i]) end
+  return { undo = undo, redo = redo, undoSteps = ledger.top, redoSteps = #ledger.steps - ledger.top }
+end
+
+local function describeStep(step)
+  if step.agent then return "the agent's '" .. tostring(step.label) .. "'" end
+  if step.time then return "an edit the artist made at " .. step.time end
+  return "an edit from before the extension watched this sprite"
+end
+
+-- Undo checks every step it would revert in the same call, so the artist cannot slip a stroke in between: a step
+-- the agent did not make stops it unless args.force. app.undo acts on the active sprite; the artist's comes back.
+function handlers.history(args)
+  local action = args.action
+  local step = (action == "undo" and app.undo) or (action == "redo" and app.redo)
+    or fail("history action must be 'undo' or 'redo'.")
+  local sprite = resolve(args.sprite)
+  local ledger = ledgerOf(sprite)
+  local available = action == "undo" and ledger.top or #ledger.steps - ledger.top
+  local steps = math.min(args.steps or 1, available)
+  local items = {}
+  for k = 1, steps do
+    local i = action == "undo" and ledger.top - k + 1 or ledger.top + k
+    local s = ledger.steps[i]
+    if action == "undo" and args.guard and not args.force and not s.agent then
+      fail("undo: step " .. k .. " back is " .. describeStep(s) .. ", not this agent's. Pass { force: true } to undo it anyway.")
+    end
+    items[k] = stepInfo(s)
+  end
+  if steps > 0 then
+    withActive(sprite, function()
+      for _ = 1, steps do step() end
+    end)
+  end
+  return { done = action, steps = steps, items = items }
 end
 
 -- map[i + 1] is the new index for old index i. Linked cels share one image, so each image is remapped once.
@@ -854,7 +972,11 @@ end
 function M.handle(cmd, args, blobs)
   local h = handlers[cmd]
   if not h then fail("Unknown command '" .. tostring(cmd) .. "'") end
-  local result, out = h(args or {}, blobs or {})
+  -- Every undo step Aseprite adds while this runs is the agent's.
+  agentLabel = (args and args.label) or cmd
+  local ok, result, out = pcall(h, args or {}, blobs or {})
+  agentLabel = nil
+  if not ok then error(result, 0) end
   return result, out or {}
 end
 
