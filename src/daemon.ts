@@ -870,6 +870,23 @@ const handleExtensionRequest = async (
   if (!isCustomRequest(body)) {
     return false;
   }
+  // The same plain 400 the SDK transport gives MCP methods. A modern client reads it as a legacy server
+  // and falls back to initialize; a -32022 error would tell it to stay modern.
+  const requested = req.headers["mcp-protocol-version"];
+  if (
+    typeof requested === "string" &&
+    !SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
+  ) {
+    sendJson(res, 400, {
+      error: {
+        code: -32_000,
+        message: `Bad Request: Unsupported protocol version: ${requested} (supported versions: ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")})`,
+      },
+      id: null,
+      jsonrpc: "2.0",
+    });
+    return true;
+  }
   const { id, method, params } = body;
   if (method === "events/stream") {
     try {

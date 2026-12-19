@@ -186,6 +186,27 @@ test("every version server/discover advertises is accepted on later requests", a
   );
 });
 
+test("a 2026-07-28 request gets the plain 400 that makes modern clients fall back to initialize", async () => {
+  const methods = [
+    "server/discover",
+    "tools/list",
+    "skills/list",
+    "events/list",
+  ];
+  const answers = await Promise.all(
+    methods.map((method) =>
+      post(method, {}, { "mcp-protocol-version": "2026-07-28" })
+    )
+  );
+  assert.deepEqual(
+    answers.map(({ body, status }) => [
+      status,
+      (body as { error?: { code: number } }).error?.code,
+    ]),
+    methods.map(() => [400, -32_000])
+  );
+});
+
 test("feedback rejects an unknown kind or empty text", async () => {
   const client = await connect();
   await Promise.all(

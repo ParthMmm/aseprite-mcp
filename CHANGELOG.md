@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `server/discover` no longer lists protocol version `2026-07-28`, which the daemon does not implement. It now lists only the versions the MCP SDK transport accepts. Claude Code 2.1.352, which speaks `2026-07-28`, chose that version from the list and then had every `tools/list` refused with "Unsupported protocol version". It now falls back to `initialize` with `2025-11-25`.
+- MCP protocol `2026-07-28` (Claude Code 2.1.352): `server/discover` no longer lists `2026-07-28`, which the daemon does not implement, and now lists only the versions the MCP SDK transport accepts. A request whose `MCP-Protocol-Version` header names an unsupported version gets the same plain 400 from `server/discover`, `skills/*`, `events/*` and `resources/*` as from `tools/list`. Before, Claude Code chose `2026-07-28` from the discover list, and the daemon refused every `tools/list` with "Unsupported protocol version". Claude Code now falls back to `initialize` with `2025-11-25`.
 
 ## 0.5.0 - 2026-12-19
 
