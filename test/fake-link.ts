@@ -1,5 +1,8 @@
 // In-memory Aseprite behind the Link seam: RGB, indexed, and gray sprites, full-canvas raw sprite-mode bytes,
 // one undo step per applied commit, compare-and-swap per written cel, and configurable extension version.
+import { mkdirSync, writeFileSync } from "node:fs";
+import nodePath from "node:path";
+
 import { formatHex } from "../src/color.ts";
 import { compareVersions } from "../src/link.ts";
 import type { Link, LinkReply, LinkStatus } from "../src/link.ts";
@@ -59,8 +62,10 @@ interface State {
   props?: Map<string, FakeCelProps>;
 }
 
+/** One undo step: the state before it, and who made it, as handlers.lua's ledger records it. */
 interface Step {
   label: string;
+  agent: boolean;
   state: State;
 }
 
@@ -69,6 +74,9 @@ interface Entry {
   undo: Step[];
   redo: Step[];
 }
+
+const stepInfo = ({ agent, label }: Step) =>
+  agent ? { agent, label } : { agent, time: "12:00:00" };
 
 /** A cel write as it travels on the wire: base and next index the blob list, null means no cel. */
 interface WireWrite {
@@ -579,7 +587,59 @@ export const createFakeLink = ({
     return found;
   };
 
+  /** handlers.lua's snapshot reply for one sprite state. */
+  const snapshotOf = (s: State): Reply => {
+    const blobs: Uint8Array[] = [];
+    const cels = [];
+    for (const [k, bytes] of s.cels) {
+      const at = k.lastIndexOf("@");
+      const linkFrame = s.links.get(k);
+      cels.push({
+        blob: blobs.length,
+        frame: Number(k.slice(at + 1)),
+        layer: k.slice(0, at),
+        ...(linkFrame !== undefined && { link: linkFrame }),
+        ...s.props?.get(k),
+      });
+      blobs.push(Uint8Array.from(bytes));
+    }
+    const { id, name, path, width, height, colorMode, transparentIndex } = s;
+    const result = {
+      cels,
+      frames: s.frames.map((f) => ({ ...f })),
+      layers: s.layers.map((l) => ({ ...l })),
+      palette: [...s.palette],
+      slices: structuredClone(s.slices),
+      sprite: {
+        colorMode,
+        height,
+        id,
+        name,
+        transparentIndex,
+        width,
+        ...(path && { path }),
+      },
+      tags: s.tags.map((t) => ({ ...t })),
+      ...(s.selection && { selection: s.selection }),
+      ...(s.selection &&
+        s.selectionMask &&
+        compareVersions(extension, "0.5.0") >= 0 && {
+          selectionMask: [...s.selectionMask],
+        }),
+    };
+    return { blobs, result };
+  };
+
+  /** Backups and checkpoints the fake saved, by path. */
+  const files = new Map<string, State>();
+
   const handlers = {
+    backup({ sprite, path }: { sprite: number; path: string }): Reply {
+      files.set(path, clone(need(sprite).state));
+      mkdirSync(nodePath.dirname(path), { recursive: true });
+      writeFileSync(path, "fake aseprite file");
+      return { result: { copy: true, saved: path } };
+    },
     close({
       sprite,
       owner,
@@ -624,7 +684,11 @@ export const createFakeLink = ({
       }
       s.colorMode = mode;
       s.modified = true;
-      entry.undo.push({ label: "Color Mode", state: entry.state });
+      entry.undo.push({
+        agent: true,
+        label: "setColorMode",
+        state: entry.state,
+      });
       entry.redo = [];
       entry.state = s;
       return { result: { colorMode: mode } };
@@ -730,7 +794,7 @@ export const createFakeLink = ({
       }
       setProps(next, props);
       next.modified = true;
-      entry.undo.push({ label: `MCP: ${label}`, state: entry.state });
+      entry.undo.push({ agent: true, label, state: entry.state });
       entry.redo = [];
       entry.state = next;
       return { result: { applied: true, cels: writes.length, label } };
@@ -764,28 +828,48 @@ export const createFakeLink = ({
       action,
       sprite,
       steps = 1,
+      guard,
+      force,
     }: {
       action: "undo" | "redo";
       sprite?: number | string;
       steps?: number;
+      guard?: boolean;
+      force?: boolean;
     }): Reply {
       const entry = need(sprite);
-      if (sprite !== undefined) {
+      const ledger = compareVersions(extension, "0.6.0") >= 0;
+      if (sprite !== undefined && !ledger) {
         active = entry.state.id;
       }
-      for (let i = 0; i < steps; i += 1) {
-        const [from, to] =
+      const from = action === "undo" ? entry.undo : entry.redo;
+      const n = ledger ? Math.min(steps, from.length) : steps;
+      const items = from.slice(Math.max(0, from.length - n)).toReversed();
+      if (action === "undo" && guard && !force) {
+        const k = items.findIndex((step) => !step.agent);
+        if (k !== -1) {
+          throw new Error(
+            `undo: step ${k + 1} back is an edit the artist made at 12:00:00, not this agent's. Pass { force: true } to undo it anyway.`
+          );
+        }
+      }
+      for (let i = 0; i < n; i += 1) {
+        const [src, to] =
           action === "undo"
             ? [entry.undo, entry.redo]
             : [entry.redo, entry.undo];
-        const step = from.pop();
+        const step = src.pop();
         if (!step) {
           break;
         }
-        to.push({ label: step.label, state: entry.state });
+        to.push({ ...step, state: entry.state });
         entry.state = step.state;
       }
-      return { result: { done: action, steps } };
+      return {
+        result: ledger
+          ? { done: action, items: items.map(stepInfo), steps: n }
+          : { done: action, steps },
+      };
     },
     new_sprite({
       width,
@@ -829,8 +913,23 @@ export const createFakeLink = ({
       };
       return created(state, o);
     },
-    open({ path }: { path: string }): Reply {
-      throw new Error(`File not found: ${path}`);
+    open({ path, copy }: { path: string; copy?: boolean }): Reply {
+      const saved = files.get(path);
+      if (!saved) {
+        throw new Error(`File not found: ${path}`);
+      }
+      const id = nextId;
+      nextId += 1;
+      return created(
+        {
+          ...clone(saved),
+          id,
+          modified: false,
+          name: nodePath.basename(path),
+          path: copy ? null : path,
+        },
+        {}
+      );
     },
     palette({
       sprite,
@@ -866,10 +965,17 @@ export const createFakeLink = ({
         }
       }
       s.modified = true;
-      entry.undo.push({ label: "MCP: palette", state: entry.state });
+      entry.undo.push({ agent: true, label: "setPalette", state: entry.state });
       entry.redo = [];
       entry.state = s;
       return { result: { palette: s.palette } };
+    },
+    read_file({ path }: { path: string }): Reply {
+      const saved = files.get(path);
+      if (!saved) {
+        throw new Error(`File not found: ${path}`);
+      }
+      return snapshotOf(saved);
     },
     save({ path, sprite }: { path?: string; sprite?: number | string }): Reply {
       const { state } = need(sprite);
@@ -882,46 +988,7 @@ export const createFakeLink = ({
       return { result: { copy: false, saved } };
     },
     snapshot({ sprite }: { sprite?: number | string }): Reply {
-      const { state: s } = need(sprite);
-      const blobs: Uint8Array[] = [];
-      const cels = [];
-      for (const [k, bytes] of s.cels) {
-        const at = k.lastIndexOf("@");
-        const linkFrame = s.links.get(k);
-        cels.push({
-          blob: blobs.length,
-          frame: Number(k.slice(at + 1)),
-          layer: k.slice(0, at),
-          ...(linkFrame !== undefined && { link: linkFrame }),
-          ...s.props?.get(k),
-        });
-        blobs.push(Uint8Array.from(bytes));
-      }
-      const { id, name, path, width, height, colorMode, transparentIndex } = s;
-      const result = {
-        cels,
-        frames: s.frames.map((f) => ({ ...f })),
-        layers: s.layers.map((l) => ({ ...l })),
-        palette: [...s.palette],
-        slices: structuredClone(s.slices),
-        sprite: {
-          colorMode,
-          height,
-          id,
-          name,
-          transparentIndex,
-          width,
-          ...(path && { path }),
-        },
-        tags: s.tags.map((t) => ({ ...t })),
-        ...(s.selection && { selection: s.selection }),
-        ...(s.selection &&
-          s.selectionMask &&
-          compareVersions(extension, "0.5.0") >= 0 && {
-            selectionMask: [...s.selectionMask],
-          }),
-      };
-      return { blobs, result };
+      return snapshotOf(need(sprite).state);
     },
     sprites({ select }: { select?: number | string } = {}): Reply {
       if (select !== undefined) {
@@ -936,6 +1003,20 @@ export const createFakeLink = ({
         width: s.width,
       }));
       return { result: { active, sprites: list } };
+    },
+    undo_steps({ sprite }: { sprite?: number | string }): Reply {
+      if (compareVersions(extension, "0.6.0") < 0) {
+        throw new Error("Unknown command 'undo_steps'");
+      }
+      const { undo, redo } = need(sprite);
+      return {
+        result: {
+          redo: redo.toReversed().map(stepInfo),
+          redoSteps: redo.length,
+          undo: undo.toReversed().map(stepInfo),
+          undoSteps: undo.length,
+        },
+      };
     },
   };
 
@@ -966,7 +1047,8 @@ export const createFakeLink = ({
         next.cels.set(k, encoded.bytes);
       }
       next.modified = true;
-      entry.undo.push({ label: "artist", state: entry.state });
+      entry.undo.push({ agent: false, label: "artist", state: entry.state });
+      entry.redo = [];
       entry.state = next;
     },
     beforeRequest: null,

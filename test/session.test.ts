@@ -366,7 +366,7 @@ test("save, undo and redo skip activate on 0.3.0 and fall back to activate on 0.
   await dm.save("/tmp/a.aseprite");
   modern.link.log.length = 0;
   await dm.undo();
-  assert.deepEqual(modern.link.log, ["history", "snapshot"]);
+  assert.deepEqual(modern.link.log, ["snapshot", "history", "snapshot"]);
   assert.equal(celRgba(modern.link, dm.id), null);
   await dm.redo();
   assert.deepEqual(pixel(celRgba(modern.link, dm.id), 4, 0, 0), R);
@@ -379,7 +379,12 @@ test("save, undo and redo skip activate on 0.3.0 and fall back to activate on 0.
   assert.deepEqual(legacy.link.log, ["commit", "sprites", "save"]);
   legacy.link.log.length = 0;
   await dl.undo();
-  assert.deepEqual(legacy.link.log, ["sprites", "history", "snapshot"]);
+  assert.deepEqual(legacy.link.log, [
+    "snapshot",
+    "sprites",
+    "history",
+    "snapshot",
+  ]);
 });
 
 test("changes() reports artist edits once and list() summarises open sprites", async () => {

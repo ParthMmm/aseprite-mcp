@@ -1,5 +1,5 @@
 // The code-mode runtime: one execute() runs one agent program against a SpriteSession, then commits what is
-// left as one undo step per sprite. Globals: sprite, sprites, image, ramp, color, palette, palettes, lib, use, help. Handles are plain objects of
+// left as one undo step per sprite. Globals: sprite, sprites, image, ramp, color, palette, palettes, lib, use, help, backups. Handles are plain objects of
 // closures; mutable state is behind methods because psychoscript copies plain fields once at the boundary.
 import { readFile, writeFile } from "node:fs/promises";
 import nodePath from "node:path";
@@ -22,7 +22,7 @@ import {
   toOklch,
 } from "./color.ts";
 import type { RampOptions, ShiftColorOptions } from "./color.ts";
-import type { Workspace } from "./files.ts";
+import type { SavedCopy, Workspace } from "./files.ts";
 import { help } from "./help.ts";
 import { listLibs, mapError, prepare, readLib, saveLib } from "./library.ts";
 import type { MappedError, Prepared } from "./library.ts";
@@ -42,6 +42,7 @@ import {
 import type { Bits, MaskHandle, MaskOption, SelectOptions } from "./mask.ts";
 import {
   DIFF_OPTIONS,
+  diffOf,
   frameArg,
   MOTION_OPTIONS,
   pictureOf,
@@ -74,6 +75,7 @@ import {
   LAYER_OPTIONS,
   QUANTIZE_OPTIONS,
   TAG_OPTIONS,
+  UNDO_OPTIONS,
 } from "./session.ts";
 import type {
   ArtistChange,
@@ -91,10 +93,14 @@ import type {
   QuantizeResult,
   SelectionMask,
   SpriteDraft,
+  SpriteReader,
   SpriteSession,
   SpriteSummary,
   Tag,
   TagOptions,
+  UndoHistory,
+  UndoOptions,
+  UndoResult,
 } from "./session.ts";
 import { SLICE_OPTIONS } from "./slices.ts";
 import type { Slice, SliceOptions } from "./slices.ts";
@@ -354,6 +360,8 @@ interface CompareRef {
   id?: number;
   image?: number;
   frame?: number;
+  /** A checkpoint of this sprite, by name. */
+  checkpoint?: string;
 }
 
 export interface ViewOptions {
@@ -474,7 +482,13 @@ export interface SpriteHandle {
   close: (o?: CloseOptions) => Promise<void>;
   colors: (o?: ColorsOptions) => { color: string; count: number }[];
   commit: (label?: unknown) => Promise<CommitInfo>;
-  diff: (o: DiffOptions) => DiffResult;
+  diff: (
+    o: DiffOptions | CheckpointDiffOptions
+  ) => DiffResult | Promise<DiffResult>;
+  history: () => Promise<UndoHistory>;
+  checkpoint: (name: string) => Promise<SavedCopy>;
+  checkpoints: () => Promise<SavedCopy[]>;
+  restore: (name: string) => Promise<{ cels: number; pixels: number }>;
   duplicate: (o?: DuplicateOptions) => Promise<SpriteHandle>;
   durations: () => number[];
   export: (nameOrPath: unknown, o?: ExportOptions) => Promise<ExportResult>;
@@ -493,7 +507,7 @@ export interface SpriteHandle {
   read: (o?: WithRect<SpriteReadOptions>) => R.PixelRows;
   slice: (name: string, o?: SliceOptions) => void;
   slices: () => Slice[];
-  redo: (n?: number) => Promise<void>;
+  redo: (n?: number) => Promise<UndoResult>;
   resize: (width: number, height: number, o?: ResizeOptions) => SpriteHandle;
   save: (path?: unknown) => Promise<SaveResult>;
   selection: (o?: SelectionOptions) => R.Rect | SelectionMask | null;
@@ -513,9 +527,21 @@ export interface SpriteHandle {
     o?: TagOptions
   ) => void;
   tags: () => TagInfo[];
-  undo: (n?: number) => Promise<void>;
+  undo: (n?: number | UndoOptions, o?: UndoOptions) => Promise<UndoResult>;
   view: (o?: ViewOptions) => Promise<ViewResult>;
 }
+
+/** s.diff({ checkpoint }): this sprite's frame against the same frame of a checkpoint. */
+interface CheckpointDiffOptions {
+  checkpoint: string;
+  frame?: number;
+  layer?: string;
+}
+const CHECKPOINT_DIFF_OPTIONS = {
+  checkpoint: true,
+  frame: true,
+  layer: true,
+} satisfies OptionKeys<CheckpointDiffOptions>;
 
 interface Run {
   session: SpriteSession;
@@ -789,6 +815,40 @@ const compareImage = (
     `view: compare image is ${picture.width}x${picture.height}, but the sprite is ${draft.width}x${draft.height}${r ? ` and the rect is ${r[2]}x${r[3]}` : ""}. Use an image of that size or a whole multiple of it; img.downscale(factor) shrinks a scaled-up reference.`
   );
 };
+
+/** A checkpoint's frame `f` (one layer's cel with `layer`), checked against this sprite's size. */
+const checkpointPicture = (
+  cp: SpriteReader,
+  draft: SpriteDraft,
+  label: string,
+  f: number,
+  layer?: unknown
+): R.Canvas => {
+  if (cp.width !== draft.width || cp.height !== draft.height) {
+    throw new Error(
+      `${label}: checkpoint '${cp.name}' is ${cp.width}x${cp.height}, but the sprite is ${draft.width}x${draft.height}.`
+    );
+  }
+  const m = cp.frames();
+  if (f >= m) {
+    throw new Error(
+      `${label}: frame ${f} does not exist in checkpoint '${cp.name}'; it has ${m} frame(s).`
+    );
+  }
+  if (layer === undefined) {
+    return cp.flatten(f);
+  }
+  return {
+    data: cp.readable(String(layer), f),
+    height: cp.height,
+    width: cp.width,
+  };
+};
+
+const spriteRef = (draft: SpriteDraft) => ({
+  name: draft.name,
+  sprite: draft.id,
+});
 
 /** What view({ compare }) draws next to this sprite's frame: the same rect of an image, a sprite or a frame. */
 const compareWith = (
@@ -1151,6 +1211,37 @@ export const createRuntime = ({
     return Object.keys(urls).length > 0 ? { ...out, urls } : out;
   };
 
+  const checkpointOf = async (
+    run: Run,
+    draft: SpriteDraft,
+    cpName: unknown
+  ): Promise<SpriteReader> => {
+    const path = await workspace.checkpointPath(spriteRef(draft), cpName);
+    const saved = await workspace.listCheckpoints(spriteRef(draft));
+    if (!saved.some((c) => c.path === path)) {
+      throw new Error(
+        `No checkpoint '${String(cpName)}' for '${draft.name}'. Checkpoints: ${saved.map((c) => c.name).join(", ") || "none"}; make one with await s.checkpoint(name).`
+      );
+    }
+    return run.session.readFile(path);
+  };
+
+  /** view({ compare }): a checkpoint's frame (cropped to `r`), or what compareWith draws. */
+  const comparePicture = async (
+    run: Run,
+    draft: SpriteDraft,
+    ref: CompareRef | null,
+    f: number,
+    r: R.Rect | null
+  ): Promise<R.Canvas> => {
+    if (typeof ref?.checkpoint !== "string") {
+      return compareWith(run, draft, ref, f, r);
+    }
+    const cp = await checkpointOf(run, draft, ref.checkpoint);
+    const against = checkpointPicture(cp, draft, "view", f);
+    return r ? R.crop(against, r) : against;
+  };
+
   const view = async (
     run: Run,
     draft: SpriteDraft,
@@ -1199,7 +1290,7 @@ export const createRuntime = ({
       }
       const out = compareSheet(
         picture(frames[0]),
-        compareWith(run, draft, o.compare, frames[0], r),
+        await comparePicture(run, draft, o.compare, frames[0], r),
         {
           background: parseBackdrop(o.background),
           grid: gridOption(o.grid),
@@ -1394,6 +1485,67 @@ export const createRuntime = ({
     };
   };
 
+  const checkpointDiff = async (
+    run: Run,
+    draft: SpriteDraft,
+    o: CheckpointDiffOptions
+  ): Promise<DiffResult> => {
+    const f = frameArg(draft, "diff: frame", o.frame ?? 0);
+    const cp = await checkpointOf(run, draft, o.checkpoint);
+    const a = pictureOf(draft, "diff", o.layer)(f);
+    const b = checkpointPicture(cp, draft, "diff", f, o.layer);
+    return diffOf(a, b, [0, 0, a.width, a.height]);
+  };
+
+  /** Writes the checkpoint's pixels into the draft, so the restore commits as one undo step. */
+  const restore = async (
+    run: Run,
+    draft: SpriteDraft,
+    cpName: string
+  ): Promise<{ cels: number; pixels: number }> => {
+    const cp = await checkpointOf(run, draft, cpName);
+    const layers = draft.layers({ groups: false });
+    const theirs = cp.layers({ groups: false });
+    const problem =
+      (cp.width !== draft.width || cp.height !== draft.height) &&
+      `it is ${cp.width}x${cp.height} and the sprite is ${draft.width}x${draft.height}`;
+    const why =
+      problem ||
+      (cp.colorMode !== draft.colorMode &&
+        `it is ${cp.colorMode} and the sprite is ${draft.colorMode}`) ||
+      (cp.frames() !== draft.frames() &&
+        `it has ${cp.frames()} frame(s) and the sprite has ${draft.frames()}`) ||
+      (theirs.join("\n") !== layers.join("\n") &&
+        `its layers are ${JSON.stringify(theirs)} and the sprite's are ${JSON.stringify(layers)}`);
+    if (why) {
+      throw new Error(
+        `restore: checkpoint '${cpName}' does not match: ${why}. Change the sprite back first, or open the checkpoint as its own sprite with sprite({ open: path }) from s.checkpoints().`
+      );
+    }
+    let cels = 0;
+    let pixels = 0;
+    for (const layer of layers) {
+      for (let f = 0; f < draft.frames(); f += 1) {
+        const want = cp.readable(layer, f);
+        const { pixels: n } = diffOf(
+          {
+            data: draft.readable(layer, f),
+            height: draft.height,
+            width: draft.width,
+          },
+          { data: want, height: draft.height, width: draft.width },
+          [0, 0, draft.width, draft.height]
+        );
+        if (n > 0) {
+          draft.writable(layer, f).set(want);
+          cels += 1;
+          pixels += n;
+        }
+      }
+    }
+    return { cels, pixels };
+  };
+
   const spriteHandle = (run: Run, draft: SpriteDraft): SpriteHandle => {
     const { id, name, width, height, colorMode } = draft;
     // Handles copy width, height and colorMode once, so a change to them needs a new handle.
@@ -1411,6 +1563,19 @@ export const createRuntime = ({
         );
       },
       changes: () => draft.changes(),
+      checkpoint: async (cpName) => {
+        const path = await workspace.checkpointPath(spriteRef(draft), cpName);
+        await draft.checkpoint(path);
+        const saved = await workspace.listCheckpoints(spriteRef(draft));
+        return (
+          saved.find((c) => c.path === path) ?? {
+            name: cpName,
+            path,
+            time: new Date().toISOString(),
+          }
+        );
+      },
+      checkpoints: () => workspace.listCheckpoints(spriteRef(draft)),
       close: async (o) => {
         checkOptions("close", o, CLOSE_OPTIONS);
         await draft.close(o ?? {});
@@ -1428,8 +1593,12 @@ export const createRuntime = ({
       },
       commit: (label = "checkpoint") => draft.commit(String(label)),
       diff: (o) => {
+        if (o && typeof o === "object" && "checkpoint" in o) {
+          checkOptions("diff", o, CHECKPOINT_DIFF_OPTIONS);
+          return checkpointDiff(run, draft, o);
+        }
         checkOptions("diff", o, DIFF_OPTIONS);
-        return spriteDiff(draft, o);
+        return spriteDiff(draft, o as DiffOptions);
       },
       duplicate: async (o) => {
         checkOptions("duplicate", o, DUPLICATE_OPTIONS);
@@ -1446,6 +1615,7 @@ export const createRuntime = ({
       },
       frames: () => draft.frames(),
       height,
+      history: () => draft.history(),
       id,
       layer: (layerName, o) => {
         checkOptions("layer", o, LAYER_OPTIONS);
@@ -1527,6 +1697,7 @@ export const createRuntime = ({
         }
         return renew();
       },
+      restore: (cpName) => restore(run, draft, cpName),
       save: async (path) => {
         const abs =
           path === undefined ? undefined : await workspace.resolvePath(path);
@@ -1584,7 +1755,12 @@ export const createRuntime = ({
             to,
           })
         ),
-      undo: (n) => draft.undo(n),
+      undo: (n, o) => {
+        const [steps, opts] =
+          n !== null && typeof n === "object" ? [undefined, n] : [n, o];
+        checkOptions("undo", opts, UNDO_OPTIONS);
+        return draft.undo(steps, opts ?? {});
+      },
       view: (o) => view(run, draft, o),
       width,
     };
@@ -1611,6 +1787,7 @@ export const createRuntime = ({
   };
 
   const globals = (run: Run) => ({
+    backups: (): Promise<SavedCopy[]> => workspace.listBackups(),
     color,
     help: (topic?: unknown) => help(topic),
     async image(path: unknown): Promise<ImageHandle> {
@@ -1683,15 +1860,16 @@ export const createRuntime = ({
     },
     async sprite(o: SpriteOptions = {}): Promise<SpriteHandle> {
       checkOptions("sprite", o, SPRITE_OPTIONS);
-      const openPath =
-        o.open === undefined ? undefined : await workspace.resolvePath(o.open);
+      const opened =
+        o.open === undefined ? undefined : await workspace.resolveOpen(o.open);
       const draft = await run.session.open({
         activate: o.activate,
         colorMode: o.colorMode,
+        copy: opened?.copy,
         id: o.id,
         name: o.name,
         new: o.new,
-        openPath,
+        openPath: opened?.path,
       });
       const existing = run.handles.get(draft.id);
       // undo, redo or a mode change can leave a handle's copied size or mode behind the draft.

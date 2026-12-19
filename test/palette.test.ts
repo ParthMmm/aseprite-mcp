@@ -184,7 +184,7 @@ test("palette and mode changes commit pending edits first and are separate undo 
   assert.equal(d.colorMode, "indexed");
   assert.deepEqual(
     link.sprite(d.id).undo.map((u) => u.label),
-    ["MCP: program", "MCP: palette", "Color Mode"]
+    ["program", "setPalette", "setColorMode"]
   );
   d.writable("Layer 1", 0).set(GREEN, 4);
   await session.commitAll();

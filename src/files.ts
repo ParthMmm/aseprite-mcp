@@ -38,6 +38,7 @@ export interface WorkspaceConfig {
   inboxDir: string | null;
   inboxKeep: number;
   autosaveDir: string | null;
+  checkpointDir: string | null;
   backupKeep: number;
   backupDays: number;
   backupBytes: number;
@@ -55,6 +56,15 @@ export interface BackupInfo {
   keep: number;
   lastBackup: string | null;
   lastError: string | null;
+}
+
+/** A backup or checkpoint file, for backups() and s.checkpoints(). */
+export interface SavedCopy {
+  /** The checkpoint name, or the backup folder (the sprite's name). */
+  name: string;
+  path: string;
+  /** When it was written, as an ISO time. */
+  time: string;
 }
 
 export interface Backups {
@@ -112,6 +122,15 @@ export interface Workspace {
   listPalettes: () => Promise<Record<string, Palette>>;
   /** Removes a saved palette; throws when there is none by that name. */
   deletePalette: (name: string) => Promise<void>;
+  readonly checkpointDir: string | null;
+  /** The file s.checkpoint(name) writes for this sprite; a checkpoint of the same name is replaced. */
+  checkpointPath: (sprite: BackupSprite, name: unknown) => Promise<string>;
+  /** This sprite's checkpoints, newest first. */
+  listCheckpoints: (sprite: BackupSprite) => Promise<SavedCopy[]>;
+  /** Every autosave backup, newest first. */
+  listBackups: () => Promise<SavedCopy[]>;
+  /** For sprite({ open }): an allowed path, or a backup or checkpoint file, which opens as a copy. */
+  resolveOpen: (p: unknown) => Promise<{ path: string; copy: boolean }>;
   createBackups: (opts: {
     link: Link;
     log?: (...args: unknown[]) => void;
@@ -194,12 +213,17 @@ export const workspaceConfigFromEnv = (
     env.ASEPRITE_MCP_AUTOSAVE === "off"
       ? null
       : env.ASEPRITE_MCP_AUTOSAVE || path.join(configDir, "autosave");
+  const checkpointDir =
+    env.ASEPRITE_MCP_CHECKPOINTS === "off"
+      ? null
+      : env.ASEPRITE_MCP_CHECKPOINTS || path.join(configDir, "checkpoints");
   return {
     allowedDirs,
     autosaveDir,
     backupBytes: positive(env.ASEPRITE_MCP_AUTOSAVE_MB, 200) * 1024 * 1024,
     backupDays: positive(env.ASEPRITE_MCP_AUTOSAVE_DAYS, 14),
     backupKeep: positive(env.ASEPRITE_MCP_AUTOSAVE_KEEP, 5),
+    checkpointDir,
     inboxDir: env.ASEPRITE_MCP_INBOX_DIR || null,
     inboxKeep: 50,
     libDir: env.ASEPRITE_MCP_LIB_DIR ?? path.join(configDir, "lib"),
@@ -305,6 +329,33 @@ const readPalettesFile = async (
   }
 };
 
+/** .aseprite files in `folder`, newest first, named by `nameOf(file)`. */
+const savedIn = async (
+  folder: string,
+  nameOf: (file: string) => string
+): Promise<SavedCopy[]> => {
+  const files = await readdir(folder).catch(() => [] as string[]);
+  const found = await Promise.all(
+    files
+      .filter((f) => f.endsWith(".aseprite"))
+      .map(async (f) => {
+        const target = path.join(folder, f);
+        const info = await stat(target).catch(ignore);
+        return info?.isFile()
+          ? [{ name: nameOf(f), path: target, t: info.mtimeMs }]
+          : [];
+      })
+  );
+  return found
+    .flat()
+    .toSorted((a, b) => b.t - a.t)
+    .map(({ name, path: p, t }) => ({
+      name,
+      path: p,
+      time: new Date(t).toISOString(),
+    }));
+};
+
 /** Creates a Workspace storage module from explicit config (merged over environment defaults). */
 export const createWorkspace = (
   overrides: Partial<WorkspaceConfig> = {},
@@ -317,6 +368,8 @@ export const createWorkspace = (
   const inboxDir =
     cfg.inboxDir ?? path.join(path.dirname(cfg.viewsDir), "inbox");
   let viewSeq = 0;
+  // Names untitled sprites' backup and checkpoint folders for this daemon run.
+  const session = stampNow();
 
   // The inbox is always readable, so image() takes upload paths whatever ASEPRITE_MCP_FILE_DIRS says.
   const insideAllowedDir = async (real: string): Promise<boolean> => {
@@ -576,7 +629,6 @@ export const createWorkspace = (
     let chain: Promise<void> = Promise.resolve();
     let lastBackup: string | null = null;
     let lastError: string | null = null;
-    const session = stampNow();
 
     const trimFolder = async (folder: string): Promise<void> => {
       const listing = await readdir(folder);
@@ -715,18 +767,101 @@ export const createWorkspace = (
     };
   };
 
+  const checkpointFolder = (sprite: BackupSprite): string => {
+    if (!cfg.checkpointDir) {
+      throw new Error(
+        "checkpoint: checkpoints are turned off in this daemon (ASEPRITE_MCP_CHECKPOINTS=off)."
+      );
+    }
+    return path.join(
+      cfg.checkpointDir,
+      folderName(sprite.name, sprite.sprite, session)
+    );
+  };
+
+  const checkpointPath = async (
+    sprite: BackupSprite,
+    name: unknown
+  ): Promise<string> => {
+    if (typeof name !== "string" || !/^\w[\w .-]{0,59}$/u.test(name)) {
+      throw new Error(
+        `checkpoint: name must be 1-60 letters, digits, spaces, "_", "-" or ".", starting with a letter or digit; got ${JSON.stringify(name)}.`
+      );
+    }
+    const folder = checkpointFolder(sprite);
+    await mkdir(folder, { recursive: true });
+    return path.join(folder, `${name}.aseprite`);
+  };
+
+  const listCheckpoints = (sprite: BackupSprite): Promise<SavedCopy[]> =>
+    savedIn(checkpointFolder(sprite), (f) => f.slice(0, -".aseprite".length));
+
+  const listBackups = async (): Promise<SavedCopy[]> => {
+    const dir = cfg.autosaveDir;
+    if (!dir) {
+      return [];
+    }
+    const folders = await readdir(dir).catch(() => [] as string[]);
+    const all = await Promise.all(
+      folders.map((folder) => savedIn(path.join(dir, folder), () => folder))
+    );
+    return all.flat().toSorted((a, b) => (a.time < b.time ? 1 : -1));
+  };
+
+  /** The real path of an existing .aseprite file inside the backup or checkpoint folder, or null. */
+  const savedCopyPath = async (p: unknown): Promise<string | null> => {
+    if (
+      typeof p !== "string" ||
+      !path.isAbsolute(p) ||
+      !p.endsWith(".aseprite")
+    ) {
+      return null;
+    }
+    const real = await realpath(p).catch(ignore);
+    const info = real ? await stat(real).catch(ignore) : null;
+    if (!(real && info?.isFile())) {
+      return null;
+    }
+    const roots = await Promise.all(
+      [cfg.autosaveDir, cfg.checkpointDir].map((dir) =>
+        dir ? realpath(dir).catch(ignore) : null
+      )
+    );
+    return roots.some(
+      (root) => root !== null && real !== root && inside(root, real)
+    )
+      ? real
+      : null;
+  };
+
+  // Backups and checkpoints are not allowed folders, so save, export and image() cannot reach them. An existing
+  // .aseprite file inside them opens, always as a copy with no file, even when an allowed folder holds them.
+  const resolveOpen = async (
+    p: unknown
+  ): Promise<{ path: string; copy: boolean }> => {
+    const saved = await savedCopyPath(p);
+    return saved
+      ? { copy: true, path: saved }
+      : { copy: false, path: await resolvePath(p) };
+  };
+
   return {
     autosaveDir: cfg.autosaveDir,
+    checkpointDir: cfg.checkpointDir,
+    checkpointPath,
     createBackups,
     deletePalette,
     fileRoute,
     inboxDir,
     libDir: cfg.libDir,
+    listBackups,
+    listCheckpoints,
     listPalettes,
     loadPalette,
     loadRemoteToken,
     loadToken,
     pruneViews,
+    resolveOpen,
     resolvePath,
     savePalette,
     saveView,

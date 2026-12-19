@@ -4,7 +4,7 @@ export const DESCRIPTION = `Draw pixel art live in the user's Aseprite with a Ja
 
 Globals:
 sprite(o?: { new?: [w, h]; colorMode?: "rgb"|"indexed"|"gray"; open?; id?; name?; activate?: false }): Promise<Sprite>  // no args = the active sprite
-sprites(): Promise<{ id, name, width, height, frames, active }[]>
+sprites(): Promise<{ id, name, width, height, frames, active }[]>; backups()
 image(path): Promise<Image>  // PNG: { image, width, height, read(o?), colors(max = 32), downscale(k) }
 ramp(base, keys, o?: { hueShift?, range?, chroma? }): Record<string, string>  // OKLCH shades, dark to light; help("maps")
 color: { oklch(c), hex(L, C, h, a?), mix(a, b, t), shift(c, { l?, c?, h? }), nearest(c, list), distance(a, b) }
@@ -30,9 +30,9 @@ Sprite { id, name, width, height, colorMode
   palette(): string[]; colors(o?: { layer?, frame? }): { color, count }[]; setPalette(colors | { from: "art", max? }, o?: { remap? }): Promise<string[]>  // help("palette")
   setColorMode(mode, o?: { dither? }): Promise<Sprite>  // use the returned one
   quantize(colors | Palette, o?: { layer?, dry? }): { pixels, cels, offColors, off }
-  commit(label?): Promise<{ label, cels, pixels, merged, lost }>  // checkpoint
-  undo(n = 1); redo(n = 1)
-  changes(): Promise<{ layer, frame, rect, palette, rows }[]>  // artist edits since last call
+  commit(label?): Promise<{ label, cels, pixels, merged, lost }>; changes()  // artist's new edits
+  undo(n?, { force? }); redo(n?); history()  // help("conflicts")
+  checkpoint(name); checkpoints(); restore(name)  // help("files")
   save(nameOrPath?): Promise<{ path, url? }>  // "slime" -> sprites folder; help("files")
   export(name, o?: { scale?, tag?, gif?, json?: "aseprite", split?, trim?, ... }): Promise<{ sheet?, json?, gif?, parts? }> }
 Cel { layer, frame
@@ -53,7 +53,7 @@ o.mask on drawing methods (px/line/fill/clear: last arg): "alpha", "selection", 
 
 Rules:
 - Edits go to a draft; when the program returns, each touched sprite commits as ONE undo step.
-- A throw or timeout commits nothing (the result lists what it discarded); await s.commit("label") checkpoints.
+- A throw or timeout commits nothing (the result lists what it discarded).
 - No per-pixel JS loops (slow): use map/rect/fill/shift and mask.
 - Return only what you need (counts, a few rows).
 - view() returns the path of a PNG; open it to look. critique: colour, values, silhouette.
@@ -145,7 +145,18 @@ export const TOPICS: Record<HelpTopic, string> = {
   string per row of rect, "#" selected and "." not; null when nothing is selected. The shape and
   selection({ mask: true }) need extension 0.5.0; older extensions use the bounding rect.
 - undo/redo refuse to run while you have uncommitted edits; commit first. They act on whole undo steps,
-  and each of your programs is one step.`,
+  and each of your programs is one step. await s.commit("label") ends a step early, so undo can take back less
+  and those edits survive a later throw.
+- s.history() lists the undo steps, newest first: { undo: [{ label, agent, time? }], redo, undoSteps, redoSteps }.
+  agent is true for steps made through MCP, with the commit label ("program" when none); the artist's steps have
+  label null and the time they were made. Aseprite keeps no labels for scripts, so the extension records them
+  from when it first sees a sprite; older steps show as agent: false with no time.
+- await s.undo(n) and s.redo(n) return { steps, items, cels, size? }: the steps (as in history), and each cel
+  whose pixels changed, with its rect and pixel count. size appears when the canvas size changed.
+- undo() refuses a step the agent did not make, such as the artist's stroke, and names it; s.undo({ force: true })
+  or s.undo(n, { force: true }) undoes it anyway. The active sprite in Aseprite stays as it was.
+- s.history() and the step check need extension 0.6.0. With an older extension, undo() refuses when the artist
+  changed the sprite since the daemon last saw it, and returns no items.`,
 
   critique: `Critique
 - s.view({ critique: true }) shows four panels: colour, grayscale values, silhouette and true size (1x).
@@ -236,7 +247,21 @@ export const TOPICS: Record<HelpTopic, string> = {
 - Another machine sends a reference with POST /files?name=ref.png (raw bytes, 16 MB limit, .png .gif .jpg
   .aseprite .ase), with the same auth as /mcp. The reply's path goes to image(path) or sprite({ open }).
   The inbox keeps the newest 50 uploads.
-- Lost or unsaved work: the daemon keeps automatic backup copies after each commit.
+- Checkpoints: const cp = await s.checkpoint("flat colours") commits pending edits and saves a copy of the sprite
+  under that name (letters, digits, space, _ - .; the same name replaces it). It returns { name, path, time };
+  s.checkpoints() lists them, newest first. await s.diff({ checkpoint: "flat colours", frame?, layer? }) counts the
+  changed pixels of one frame (default 0); s.view({ compare: { checkpoint: "flat colours" } }) draws both side by
+  side. await s.restore("flat colours") writes its pixels back into your draft, so the restore commits as one undo
+  step; it fails and names the difference when the size, colour mode, frames or layers differ. To branch,
+  sprite({ open: cp.path }) opens it as a new sprite. Checkpoints live in the daemon's checkpoints folder
+  (ASEPRITE_MCP_CHECKPOINTS; "off" turns them off), one folder per sprite name: after save() gives the sprite a
+  new name, or a daemon restart for a sprite never saved, s.checkpoints() no longer lists the old ones, but
+  sprite({ open: cp.path }) still opens them. A checkpoint read after a daemon restart, and opening one, need
+  extension 0.6.0.
+- Lost work: the daemon keeps automatic backup copies a few seconds after commits (5 per sprite).
+  await backups() lists them, newest first: { name (the sprite), path, time }. sprite({ open: path }) opens a
+  backup or checkpoint as an unsaved copy with no file, so save it with a name. No other call reads those
+  folders.
 - Keep sprites small: 16x16 to 64x64 is typical pixel art.`,
 
   layers: `Layers, groups and blend modes
