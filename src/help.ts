@@ -514,7 +514,8 @@ export const TOPICS: Record<HelpTopic, string> = {
   cell that holds pixel (0, 0).
 - If the artist changes a tile or a tilemap cel that this program also changed, the commit fails and changes
   nothing; run the program again.
-- Not supported: tileset names and user data, giving a new layer another layer's tileset, and linking tilemap cels.`,
+- Not supported: tileset names and user data, giving a new layer another layer's tileset, linking tilemap cels,
+  and s.restore() of a tilemap layer that changed (it throws; place the tiles again).`,
 
   view: `Views: contact sheet, compare, grid, rulers, onion skin, tiles
 - Contact sheet: frame: "all", a tag name (s.view({ frame: "walk" })) or an inclusive range [from, to] draws those
