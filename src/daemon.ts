@@ -708,6 +708,7 @@ const streamEvents = (
       return false;
     }
     if (res.writableLength > MAX_STREAM_BUFFER_BYTES) {
+      res.destroy();
       cleanup();
       return false;
     }

@@ -997,14 +997,15 @@ test(
 );
 
 test(
-  "events/stream refuses streams past the cap with ResourceExhausted",
+  "events/stream refuses streams past the cap and ends open streams on close",
   { timeout: 10_000 },
   async (t) => {
     const capDir = mkdtempSync(nodePath.join(tmpdir(), "mcp-events-cap-"));
     const capped = await startDaemon({
       eventHub: new EventHub(),
       httpPort: 0,
-      link,
+      // Without onStatusChange, so the main daemon keeps the shared status listener.
+      link: { request: link.request, status: link.status },
       maxEventStreams: 1,
       program,
       version: VERSION,
@@ -1022,9 +1023,12 @@ test(
     });
     assert.ok(capped);
     const controller = new AbortController();
+    let closed = false;
     t.after(async () => {
       controller.abort();
-      await capped.close().catch(() => null);
+      if (!closed) {
+        await capped.close().catch(() => null);
+      }
       rmSync(capDir, { force: true, recursive: true });
     });
     const open = (id: string, signal?: AbortSignal): Promise<Response> =>
@@ -1043,12 +1047,21 @@ test(
         ...(signal && { signal }),
       });
     const first = await open("first", controller.signal);
-    await createSseReader(first).next(
+    const firstSse = createSseReader(first);
+    await firstSse.next(
       (message) => message.method === "notifications/events/active"
     );
     const refused = await open("second", AbortSignal.timeout(3000));
     const second = (await refused.json()) as StreamMessage;
     assert.equal(second.error?.code, -32_025);
     assert.deepEqual(second.error?.data, { limit: "streams", max: 1 });
+
+    closed = true;
+    await capped.close();
+    const final = await firstSse.next((message) => message.id === "first");
+    assert.deepEqual(final.result, {
+      _meta: { [SUBSCRIPTION_META]: "first" },
+      resultType: "complete",
+    });
   }
 );
