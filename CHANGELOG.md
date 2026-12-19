@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 - 2026-12-19
 
+- MCP Skills (`io.modelcontextprotocol/skills`, SEP-2640): the daemon and the stdio proxy serve `skill://aseprite/aseprite-codemode/SKILL.md` and one `references/<topic>.md` per `help()` topic, with `skills/list`, `skills/get`, `resources/list`, `resources/read` and `resources/directory/read`.
+- MCP Events (`io.modelcontextprotocol/events`, SEP-3415): `events/list`, `events/poll` and `events/stream` report `aseprite.sprite.committed`, `aseprite.link.changed` and `aseprite.artist.edited`. The extension wire protocol is unchanged.
+- Development: TypeScript 7.1.2, Oxlint 1.98.0, Oxfmt 0.83.0 and Ultracite 8.3.2.
 - Critique panels: `s.view({ critique: { panels: [...] } })` picks the panels and their order from `color`, `gray`, `values` (OKLab lightness in 3 levels, so value groups and banding show), `silhouette`, `squint` (blurred at half scale), `deutan` (written before but not reachable), `1x` and `2x` (twice true size). `critique: true` keeps the four default panels, byte for byte. An unknown panel throws with the valid names.
 - `c.outline({ light: [dx, dy] })` sets the light direction of the selective outline (default `[-1, -1]`, top-left, as before). It works with `palette` and `mask`.
 - Tilemaps (extension `0.6.0`): `s.layer(name, { tilemap: { grid: [w, h] } })` makes a tilemap layer with its own tileset; `s.tileset(layer)` returns `{ grid, count(), read(i, opts), map(i, palette, rows, opts) }` to read tiles and set their pixels in the map format; `c.tiles(keys, rows, { x, y })` places tiles with `h`, `v` and `d` flips; `c.readTiles()` returns `{ rows, flips }`. `view()`, `read()`, `lint` and `export()` draw tilemap layers by expanding their tiles, matching Aseprite's own sheet pixel for pixel (`test/aseprite-tiles.test.ts`). Pixel drawing methods on a tilemap cel throw and name the tile methods. New topic `help("tiles")`.
