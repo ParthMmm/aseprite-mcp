@@ -26,6 +26,7 @@ import {
   EVENTS_CAPABILITY,
   EVENTS_EXTENSION,
   grantHeartbeatMs,
+  MIN_HEARTBEAT_MS,
   HEARTBEAT_META_KEY,
   validateEventsListParams,
   validatePollParams,
@@ -127,6 +128,8 @@ export interface DaemonOptions {
   eventHub?: EventHub;
   /** Cap on open events/stream requests; past it a stream request gets ResourceExhausted. */
   maxEventStreams?: number;
+  /** Floor for a granted events/stream heartbeat; tests lower it. */
+  minHeartbeatMs?: number;
   tailnet?: Tailnet | null;
   httpHost?: string;
   remoteToken?: string | null;
@@ -584,6 +587,7 @@ interface ExtensionContext {
   hub: EventHub;
   link: Link;
   maxEventStreams: number;
+  minHeartbeatMs: number;
   version: string;
 }
 
@@ -649,12 +653,15 @@ const streamEvents = (
       new RpcError(
         ErrorCodes.ResourceExhausted,
         `At most ${ctx.maxEventStreams} event streams may be open.`,
-        { limit: "streams", max: ctx.maxEventStreams }
+        { limit: "subscriptions", max: ctx.maxEventStreams }
       )
     );
     return;
   }
-  const grantedHeartbeatMs = grantHeartbeatMs(request.heartbeatMs);
+  const grantedHeartbeatMs = grantHeartbeatMs(
+    request.heartbeatMs,
+    ctx.minHeartbeatMs
+  );
   res.writeHead(200, {
     "cache-control": "no-cache",
     connection: "keep-alive",
@@ -818,7 +825,7 @@ const routeCustomRequest = async (
       throw new RpcError(
         ErrorCodes.Unsupported,
         "Webhook delivery is not supported.",
-        { feature: "webhook" }
+        { feature: "deliveryMode", value: "webhook" }
       );
     }
     case "resources/directory/read": {
@@ -957,6 +964,7 @@ export const startDaemon = async ({
   link: injectedLink,
   eventHub,
   maxEventStreams = MAX_EVENT_STREAMS,
+  minHeartbeatMs = MIN_HEARTBEAT_MS,
   version,
   httpHost = HOST,
   httpPort,
@@ -1130,6 +1138,7 @@ export const startDaemon = async ({
         hub,
         link,
         maxEventStreams,
+        minHeartbeatMs,
         version,
       })
     ) {

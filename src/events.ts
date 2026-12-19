@@ -20,6 +20,8 @@ export const DEFAULT_MAX_EVENTS = 500;
 export const DEFAULT_POLL_MS = 5000;
 export const DEFAULT_HEARTBEAT_MS = 30_000;
 export const MAX_HEARTBEAT_MS = 60_000;
+/** The shortest heartbeat a client may get: each heartbeat of an artist stream asks Aseprite for changes. */
+export const MIN_HEARTBEAT_MS = 1000;
 export const HEARTBEAT_META_KEY = "io.modelcontextprotocol/subscriptionId";
 
 export type EventName =
@@ -326,11 +328,14 @@ export const validateStreamParams = (params: unknown): StreamRequest => {
   };
 };
 
-export const grantHeartbeatMs = (requested?: number): number => {
+export const grantHeartbeatMs = (
+  requested?: number,
+  minHeartbeatMs = MIN_HEARTBEAT_MS
+): number => {
   if (requested === undefined) {
     return DEFAULT_HEARTBEAT_MS;
   }
-  return Math.min(MAX_HEARTBEAT_MS, Math.max(1, requested));
+  return Math.min(MAX_HEARTBEAT_MS, Math.max(minHeartbeatMs, requested));
 };
 
 const matchesArguments = (

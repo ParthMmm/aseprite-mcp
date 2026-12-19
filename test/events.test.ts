@@ -10,7 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { startDaemon } from "../src/daemon.ts";
 import type { Daemon, Program } from "../src/daemon.ts";
-import { EventHub } from "../src/events.ts";
+import { EventHub, grantHeartbeatMs } from "../src/events.ts";
 import { createWorkspace } from "../src/files.ts";
 import type { BackupSprite } from "../src/files.ts";
 import type { Link, LinkReply, LinkStatus } from "../src/link.ts";
@@ -160,6 +160,7 @@ before(async () => {
     eventHub: hub,
     httpPort: 0,
     link,
+    minHeartbeatMs: 1,
     program,
     version: VERSION,
     workspace,
@@ -535,7 +536,11 @@ test("events methods return the specified JSON-RPC error codes", async () => {
         name: "aseprite.sprite.committed",
       });
       assert.equal(unsupported.error?.code, -32_026, method);
-      assert.deepEqual(unsupported.error?.data, { feature: "webhook" }, method);
+      assert.deepEqual(
+        unsupported.error?.data,
+        { feature: "deliveryMode", value: "webhook" },
+        method
+      );
     })
   );
 
@@ -830,7 +835,7 @@ test("the stdio proxy runs concurrent event streams and cancels one on notificat
       method: "events/stream",
       params: {
         cursor: null,
-        heartbeatMs: 80,
+        heartbeatMs: 1000,
         name: "aseprite.sprite.committed",
       },
     });
@@ -840,7 +845,7 @@ test("the stdio proxy runs concurrent event streams and cancels one on notificat
       method: "events/stream",
       params: {
         cursor: null,
-        heartbeatMs: 80,
+        heartbeatMs: 1000,
         name: "aseprite.link.changed",
       },
     });
@@ -849,13 +854,13 @@ test("the stdio proxy runs concurrent event streams and cancels one on notificat
         message.method === "notifications/events/active" &&
         subscriptionId(message) === "s1"
     );
-    assert.equal(active1.params?.heartbeatMs, 80);
+    assert.equal(active1.params?.heartbeatMs, 1000);
     const active2 = await proxy.next(
       (message) =>
         message.method === "notifications/events/active" &&
         subscriptionId(message) === "s2"
     );
-    assert.equal(active2.params?.heartbeatMs, 80);
+    assert.equal(active2.params?.heartbeatMs, 1000);
 
     proxy.send({
       jsonrpc: "2.0",
@@ -879,7 +884,8 @@ test("the stdio proxy runs concurrent event streams and cancels one on notificat
     const heartbeatMark = s2Heartbeat
       ? proxy.messages.indexOf(s2Heartbeat) + 1
       : mark;
-    await sleep(260);
+    // Longer than one heartbeat, so a stream that was not cancelled would have sent one.
+    await sleep(1100);
     const tail = proxy.messages.slice(heartbeatMark);
     assert.equal(
       tail.some((message) => subscriptionId(message) === "s1"),
@@ -1054,7 +1060,7 @@ test(
     const refused = await open("second", AbortSignal.timeout(3000));
     const second = (await refused.json()) as StreamMessage;
     assert.equal(second.error?.code, -32_025);
-    assert.deepEqual(second.error?.data, { limit: "streams", max: 1 });
+    assert.deepEqual(second.error?.data, { limit: "subscriptions", max: 1 });
 
     closed = true;
     await capped.close();
@@ -1065,3 +1071,15 @@ test(
     });
   }
 );
+
+test("grantHeartbeatMs clamps to 1 s and 60 s and defaults to 30 s", () => {
+  assert.deepEqual(
+    [
+      grantHeartbeatMs(1),
+      grantHeartbeatMs(5000),
+      grantHeartbeatMs(10 ** 9),
+      grantHeartbeatMs(),
+    ],
+    [1000, 5000, 60_000, 30_000]
+  );
+});
