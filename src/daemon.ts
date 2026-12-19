@@ -262,12 +262,10 @@ const classifyRequest = (
     }
   }
   if (remoteToken) {
-    if (
-      !(
-        fetchSiteAllowed(req.headers["sec-fetch-site"]) &&
-        remoteOriginAllowed(origin, host)
-      )
-    ) {
+    if (!(
+      fetchSiteAllowed(req.headers["sec-fetch-site"]) &&
+      remoteOriginAllowed(origin, host)
+    )) {
       return {
         error: "Cross-origin browser requests are not allowed.",
         status: 403,
