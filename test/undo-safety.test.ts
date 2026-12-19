@@ -330,3 +330,32 @@ test("a backup opens as a copy even inside an allowed folder; a symlink out of t
     /outside the allowed folders/u
   );
 });
+
+test("a checkpoint reads tilemap layers back, and restore names tilemap layers it cannot restore", async () => {
+  const { dir, link, run } = await setup();
+  pass(
+    await run(`
+      const s = await sprite({ new: [4, 2], name: "level.aseprite" })
+      s.layer("map", { tilemap: { grid: [2, 2] } })
+      s.tileset("map").map(1, { r: "#ff0000" }, ["rr", "rr"])
+      s.cel("map").tiles({ a: 1 }, ["a"])
+      await s.checkpoint("before")
+      s.cel("map").tiles({ a: 1 }, [".a"])
+    `)
+  );
+  const restarted = daemon(link, dir);
+  const r = pass(
+    await restarted(
+      'return (await sprite({ id: 1 })).diff({ checkpoint: "before", frame: 0 })'
+    )
+  );
+  assert.equal(
+    (r.value as { pixels: number }).pixels,
+    4,
+    "read_file brings the tiles"
+  );
+  fail(
+    await restarted('await (await sprite({ id: 1 })).restore("before")'),
+    /restore: tilemap layer 'map' differs from checkpoint 'before' on frame 0/u
+  );
+});

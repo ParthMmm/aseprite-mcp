@@ -10,6 +10,10 @@ Aseprite MCP lets an AI agent edit pixel art live in a running Aseprite instance
 
 **Cel**: One layer's full-canvas pixel buffer on a single 0-based frame; linked cels share one buffer across frames. _Avoid_: Frame image, tile
 
+**Tileset**: A tilemap layer's numbered tile images, all one grid size; tile 0 is always empty. _Avoid_: Atlas, tile sheet
+
+**Tilemap Cel**: A tilemap layer's cel: one tile index (with flip flags) per grid cell instead of pixels; views draw it by expanding its tiles. _Avoid_: Tile layer image, map data
+
 **Mask**: The set of canvas pixels a drawing call may change: a cel's opaque pixels, the artist's selection shape, or a colour or magic-wand pick from `c.mask()`. Pixels outside it keep their value. _Avoid_: Stencil, clip path, lock
 
 **Slice**: A named rectangle on a sprite (Aseprite slice) with an optional 9-patch center, pivot, color and user data; here sprite-level, with one key at frame 0. _Avoid_: Region, hotspot, hitbox (as the general term)

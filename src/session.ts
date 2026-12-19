@@ -21,6 +21,7 @@ import {
   stageSlice,
 } from "./slices.ts";
 import type { DraftSlice, Slice, SliceOptions, SlicesOp } from "./slices.ts";
+import * as T from "./tilemap.ts";
 import { fromRgba, luma, toRgba } from "./wire.ts";
 import type { ColorMode } from "./wire.ts";
 
@@ -100,6 +101,8 @@ export interface LayerOptions {
   locked?: boolean;
   color?: string | null;
   data?: string;
+  /** Makes a tilemap layer with its own tileset of grid[0] x grid[1] pixel tiles. */
+  tilemap?: { grid: [number, number] };
 }
 export const LAYER_OPTIONS = {
   below: true,
@@ -113,6 +116,7 @@ export const LAYER_OPTIONS = {
   recursive: true,
   remove: true,
   rename: true,
+  tilemap: true,
   visible: true,
 } satisfies OptionKeys<LayerOptions>;
 
@@ -152,7 +156,13 @@ export type Op =
   | ({ op: "canvas.resize" } & Resize)
   | { op: "layer.remove"; path: string }
   | ({ op: "layer.set"; path: string; rename?: string } & LayerProps)
-  | { op: "layer.add"; path: string; below?: string; group?: boolean }
+  | {
+      op: "layer.add";
+      path: string;
+      below?: string;
+      group?: boolean;
+      tilemap?: { grid: [number, number] };
+    }
   | { op: "layer.move"; path: string; parent: string; below?: string }
   | { op: "frames.set"; count: number; durations: number[] }
   | { op: "frames.insert"; at: number; count: number; durations: number[] }
@@ -330,6 +340,17 @@ export interface SpriteDraft {
   /** The frame composited; `only` limits it to those layer paths, shown even when hidden, as Aseprite's --layer. */
   flatten: (frame: number, only?: readonly string[]) => R.Canvas;
   layer: (name: string, o?: LayerOptions) => void;
+  /** A tilemap layer's tileset. */
+  tileset: (layer: string) => TilesetAccess;
+  /** Places tiles on a tilemap cel, one key per cell. */
+  placeTiles: (
+    layer: string,
+    frame: number,
+    keys: unknown,
+    rows: unknown,
+    o?: T.TilesOptions
+  ) => { changed: number; clipped: number };
+  readTiles: (layer: string, frame: number) => T.TileRows;
   setFrames: (count: number, duration?: unknown) => void;
   frame: (index: number, o?: FrameOptions) => void;
   /** from and to may be left out for a tag that exists. */
@@ -360,6 +381,16 @@ export interface SpriteDraft {
   close: (o?: CloseOptions) => Promise<void>;
 }
 
+/** A tileset as the program sees it: tile pixels are RGBA, tile 0 is the empty tile. */
+export interface TilesetAccess {
+  grid: [w: number, h: number];
+  count: () => number;
+  /** A copy of tile i's pixels. */
+  tile: (index: number) => Uint8Array;
+  /** Tile i's pixels to change in place; index count() adds a tile. */
+  writeTile: (index: number) => Uint8Array;
+}
+
 export interface SpriteSession {
   readonly commits: readonly CommitInfo[];
   open: (o?: OpenSpriteOptions) => Promise<SpriteDraft>;
@@ -386,6 +417,8 @@ interface CelBuf {
   raw: Uint8Array | null;
   cur: Uint8Array | null;
   link: number | null;
+  /** A tilemap cel's cells; base, raw and cur then stay null and reads expand the tiles. */
+  tiles?: T.TileCel;
 }
 
 interface Layer {
@@ -400,6 +433,8 @@ interface Layer {
   locked: boolean;
   color: string | null;
   data: string;
+  /** A tilemap layer's tileset; layers that share one share the object. Missing before extension 0.6.0. */
+  tileset?: T.Tileset;
 }
 
 interface Structure {
@@ -474,6 +509,26 @@ interface SnapshotReply {
       blend: string;
       color?: string;
       data?: string;
+      /** A tilemap layer's index in `tilesets` (extension 0.6.0, when asked for tiles). */
+      tileset?: number;
+    })[];
+  /** Tile images (tile 1 on) index the blob list, in sprite mode. */
+  tilesets?: {
+    grid: [number, number];
+    origin: [number, number];
+    tiles: number[];
+  }[];
+  /** Tilemap cels: cells are a blob of little-endian uint32 values, the top-left cell at pixel (x, y). */
+  tilemaps?: ({
+    layer: string;
+    frame: number;
+    x: number;
+    y: number;
+    cols: number;
+    rows: number;
+    blob: number;
+  } & Partial<Pick<CelProps, "opacity" | "z" | "data">> & {
+      color?: string;
     })[];
   tags: Tag[];
   /** Missing before extension 0.4.0. */
@@ -522,6 +577,18 @@ interface Plan {
   writes: CelWrite[];
   pixels: number;
   palette: string[];
+  tiles: TileWrites;
+}
+
+/** Tile changes by final layer path, applied after the ops and before the cel writes. */
+interface TileWrites {
+  tilesets: { layer: string; ts: T.Tileset; tiles: number[] }[];
+  maps: {
+    layer: string;
+    frame: number;
+    cel: T.TileCel;
+    next: T.TileMap | null;
+  }[];
 }
 
 const MAX_RETRIES = 3;
@@ -538,6 +605,7 @@ const SLICES_EXTENSION = "0.4.0";
 const PINGPONG_REVERSE_EXTENSION = "0.4.0";
 const LIFECYCLE_EXTENSION = "0.5.0";
 const METADATA_EXTENSION = "0.6.0";
+const TILEMAP_EXTENSION = "0.6.0";
 const CLEAR = "#00000000";
 const DEFAULT_PROPS: CelProps = { color: null, data: "", opacity: 255, z: 0 };
 const HISTORY_EXTENSION = "0.6.0";
@@ -726,18 +794,83 @@ const snapshotProps = (c: SnapshotReply["cels"][number]): CelProps => ({
   z: c.z ?? 0,
 });
 
+/** The snapshot's tilesets, in the order layers index them. */
+const snapshotTilesets = (
+  reply: SnapshotReply,
+  rawBlobs: readonly Uint8Array[],
+  rgbaOf: (raw: Uint8Array | undefined) => Uint8Array | undefined
+): T.Tileset[] =>
+  (reply.tilesets ?? []).map((t) => {
+    const ts = T.newTileset(t.grid, t.origin);
+    for (const blob of t.tiles) {
+      const raw = rawBlobs[blob];
+      const rgba = rgbaOf(raw);
+      if (!raw || rgba?.length !== t.grid[0] * t.grid[1] * 4) {
+        throw new Error(
+          `Snapshot tile ${blob}: expected ${t.grid[0]}x${t.grid[1]} pixels.`
+        );
+      }
+      ts.tiles.push(new Uint8Array(rgba));
+      ts.base.push({ raw, rgba });
+    }
+    return ts;
+  });
+
+/** Adds the snapshot's tilemap cels, and their properties, to the draft's cels. */
+const snapshotTilemaps = (
+  reply: SnapshotReply,
+  rawBlobs: readonly Uint8Array[],
+  cels: Map<CelKey, CelBuf>,
+  props: DraftState["props"]
+): void => {
+  for (const t of reply.tilemaps ?? []) {
+    const key = celKey(t.layer, t.frame);
+    const p = snapshotProps(t);
+    if (!sameProps(p, DEFAULT_PROPS)) {
+      props.set(key, { base: p, cur: { ...p } });
+    }
+    const bytes = rawBlobs[t.blob];
+    if (bytes?.length !== t.cols * t.rows * 4) {
+      throw new Error(
+        `Snapshot tilemap ${key}: expected ${t.cols}x${t.rows} cells.`
+      );
+    }
+    cels.set(key, {
+      base: null,
+      cur: null,
+      link: null,
+      raw: null,
+      tiles: {
+        base: {
+          cells: T.cellsOf(bytes),
+          cols: t.cols,
+          rows: t.rows,
+          x: t.x,
+          y: t.y,
+        },
+        cur: null,
+        version: 0,
+      },
+    });
+  }
+};
+
 const buildDraft = (
   reply: SnapshotReply,
   rawBlobs: readonly Uint8Array[]
 ): DraftState => {
   const { sprite: s } = reply;
   const rgbaSize = s.width * s.height * 4;
-  const rgbaBlobs = rawBlobs.map((raw) =>
-    toRgba(raw, s.colorMode, reply.palette, s.transparentIndex)
-  );
+  const rgbaOf = (raw: Uint8Array | undefined): Uint8Array | undefined =>
+    raw && toRgba(raw, s.colorMode, reply.palette, s.transparentIndex);
+  const tilesets = snapshotTilesets(reply, rawBlobs, rgbaOf);
   const structure: Structure = {
     durations: reply.frames.map((f) => f.duration),
-    layers: reply.layers.map(snapshotLayer),
+    layers: reply.layers.map((l) => {
+      const layer = snapshotLayer(l);
+      const ts = l.tileset === undefined ? undefined : tilesets[l.tileset];
+      return ts ? { ...layer, tileset: ts } : layer;
+    }),
     slices: (reply.slices ?? []).map((x) => ({
       ...structuredClone(x),
       from: x.name,
@@ -752,8 +885,8 @@ const buildDraft = (
     if (!sameProps(p, DEFAULT_PROPS)) {
       props.set(celKey(c.layer, c.frame), { base: p, cur: { ...p } });
     }
-    const base = rgbaBlobs[c.blob];
     const raw = rawBlobs[c.blob];
+    const base = rgbaOf(raw);
     if (!base || !raw || base.length !== rgbaSize) {
       throw new Error(
         `Snapshot cel ${c.layer}@${c.frame}: expected ${rgbaSize} RGBA bytes.`
@@ -770,6 +903,7 @@ const buildDraft = (
     }
     cels.set(celKey(c.layer, c.frame), buf);
   }
+  snapshotTilemaps(reply, rawBlobs, cels, props);
   return {
     baseSlices: structuredClone(structure.slices),
     cels,
@@ -857,13 +991,8 @@ const pixelLayerOf = (d: DraftState, name: string): Layer => {
   return l;
 };
 
-/** Throws unless the program may draw on the layer: not a tilemap, and neither it nor a group above it locked. */
-const checkDrawable = (d: DraftState, l: Layer): void => {
-  if (l.tilemap) {
-    throw new Error(
-      `'${l.path}' is a tilemap layer; drawing on tilemaps is not supported yet. Draw on an image layer.`
-    );
-  }
+/** Throws when the layer, or a group above it, is locked. */
+const checkUnlocked = (d: DraftState, l: Layer): void => {
   for (let p = l.path; p; p = parentOf(p)) {
     if (d.structure.layers.find((x) => x.path === p)?.locked) {
       const what = p === l.path ? `Layer '${p}' is` : `Group '${p}' is`;
@@ -872,6 +1001,16 @@ const checkDrawable = (d: DraftState, l: Layer): void => {
       );
     }
   }
+};
+
+/** Throws unless the program may draw on the layer: not a tilemap, and neither it nor a group above it locked. */
+const checkDrawable = (d: DraftState, l: Layer): void => {
+  if (l.tilemap) {
+    throw new Error(
+      `'${l.path}' is a tilemap layer: place tiles with c.tiles(keys, rows) and change a tile's pixels with s.tileset(${JSON.stringify(l.path)}).map(i, palette, rows). help("tiles")`
+    );
+  }
+  checkUnlocked(d, l);
 };
 
 const writableOf = (
@@ -895,14 +1034,60 @@ const writableOf = (
   return buf.cur;
 };
 
+/** A tilemap layer's tileset; throws for other layers and before extension 0.6.0's snapshot. */
+const tilesetOf = (
+  d: DraftState,
+  layer: string
+): { l: Layer; ts: T.Tileset } => {
+  const l = pixelLayerOf(d, layer);
+  if (!l.tilemap) {
+    throw new Error(
+      `'${l.path}' is not a tilemap layer; make one with s.layer("tiles", { tilemap: { grid: [16, 16] } }).`
+    );
+  }
+  if (!l.tileset) {
+    throw new Error(
+      `'${l.path}': reading tilemaps needs the Aseprite extension ${TILEMAP_EXTENSION}.`
+    );
+  }
+  return { l, ts: l.tileset };
+};
+
+/** A tilemap cel, made empty in the draft when Aseprite has none there. */
+const tileCelOf = (
+  d: DraftState,
+  layer: string,
+  frame: number
+): { l: Layer; ts: T.Tileset; cel: T.TileCel } => {
+  const { l, ts } = tilesetOf(d, layer);
+  checkFrame(d, frame);
+  const key = celKey(l.path, frame);
+  let buf = d.cels.get(key);
+  if (!buf?.tiles) {
+    buf = {
+      base: null,
+      cur: null,
+      link: null,
+      raw: null,
+      tiles: { base: null, cur: null, version: 0 },
+    };
+    d.cels.set(key, buf);
+  }
+  return { cel: buf.tiles as T.TileCel, l, ts };
+};
+
 const readableOf = (
   d: DraftState,
   layer: string,
   frame: number
 ): Uint8Array => {
-  const { path } = pixelLayerOf(d, layer);
+  const l = pixelLayerOf(d, layer);
   checkFrame(d, frame);
-  const buf = d.cels.get(celKey(path, frame));
+  const buf = d.cels.get(celKey(l.path, frame));
+  if (buf?.tiles && l.tileset) {
+    const { width, height } = d.sprite;
+    return T.expand(l.tileset, buf.tiles, width, height);
+  }
   return buf?.cur ?? buf?.base ?? new Uint8Array(canvasBytes(d));
 };
 
@@ -950,6 +1135,19 @@ const removeTagFrames = (tags: Tag[], at: number, count: number): Tag[] => {
   return out;
 };
 
+/** A tilemap cel Aseprite does not hold yet, with a copy of `map`'s cells. */
+const newTileBuf = (map: T.TileMap): CelBuf => ({
+  base: null,
+  cur: null,
+  link: null,
+  raw: null,
+  tiles: {
+    base: null,
+    cur: { ...map, cells: new Uint32Array(map.cells) },
+    version: 0,
+  },
+});
+
 /** RGBA bytes a draft would hold with `frames` frames on every pixel layer. */
 const framePixels = (
   d: DraftState,
@@ -983,7 +1181,7 @@ const insertFrames = (d: DraftState, at: number, durations: number[]): void => {
 const dropChecks = (d: DraftState, at: number, count: number): DropCheck[] => {
   const out: DropCheck[] = [];
   for (const l of d.structure.layers) {
-    if (l.group) {
+    if (l.group || l.tilemap) {
       continue;
     }
     for (let frame = at; frame < at + count; frame += 1) {
@@ -1073,7 +1271,10 @@ const applySetFrames = (
       }
       const last = d.cels.get(celKey(l.path, n - 1));
       const src = last?.cur ?? last?.base;
-      if (src) {
+      const tiles = last?.tiles && (last.tiles.cur ?? last.tiles.base);
+      if (tiles) {
+        d.cels.set(celKey(l.path, f), newTileBuf(tiles));
+      } else if (src) {
         d.cels.set(celKey(l.path, f), {
           base: null,
           cur: new Uint8Array(src),
@@ -1137,20 +1338,28 @@ const moveFrame = (
     return;
   }
   const ms = duration ?? d.structure.durations[index];
-  const moved: [string, Uint8Array, CelProps][] = [];
+  const moved: [string, CelBuf, CelProps][] = [];
   for (const l of d.structure.layers) {
     const key = celKey(l.path, index);
     const buf = d.cels.get(key);
     const src = buf?.cur ?? buf?.base;
-    if (src) {
-      moved.push([l.path, new Uint8Array(src), propsOf(d, key)]);
+    // Aseprite deletes the frame's cels and the commit writes them again as new cels.
+    const tiles = buf?.tiles && (buf.tiles.cur ?? buf.tiles.base);
+    if (tiles) {
+      moved.push([l.path, newTileBuf(tiles), propsOf(d, key)]);
+    } else if (src) {
+      moved.push([
+        l.path,
+        { base: null, cur: new Uint8Array(src), link: null, raw: null },
+        propsOf(d, key),
+      ]);
     }
   }
   removeFrames(d, index, 1);
   insertFrames(d, to, [ms]);
-  for (const [path, cur, p] of moved) {
+  for (const [path, buf, p] of moved) {
     const key = celKey(path, to);
-    d.cels.set(key, { base: null, cur, link: null, raw: null });
+    d.cels.set(key, buf);
     // The cel is new in Aseprite, so its properties are sent again.
     if (!sameProps(p, DEFAULT_PROPS)) {
       d.props.set(key, { base: DEFAULT_PROPS, cur: { ...p } });
@@ -1309,8 +1518,9 @@ const addLayer = (d: DraftState, name: string, o: LayerOptions): Layer => {
     opacity: 255,
     path: joinPath(parent, named),
     reference: false,
-    tilemap: false,
+    tilemap: Boolean(o.tilemap),
     visible: true,
+    ...(o.tilemap && { tileset: T.newTileset([...o.tilemap.grid]) }),
   };
   const { layers } = d.structure;
   layers.splice(insertAt(layers, parent, below), 0, l);
@@ -1319,6 +1529,7 @@ const addLayer = (d: DraftState, name: string, o: LayerOptions): Layer => {
     path: l.path,
     ...(below !== undefined && { below }),
     ...(l.group && { group: true }),
+    ...(o.tilemap && { tilemap: { grid: [...o.tilemap.grid] } }),
   });
   return l;
 };
@@ -1485,6 +1696,36 @@ const checkLayerValues = (o: LayerOptions): void => {
   }
 };
 
+const tileSide = (v: unknown): boolean =>
+  typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 256;
+
+const checkTilemapOption = (
+  found: Layer | undefined,
+  o: LayerOptions
+): void => {
+  if (o.tilemap === undefined) {
+    return;
+  }
+  const grid: unknown = o.tilemap?.grid;
+  if (!Array.isArray(grid) || grid.length !== 2 || !grid.every(tileSide)) {
+    throw new Error(
+      `layer: tilemap is { grid: [w, h] } with tile sizes 1-256, got ${JSON.stringify(o.tilemap)}.`
+    );
+  }
+  if (o.group) {
+    throw new Error("layer: a layer cannot be both a group and a tilemap.");
+  }
+  const have = found?.tileset?.grid;
+  if (
+    found &&
+    (!found.tilemap || (have && (have[0] !== grid[0] || have[1] !== grid[1])))
+  ) {
+    throw new Error(
+      `'${found.path}' already exists ${found.tilemap ? `with ${have?.join("x")} tiles` : "and is not a tilemap layer"}; pick another name.`
+    );
+  }
+};
+
 const applyStageLayer = (
   d: DraftState,
   name: string,
@@ -1496,6 +1737,7 @@ const applyStageLayer = (
     return;
   }
   const found = addressed(d, name, o);
+  checkTilemapOption(found, o);
   if (found && o.group && !found.group) {
     throw new Error(
       `'${found.path}' already exists and is not a group; pick another name.`
@@ -1651,6 +1893,15 @@ const applyResize = (
       continue;
     }
     seen.add(buf);
+    for (const m of [buf.tiles?.base, buf.tiles?.cur]) {
+      if (m) {
+        m.x += r.x;
+        m.y += r.y;
+      }
+    }
+    if (buf.tiles) {
+      buf.tiles.version += 1;
+    }
     const before = opaque(buf.cur ?? buf.base);
     if (buf.base) {
       buf.base = moveCanvas(buf.base, size, nextSize, offset);
@@ -1708,14 +1959,22 @@ const celWrites = (d: DraftState): { writes: CelWrite[]; pixels: number } => {
   return { pixels, writes };
 };
 
-const missingColors = (d: DraftState, writes: CelWrite[]): Set<string> => {
+const missingColors = (
+  d: DraftState,
+  writes: CelWrite[],
+  tiles: TileWrites
+): Set<string> => {
   const missing = new Set<string>();
   const { palette, transparentIndex } = d.sprite;
-  for (const w of writes) {
-    if (!w.next) {
+  const images = [
+    ...writes.map((w) => w.next),
+    ...tiles.tilesets.flatMap((t) => t.tiles.map((i) => t.ts.tiles[i])),
+  ];
+  for (const rgba of images) {
+    if (!rgba) {
       continue;
     }
-    for (const c of fromRgba(w.next, "indexed", palette, transparentIndex)
+    for (const c of fromRgba(rgba, "indexed", palette, transparentIndex)
       .missing) {
       missing.add(c);
     }
@@ -1723,9 +1982,53 @@ const missingColors = (d: DraftState, writes: CelWrite[]): Set<string> => {
   return missing;
 };
 
+/** Tilesets with added or changed tiles, and tilemap cels the program changed, by final layer path. */
+const tileWrites = (d: DraftState): TileWrites => {
+  const frames = d.structure.durations.length;
+  const out: TileWrites = { maps: [], tilesets: [] };
+  const seen = new Set<T.Tileset>();
+  const byPath = new Map(d.structure.layers.map((l) => [l.path, l]));
+  for (const l of d.structure.layers) {
+    const ts = l.tileset;
+    if (!ts || seen.has(ts)) {
+      continue;
+    }
+    seen.add(ts);
+    const tiles = T.changedTiles(ts);
+    if (tiles.length) {
+      out.tilesets.push({ layer: l.path, tiles, ts });
+    }
+  }
+  for (const [key, buf] of d.cels) {
+    const { layer, frame } = parseKey(key);
+    const cel = buf.tiles;
+    const ts = byPath.get(layer)?.tileset;
+    if (
+      !cel?.cur ||
+      frame >= frames ||
+      !ts ||
+      T.sameMap(ts, cel.base, cel.cur)
+    ) {
+      continue;
+    }
+    out.maps.push({
+      cel,
+      frame,
+      layer,
+      next: T.hasTiles(cel) ? cel.cur : null,
+    });
+  }
+  return out;
+};
+
 /** Pixels the cel will hold at commit, or null when it has none (Aseprite then has no cel to hold properties). */
 const celPixels = (d: DraftState, key: CelKey): Uint8Array | null => {
   const buf = d.cels.get(key);
+  if (buf?.tiles) {
+    return T.hasTiles(buf.tiles)
+      ? readableOf(d, parseKey(key).layer, parseKey(key).frame)
+      : null;
+  }
   const px = buf?.cur ?? buf?.base;
   return px && !isEmpty(px) ? px : null;
 };
@@ -1763,10 +2066,11 @@ const buildPlan = (d: DraftState): Plan => {
   const sliceOp = slicesOp(d.baseSlices, d.structure.slices);
   const ops: Op[] = [...d.ops, ...(sliceOp ? [sliceOp] : [])];
   const { writes, pixels } = celWrites(d);
+  const tiles = tileWrites(d);
   let { palette } = d.sprite;
   const missing =
     d.sprite.colorMode === "indexed"
-      ? missingColors(d, writes)
+      ? missingColors(d, writes, tiles)
       : new Set<string>();
   if (missing.size) {
     if (palette.length + missing.size > 256) {
@@ -1783,9 +2087,17 @@ const buildPlan = (d: DraftState): Plan => {
     pixels,
     props: propChanges(d),
     staged: d.ops.length,
+    tiles,
     writes,
   };
 };
+
+const hasWork = (p: Plan): boolean =>
+  p.ops.length > 0 ||
+  p.writes.length > 0 ||
+  p.props.length > 0 ||
+  p.tiles.maps.length > 0 ||
+  p.tiles.tilesets.length > 0;
 
 const pendingOf = (
   d: DraftState
@@ -1794,9 +2106,9 @@ const pendingOf = (
   try {
     const p = buildPlan(d);
     return {
-      cels: p.writes.length,
-      changes: changes + p.props.length,
-      dirty: p.ops.length > 0 || p.writes.length > 0 || p.props.length > 0,
+      cels: p.writes.length + p.tiles.maps.length,
+      changes: changes + p.props.length + p.tiles.tilesets.length,
+      dirty: hasWork(p),
     };
   } catch {
     return { cels: 0, changes, dirty: true };
@@ -1832,10 +2144,27 @@ const merge3 = (
   return { lost, merged };
 };
 
+/** After a commit Aseprite holds the program's tiles; `raw` is each written tile's sprite-mode bytes. */
+const rebaseTiles = (
+  tiles: TileWrites,
+  raw: ReadonlyMap<Uint8Array, Uint8Array>
+): void => {
+  for (const { ts, tiles: changed } of tiles.tilesets) {
+    for (const i of changed) {
+      const rgba = new Uint8Array(ts.tiles[i]);
+      ts.base[i] = { raw: raw.get(ts.tiles[i]) ?? null, rgba };
+    }
+  }
+  for (const { cel, next } of tiles.maps) {
+    cel.base = next && { ...next, cells: new Uint32Array(next.cells) };
+  }
+};
+
 const rebaseDraft = (
   d: DraftState,
   applied: Plan,
-  nextRaw: readonly (Uint8Array | null)[]
+  nextRaw: readonly (Uint8Array | null)[],
+  nextTiles: ReadonlyMap<Uint8Array, Uint8Array> = new Map()
 ): void => {
   for (const [i, w] of applied.writes.entries()) {
     const buf = d.cels.get(w.key);
@@ -1848,6 +2177,7 @@ const rebaseDraft = (
       buf.cur = null;
     }
   }
+  rebaseTiles(applied.tiles, nextTiles);
   d.ops.splice(0, applied.staged);
   // Aseprite now holds every cel's properties; a cel left with no pixels has none.
   for (const [key, p] of d.props) {
@@ -2216,6 +2546,44 @@ const historySteps = (v: unknown): HistoryStep[] => {
   }));
 };
 
+/** Tile writes as they travel on the wire; `raw` collects each written tile's sprite-mode bytes. */
+const wireTiles = (
+  tiles: TileWrites,
+  add: (bytes: Uint8Array) => number,
+  encode: (rgba: Uint8Array) => Uint8Array,
+  raw: Map<Uint8Array, Uint8Array>
+) => {
+  const wireMap = (m: T.TileMap | null) =>
+    m && {
+      blob: add(T.cellBytes(m.cells)),
+      cols: m.cols,
+      rows: m.rows,
+      x: m.x,
+      y: m.y,
+    };
+  return {
+    maps: tiles.maps.map((m) => ({
+      base: wireMap(m.cel.base),
+      frame: m.frame,
+      layer: m.layer,
+      next: wireMap(m.next),
+    })),
+    tilesets: tiles.tilesets.map((t) => ({
+      layer: t.layer,
+      tiles: t.tiles.map((index) => {
+        const bytes = encode(t.ts.tiles[index]);
+        raw.set(t.ts.tiles[index], bytes);
+        const base = t.ts.base[index];
+        return {
+          base: base ? add(base.raw ?? encode(base.rgba)) : null,
+          index,
+          next: add(bytes),
+        };
+      }),
+    })),
+  };
+};
+
 export const createSpriteStore = ({
   link,
   draftBytes,
@@ -2262,12 +2630,15 @@ export const createSpriteStore = ({
   };
 
   const read = async (cmd: string, args: object): Promise<DraftState> => {
-    const { result, blobs } = await link.request(cmd, args);
+    // Extension 0.6.0 adds tilesets and tilemap cels when asked; older ones ignore the flag.
+    const { result, blobs } = await link.request(cmd, { ...args, tiles: true });
     if (!isSnapshot(result)) {
       throw new Error("Aseprite sent a malformed snapshot reply.");
     }
     const s = result.sprite;
-    const bytes = blobs.length * s.width * s.height * 4;
+    // Tilemap cels expand to full-canvas RGBA when read.
+    const canvases = result.cels.length + (result.tilemaps?.length ?? 0);
+    const bytes = canvases * s.width * s.height * 4;
     if (bytes > draftBytes) {
       throw new Error(
         `Sprite '${s.name}' holds ${mb(bytes)} MB of cel pixels; the limit is ${mb(draftBytes)} MB. Work on a smaller sprite.`
@@ -2364,7 +2735,7 @@ export const createSpriteStore = ({
 
       const attempt = async (n: number): Promise<CommitInfo | null> => {
         const p = buildPlan(d);
-        if (!p.ops.length && !p.writes.length && !p.props.length) {
+        if (!hasWork(p)) {
           return null;
         }
         const blobs: Uint8Array[] = [];
@@ -2399,6 +2770,8 @@ export const createSpriteStore = ({
             next: encodedNext ? add(encodedNext) : null,
           };
         });
+        const tileRaw = new Map<Uint8Array, Uint8Array>();
+        const tiles = wireTiles(p.tiles, add, encode, tileRaw);
         const { result, blobs: current } = await link.request(
           "commit",
           {
@@ -2407,6 +2780,7 @@ export const createSpriteStore = ({
             sprite: d.sprite.id,
             writes,
             ...(p.props.length && { props: p.props }),
+            ...((tiles.maps.length || tiles.tilesets.length) && { tiles }),
           },
           blobs
         );
@@ -2414,7 +2788,7 @@ export const createSpriteStore = ({
           throw new Error("Aseprite sent a malformed commit reply.");
         }
         if (result.applied) {
-          rebaseDraft(d, p, nextRaw);
+          rebaseDraft(d, p, nextRaw, tileRaw);
           lastSeen.set(d.sprite.id, baseMap(d));
           const info: CommitInfo = {
             cels: result.cels ?? 0,
@@ -2733,6 +3107,9 @@ export const createSpriteStore = ({
         ) {
           needExtension("layer: locked, color and data", METADATA_EXTENSION);
         }
+        if (o.tilemap !== undefined) {
+          needExtension("layer: tilemap", TILEMAP_EXTENSION);
+        }
         const feature = structureFeature(st.d, name, o);
         if (feature) {
           needStructure(feature);
@@ -2748,7 +3125,19 @@ export const createSpriteStore = ({
         return st.d.sprite.name;
       },
       palette: () => [...st.d.sprite.palette],
+      placeTiles: (layer, frame, keys, rows, o) => {
+        needExtension("c.tiles", TILEMAP_EXTENSION);
+        const { l, ts, cel } = tileCelOf(st.d, layer, frame);
+        checkUnlocked(st.d, l);
+        const { width, height } = st.d.sprite;
+        return T.placeTiles(ts, cel, width, height, keys, rows, o);
+      },
       quantize: (colors, o) => applyQuantize(st.d, colors, o),
+      readTiles: (layer, frame) => {
+        const { ts, cel } = tileCelOf(st.d, layer, frame);
+        const { width, height } = st.d.sprite;
+        return T.readTiles(ts, cel, width, height);
+      },
       readable: (layer, frame) => readableOf(st.d, layer, frame),
       redo: (n) => history(st, "redo", n),
       resize: (width, height, o = {}) => {
@@ -2853,6 +3242,26 @@ export const createSpriteStore = ({
       },
       get tags() {
         return st.d.structure.tags;
+      },
+      tileset: (layer) => {
+        const { l, ts } = tilesetOf(st.d, layer);
+        return {
+          count: () => ts.tiles.length,
+          grid: [...ts.grid],
+          tile: (i) => {
+            if (!Number.isInteger(i) || i < 0 || i >= ts.tiles.length) {
+              throw new Error(
+                `tileset: tile ${JSON.stringify(i)} does not exist; '${l.path}' has tiles 0-${ts.tiles.length - 1}.`
+              );
+            }
+            return new Uint8Array(ts.tiles[i]);
+          },
+          writeTile: (i) => {
+            needExtension("tileset map", TILEMAP_EXTENSION);
+            checkUnlocked(st.d, l);
+            return T.tileForWrite(ts, i);
+          },
+        };
       },
       undo: (n, o) => history(st, "undo", n, o),
       get width() {

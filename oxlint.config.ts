@@ -17,6 +17,7 @@ export default defineConfig({
         "src/render.ts",
         "src/rotsprite.ts",
         "src/session.ts",
+        "src/tilemap.ts",
         "src/wire.ts",
         "test/codecs.test.ts",
         "test/render.test.ts",

@@ -277,7 +277,7 @@ test("layers({ info: true }) reports kind and flags; locked and tilemap layers r
     await run(
       `(await sprite({ id: ${id} })).cel("tiles").px([[0, 0, "#f00"]])`
     ),
-    /'tiles' is a tilemap layer; drawing on tilemaps is not supported yet/u
+    /'tiles' is a tilemap layer: place tiles with c\.tiles\(keys, rows\)/u
   );
   pass(
     await run(`
@@ -359,7 +359,7 @@ test("export json: aseprite writes tag repeat and color, layer color and data, a
   ]);
 });
 
-test('export split: "layers" leaves out reference and tilemap layers', async () => {
+test('export split: "layers" leaves out reference layers and keeps tilemap layers, as Aseprite does', async () => {
   const { dir, link, run } = await setup();
   const id = await artistSprite(link);
   const { state } = link.sprite(id);
@@ -383,5 +383,5 @@ test('export split: "layers" leaves out reference and tilemap layers', async () 
       `const e = await (await sprite({ id: ${id} })).export(${JSON.stringify(out)}, { split: "layers" }); return e.parts.map((p) => p.name)`
     )
   );
-  assert.deepEqual(r.value, ["Layer 1"]);
+  assert.deepEqual(r.value, ["Layer 1", "tiles"]);
 });

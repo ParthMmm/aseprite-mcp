@@ -1026,7 +1026,7 @@ test("an unknown option key throws with the method, the key and the valid keys",
     ],
     [
       's.layer("fx", { hidden: true })',
-      "layer: unknown option 'hidden'. Valid options: below, blend, color, data, group, locked, opacity, parent, recursive, remove, rename, visible.",
+      "layer: unknown option 'hidden'. Valid options: below, blend, color, data, group, locked, opacity, parent, recursive, remove, rename, tilemap, visible.",
     ],
     [
       'c.map({ a: "#fff" }, ["a"], { dx: 1, flp: "h" })',

@@ -101,9 +101,12 @@ import type {
   UndoHistory,
   UndoOptions,
   UndoResult,
+  TilesetAccess,
 } from "./session.ts";
 import { SLICE_OPTIONS } from "./slices.ts";
 import type { Slice, SliceOptions } from "./slices.ts";
+import { TILES_OPTIONS } from "./tilemap.ts";
+import type { TileKey, TileRows, TilesOptions } from "./tilemap.ts";
 import type { ColorMode } from "./wire.ts";
 
 export { DESCRIPTION } from "./help.ts";
@@ -290,7 +293,9 @@ const exportParts = (
       return only === undefined;
     };
     parts = info
-      .filter((l) => l.kind === "image" && shown(l.path))
+      .filter(
+        (l) => (l.kind === "image" || l.kind === "tilemap") && shown(l.path)
+      )
       .map((l) => ({ name: l.path, only: [l.path] }));
   }
   if (parts.length === 0) {
@@ -341,6 +346,13 @@ export interface CelHandle {
   read: (o?: WithRect<R.ReadOptions>) => R.PixelRows;
   /** Sets opacity, z-index and user data; returns the cel's properties. No argument only reads them. */
   set: (o?: CelOptions) => CelProps;
+  /** Tilemap cels: places tiles, one key per grid cell; returns cells changed. */
+  tiles: (
+    keys: Record<string, TileKey>,
+    rows: string[],
+    o?: TilesOptions
+  ) => number;
+  readTiles: () => TileRows;
   recolor: (
     mapping: Record<string, string>,
     o?: Masked<WithRect<R.RectOptions>>
@@ -470,6 +482,28 @@ export type TagInfo = Omit<Tag, "color" | "repeats"> & {
   repeats: number;
 };
 
+/** A tilemap layer's tileset: tile pixels in the map format. Tile 0 is the empty tile. */
+export interface TilesetHandle {
+  grid: [w: number, h: number];
+  count: () => number;
+  read: (index: number, o?: { palette?: R.Palette }) => R.PixelRows;
+  /** Changes tile `index`'s pixels like c.map; index count() adds a tile. Returns pixels changed. */
+  map: (
+    index: number,
+    palette: R.Palette,
+    rows: string[],
+    o?: R.MapOptions
+  ) => number;
+}
+const TILE_READ_OPTIONS = { palette: true } satisfies OptionKeys<{
+  palette?: R.Palette;
+}>;
+const TILE_MAP_OPTIONS = {
+  flip: true,
+  x: true,
+  y: true,
+} satisfies OptionKeys<R.MapOptions>;
+
 export interface SpriteHandle {
   id: number;
   name: string;
@@ -527,6 +561,7 @@ export interface SpriteHandle {
     o?: TagOptions
   ) => void;
   tags: () => TagInfo[];
+  tileset: (layer: string) => TilesetHandle;
   undo: (n?: number | UndoOptions, o?: UndoOptions) => Promise<UndoResult>;
   view: (o?: ViewOptions) => Promise<ViewResult>;
 }
@@ -911,6 +946,24 @@ const checkMap: (
   }
 };
 
+const tilesetHandle = (ts: TilesetAccess): TilesetHandle => {
+  const [w, h] = ts.grid;
+  return {
+    count: ts.count,
+    grid: [w, h],
+    map: (index, palette, rows, o) => {
+      checkOptions("map", o, TILE_MAP_OPTIONS);
+      checkMap(palette, rows);
+      const data = ts.writeTile(index);
+      return R.map({ data, height: h, width: w }, palette, rows, o);
+    },
+    read: (index, o) => {
+      checkOptions("read", o, TILE_READ_OPTIONS);
+      return R.read({ data: ts.tile(index), height: h, width: w }, o);
+    },
+  };
+};
+
 const celHandle = (
   run: Run,
   draft: SpriteDraft,
@@ -1118,6 +1171,7 @@ const celHandle = (
       checkOptions("read", o, R.READ_OPTIONS);
       return R.read(ro(), { ...o, rect: rectIn(draft, o) });
     },
+    readTiles: () => draft.readTiles(layer, frame),
     recolor: (mapping, o) => {
       checkOptions("recolor", o, MASKED.recolor);
       return draw(
@@ -1151,6 +1205,22 @@ const celHandle = (
       );
     },
     sprite: draft.id,
+    tiles: (keys, rows, o) => {
+      checkOptions("tiles", o, TILES_OPTIONS);
+      const { changed, clipped } = draft.placeTiles(
+        layer,
+        frame,
+        keys,
+        rows,
+        o
+      );
+      if (clipped) {
+        run.notes.add(
+          `tiles on ${JSON.stringify(layer)}@${frame} dropped ${clipped} cell${clipped === 1 ? "" : "s"} outside the canvas.`
+        );
+      }
+      return changed;
+    },
   };
 };
 
@@ -1522,6 +1592,12 @@ export const createRuntime = ({
         `restore: checkpoint '${cpName}' does not match: ${why}. Change the sprite back first, or open the checkpoint as its own sprite with sprite({ open: path }) from s.checkpoints().`
       );
     }
+    const tilemaps = new Set(
+      draft
+        .layerInfo()
+        .filter((l) => l.kind === "tilemap")
+        .map((l) => l.path)
+    );
     let cels = 0;
     let pixels = 0;
     for (const layer of layers) {
@@ -1536,6 +1612,11 @@ export const createRuntime = ({
           { data: want, height: draft.height, width: draft.width },
           [0, 0, draft.width, draft.height]
         );
+        if (n > 0 && tilemaps.has(layer)) {
+          throw new Error(
+            `restore: tilemap layer '${layer}' differs from checkpoint '${cpName}' on frame ${f}; restore does not cover tilemap layers. Place the tiles again with c.tiles().`
+          );
+        }
         if (n > 0) {
           draft.writable(layer, f).set(want);
           cels += 1;
@@ -1755,6 +1836,7 @@ export const createRuntime = ({
             to,
           })
         ),
+      tileset: (layerName) => tilesetHandle(draft.tileset(layerName)),
       undo: (n, o) => {
         const [steps, opts] =
           n !== null && typeof n === "object" ? [undefined, n] : [n, o];
