@@ -1245,7 +1245,7 @@ const wrapShift = (
   [x0, y0, x1, y1]: Bounds
 ): number => {
   if (!(Number.isInteger(dx) && Number.isInteger(dy))) {
-    throw new Error(
+    throw new TypeError(
       `shift: with wrap, dx and dy must be whole numbers, got ${JSON.stringify(dx)}, ${JSON.stringify(dy)}.`
     );
   }
