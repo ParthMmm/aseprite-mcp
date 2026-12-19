@@ -50,6 +50,8 @@ export interface Link {
     blobs?: Uint8Array[]
   ) => Promise<LinkReply<T>>;
   status: () => LinkStatus;
+  /** Receives status snapshots when connection state, versions or error change. */
+  onStatusChange?: (listener: (status: LinkStatus) => void) => () => void;
 }
 
 export interface LinkServer extends Link {
@@ -172,7 +174,36 @@ export const createLink = ({
   let error: string | null = null;
   let nextId = 1;
   const pending = new Map<number, Pending>();
+  const statusListeners = new Set<(status: LinkStatus) => void>();
   const probes = new WeakMap<WebSocket, () => void>();
+  const currentStatus = (): LinkStatus => ({
+    aseprite,
+    connected: current !== null && current.readyState === current.OPEN,
+    error,
+    extension,
+    port: boundPort,
+  });
+  let lastStatusKey = JSON.stringify([false, null, null, null]);
+  const notifyStatus = (): void => {
+    const status = currentStatus();
+    const key = JSON.stringify([
+      status.connected,
+      status.extension,
+      status.aseprite,
+      status.error,
+    ]);
+    if (key === lastStatusKey) {
+      return;
+    }
+    lastStatusKey = key;
+    for (const listener of statusListeners) {
+      try {
+        listener(status);
+      } catch (listenerError) {
+        log?.("Link status listener error:", messageText(listenerError));
+      }
+    }
+  };
   const { promise: listening, resolve: markListening } =
     Promise.withResolvers<boolean>();
 
@@ -246,6 +277,7 @@ export const createLink = ({
     log?.(
       `Aseprite ${hello.version ?? "?"} connected, extension ${extension ?? "?"}.`
     );
+    notifyStatus();
     return true;
   };
 
@@ -306,6 +338,7 @@ export const createLink = ({
       extension = null;
       aseprite = null;
       error = null;
+      notifyStatus();
     });
     ws.on("error", (socketError: Error) =>
       log?.("Extension socket error:", socketError.message)
@@ -355,6 +388,7 @@ export const createLink = ({
       error = null;
       log?.(`Waiting for Aseprite on ws://${host}:${boundPort}`);
       markListening(true);
+      notifyStatus();
     });
     wss.on("error", (listenError: NodeJS.ErrnoException) => {
       if (server === wss) {
@@ -366,6 +400,7 @@ export const createLink = ({
           ? `Port ${port} is busy; another aseprite-mcp daemon may own it. Retrying every ${retryMs / 1000} s.`
           : `Cannot listen on port ${port}: ${listenError.message}. Retrying.`;
       log?.(error);
+      notifyStatus();
       retryTimer = setTimeout(bind, retryMs);
     });
   };
@@ -419,13 +454,13 @@ export const createLink = ({
   return {
     close,
     listening,
+    onStatusChange: (listener) => {
+      statusListeners.add(listener);
+      return () => {
+        statusListeners.delete(listener);
+      };
+    },
     request,
-    status: () => ({
-      aseprite,
-      connected: current !== null && current.readyState === current.OPEN,
-      error,
-      extension,
-      port: boundPort,
-    }),
+    status: currentStatus,
   };
 };

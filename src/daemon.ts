@@ -18,6 +18,22 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 import {
+  checkArtistChanges,
+  cursorFor,
+  ErrorCodes,
+  eventsListResult,
+  EventHub,
+  EVENTS_CAPABILITY,
+  EVENTS_EXTENSION,
+  grantHeartbeatMs,
+  MIN_HEARTBEAT_MS,
+  HEARTBEAT_META_KEY,
+  validateEventsListParams,
+  validatePollParams,
+  validateStreamParams,
+} from "./events.ts";
+import type { EventOccurrence } from "./events.ts";
+import {
   FEEDBACK_DESCRIPTION,
   FEEDBACK_KINDS,
   submitFeedback,
@@ -28,6 +44,17 @@ import type { BackupSprite, Workspace } from "./files.ts";
 import { createLink } from "./link.ts";
 import type { Link } from "./link.ts";
 import type { ExecuteOptions, RuntimeOptions } from "./program.ts";
+import { RpcError } from "./rpc.ts";
+import {
+  getSkill,
+  listSkills,
+  listSkillResources,
+  readSkillDirectory,
+  readSkillResource,
+  SKILLS_CAPABILITY,
+  SKILLS_EXTENSION,
+  SKILL_URI,
+} from "./skills.ts";
 import type { Tailnet } from "./tailnet.ts";
 
 export type { ExecuteOptions, RuntimeOptions } from "./program.ts";
@@ -44,8 +71,32 @@ const FILE_TYPES: Record<string, string> = {
 };
 const HOST_HEADER = /^(?:[\w.-]+|\[[\da-f:.]+\])(?::\d{1,5})?$/iu;
 const MIN_REMOTE_TOKEN = 16;
-const INSTRUCTIONS =
-  "Draw in the user's running Aseprite: send a JavaScript program to execute; help() inside it explains the API. Report a bug, a confusing step, a missing feature or something that worked well with the feedback tool.";
+const INSTRUCTIONS = `Draw in the user's running Aseprite: send a JavaScript program to execute. Load the aseprite-codemode MCP skill (${SKILL_URI}) for the full workflow and API references; help(topic) inside a program returns the same reference text as a fallback. Report a bug, a confusing step, a missing feature or something that worked well with the feedback tool.`;
+const CAPABILITIES = {
+  extensions: {
+    [EVENTS_EXTENSION]: { ...EVENTS_CAPABILITY },
+    [SKILLS_EXTENSION]: { ...SKILLS_CAPABILITY },
+  },
+  resources: {},
+  tools: {},
+};
+const CUSTOM_METHODS = new Set([
+  "events/list",
+  "events/poll",
+  "events/stream",
+  "events/subscribe",
+  "events/unsubscribe",
+  "resources/directory/read",
+  "resources/list",
+  "resources/read",
+  "server/discover",
+  "skills/get",
+  "skills/list",
+]);
+const DISCOVER_CACHE_MS = 300_000;
+const MAX_EVENT_STREAMS = 64;
+// A stream whose client stops reading is closed once this much output waits in memory.
+const MAX_STREAM_BUFFER_BYTES = 1024 * 1024;
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const LOOPBACK_IPV4 = /^127(?:\.\d{1,3}){3}$/u;
 const BEARER = /^bearer\s+(?<token>\S+)$/iu;
@@ -74,6 +125,11 @@ export interface DaemonOptions {
   program: Program;
   workspace?: Workspace;
   link?: Link;
+  eventHub?: EventHub;
+  /** Cap on open events/stream requests; past it a stream request gets ResourceExhausted. */
+  maxEventStreams?: number;
+  /** Floor for a granted events/stream heartbeat; tests lower it. */
+  minHeartbeatMs?: number;
   tailnet?: Tailnet | null;
   httpHost?: string;
   remoteToken?: string | null;
@@ -451,7 +507,7 @@ const mcpServer = (
 ): Server => {
   const server = new Server(
     { name: "aseprite", version },
-    { capabilities: { tools: {} }, instructions: INSTRUCTIONS }
+    { capabilities: structuredClone(CAPABILITIES), instructions: INSTRUCTIONS }
   );
   server.setRequestHandler(ListToolsRequestSchema, () => ({
     tools: [
@@ -526,11 +582,389 @@ const mcpServer = (
   return server;
 };
 
+interface ExtensionContext {
+  activeStreams: Set<() => void>;
+  hub: EventHub;
+  link: Link;
+  maxEventStreams: number;
+  minHeartbeatMs: number;
+  version: string;
+}
+
+const sendRpcError = (
+  res: ServerResponse,
+  id: unknown,
+  error: RpcError
+): void => {
+  sendJson(res, 200, {
+    error: {
+      code: error.code,
+      message: error.message,
+      ...(error.data !== undefined && { data: error.data }),
+    },
+    id,
+    jsonrpc: "2.0",
+  });
+};
+
+const discoverResult = (version: string) => ({
+  _meta: {
+    "io.modelcontextprotocol/serverInfo": { name: "aseprite", version },
+  },
+  cacheScope: "public",
+  capabilities: structuredClone(CAPABILITIES),
+  instructions: INSTRUCTIONS,
+  resultType: "complete",
+  supportedVersions: [
+    "2026-07-28",
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+    "2024-10-07",
+  ],
+  ttlMs: DISCOVER_CACHE_MS,
+});
+
+const streamEvents = (
+  req: IncomingMessage,
+  res: ServerResponse,
+  id: unknown,
+  params: unknown,
+  ctx: ExtensionContext
+): void => {
+  let request: ReturnType<typeof validateStreamParams>;
+  try {
+    request = validateStreamParams(params);
+  } catch (error) {
+    sendRpcError(
+      res,
+      id,
+      error instanceof RpcError
+        ? error
+        : new RpcError(-32_603, errorMessage(error))
+    );
+    return;
+  }
+  if (ctx.activeStreams.size >= ctx.maxEventStreams) {
+    sendRpcError(
+      res,
+      id,
+      new RpcError(
+        ErrorCodes.ResourceExhausted,
+        `At most ${ctx.maxEventStreams} event streams may be open.`,
+        { limit: "subscriptions", max: ctx.maxEventStreams }
+      )
+    );
+    return;
+  }
+  const grantedHeartbeatMs = grantHeartbeatMs(
+    request.heartbeatMs,
+    ctx.minHeartbeatMs
+  );
+  res.writeHead(200, {
+    "cache-control": "no-cache",
+    connection: "keep-alive",
+    "content-type": "text/event-stream; charset=utf-8",
+  });
+  res.flushHeaders();
+  let closed = false;
+  let heartbeatTimer: NodeJS.Timeout | undefined;
+  let checking = false;
+  const meta = { [HEARTBEAT_META_KEY]: id };
+  const stream: { opened?: ReturnType<EventHub["openStream"]> } = {};
+  const shutdown = { stop: (): void => undefined };
+  const cleanup = (): void => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    clearTimeout(heartbeatTimer);
+    heartbeatTimer = undefined;
+    stream.opened?.unsubscribe();
+    ctx.activeStreams.delete(shutdown.stop);
+    if (!(res.writableEnded || res.destroyed)) {
+      try {
+        res.end();
+      } catch {
+        /* Connection already closed. */
+      }
+    }
+  };
+  const heartbeat: { run: () => void } = {
+    run: () => {
+      /* Assigned below once the send helpers exist. */
+    },
+  };
+  const scheduleHeartbeat = (): void => {
+    clearTimeout(heartbeatTimer);
+    heartbeatTimer = setTimeout(() => {
+      heartbeat.run();
+    }, grantedHeartbeatMs);
+    heartbeatTimer.unref();
+  };
+  const write = (message: unknown): boolean => {
+    if (closed || res.destroyed || res.writableEnded) {
+      cleanup();
+      return false;
+    }
+    try {
+      res.write(`data: ${JSON.stringify(message)}\n\n`);
+    } catch {
+      cleanup();
+      return false;
+    }
+    if (res.writableLength > MAX_STREAM_BUFFER_BYTES) {
+      res.destroy();
+      cleanup();
+      return false;
+    }
+    scheduleHeartbeat();
+    return true;
+  };
+  const sendEvent = (occurrence: EventOccurrence): void => {
+    write({
+      jsonrpc: "2.0",
+      method: "notifications/events/event",
+      params: {
+        _meta: meta,
+        cursor: occurrence.cursor ?? cursorFor(ctx.hub.lastSeq),
+        data: occurrence.data,
+        eventId: occurrence.eventId,
+        name: occurrence.name,
+        timestamp: occurrence.timestamp,
+      },
+    });
+  };
+  const sendHeartbeat = (): void => {
+    write({
+      jsonrpc: "2.0",
+      method: "notifications/events/heartbeat",
+      params: {
+        _meta: meta,
+        cursor: ctx.hub.watermark(),
+      },
+    });
+  };
+  // Starts a changes check without waiting for it, so a slow Aseprite cannot delay heartbeats.
+  const runChangesCheck = async (): Promise<void> => {
+    if (checking) {
+      return;
+    }
+    checking = true;
+    try {
+      await checkArtistChanges(ctx.link, ctx.hub);
+    } catch {
+      /* A missing changes command is ignored. */
+    } finally {
+      checking = false;
+    }
+  };
+  const onHeartbeat = (): void => {
+    if (closed) {
+      return;
+    }
+    sendHeartbeat();
+    if (request.name === "aseprite.artist.edited") {
+      void runChangesCheck();
+    }
+  };
+  heartbeat.run = onHeartbeat;
+
+  // Server-initiated close (daemon shutdown) ends the stream with the StreamEventsResult frame.
+  shutdown.stop = () => {
+    write({
+      id,
+      jsonrpc: "2.0",
+      result: { _meta: meta, resultType: "complete" },
+    });
+    cleanup();
+  };
+  stream.opened = ctx.hub.openStream(request, sendEvent);
+  ctx.activeStreams.add(shutdown.stop);
+  res.on("close", cleanup);
+  res.on("error", cleanup);
+  req.on("aborted", cleanup);
+  write({
+    jsonrpc: "2.0",
+    method: "notifications/events/active",
+    params: {
+      _meta: meta,
+      cursor: stream.opened.activeCursor,
+      heartbeatMs: grantedHeartbeatMs,
+      truncated: stream.opened.truncated,
+    },
+  });
+  for (const occurrence of stream.opened.replay) {
+    sendEvent(occurrence);
+  }
+  if (request.name === "aseprite.artist.edited") {
+    void runChangesCheck();
+  }
+};
+
+const routeCustomRequest = async (
+  method: string,
+  params: unknown,
+  ctx: ExtensionContext
+): Promise<unknown> => {
+  switch (method) {
+    case "events/list": {
+      validateEventsListParams(params);
+      return eventsListResult();
+    }
+    case "events/poll": {
+      const request = validatePollParams(params);
+      if (request.name === "aseprite.artist.edited") {
+        await checkArtistChanges(ctx.link, ctx.hub);
+      }
+      return ctx.hub.poll(request);
+    }
+    case "events/subscribe":
+    case "events/unsubscribe": {
+      throw new RpcError(
+        ErrorCodes.Unsupported,
+        "Webhook delivery is not supported.",
+        { feature: "deliveryMode", value: "webhook" }
+      );
+    }
+    case "resources/directory/read": {
+      return readSkillDirectory(params);
+    }
+    case "resources/list": {
+      return listSkillResources();
+    }
+    case "resources/read": {
+      return readSkillResource(params);
+    }
+    case "server/discover": {
+      return discoverResult(ctx.version);
+    }
+    case "skills/get": {
+      return getSkill(params);
+    }
+    case "skills/list": {
+      return listSkills(params);
+    }
+    default: {
+      throw new RpcError(-32_601, `Method not found: ${method}`);
+    }
+  }
+};
+
+const isCustomRequest = (
+  body: unknown
+): body is { id: unknown; method: string; params?: unknown } => {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return false;
+  }
+  const message = body as Record<string, unknown>;
+  return (
+    message.jsonrpc === "2.0" &&
+    typeof message.method === "string" &&
+    CUSTOM_METHODS.has(message.method) &&
+    Object.hasOwn(message, "id")
+  );
+};
+
+const handleExtensionRequest = async (
+  body: unknown,
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: ExtensionContext
+): Promise<boolean> => {
+  if (!isCustomRequest(body)) {
+    return false;
+  }
+  const { id, method, params } = body;
+  if (method === "events/stream") {
+    try {
+      streamEvents(req, res, id, params, ctx);
+    } catch (error) {
+      if (!res.headersSent) {
+        sendRpcError(
+          res,
+          id,
+          error instanceof RpcError
+            ? error
+            : new RpcError(-32_603, errorMessage(error))
+        );
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+    return true;
+  }
+  try {
+    const result = await routeCustomRequest(method, params, ctx);
+    sendJson(res, 200, { id, jsonrpc: "2.0", result });
+  } catch (error) {
+    if (error instanceof RpcError) {
+      sendRpcError(res, id, error);
+    } else {
+      sendRpcError(res, id, new RpcError(-32_603, errorMessage(error)));
+    }
+  }
+  return true;
+};
+
+interface CommitEventInfo extends BackupSprite {
+  merged?: number;
+  lost?: number;
+  path?: unknown;
+}
+
+const emitCommitEvents = (hub: EventHub, envelope: Envelope): void => {
+  const commits = (envelope.commit ?? []) as CommitEventInfo[];
+  if (commits.length === 0) {
+    return;
+  }
+  const sprites = new Map<
+    number,
+    { id: number; name: string; path?: string }
+  >();
+  let merged = 0;
+  let lost = 0;
+  for (const commit of commits) {
+    merged += commit.merged ?? 0;
+    lost += commit.lost ?? 0;
+    if (!sprites.has(commit.sprite)) {
+      sprites.set(commit.sprite, {
+        id: commit.sprite,
+        name: commit.name,
+        ...(typeof commit.path === "string" && { path: commit.path }),
+      });
+    }
+  }
+  hub.emit("aseprite.sprite.committed", {
+    sprites: [...sprites.values()],
+    ...(merged > 0 && { merged }),
+    ...(lost > 0 && { lost }),
+    imageCount: envelope.images?.length ?? 0,
+  });
+  for (const commit of commits) {
+    const commitMerged = commit.merged ?? 0;
+    const commitLost = commit.lost ?? 0;
+    if (commitMerged > 0 || commitLost > 0) {
+      hub.emit("aseprite.artist.edited", {
+        ...(commitMerged > 0 && { merged: commitMerged }),
+        ...(commitLost > 0 && { lost: commitLost }),
+        source: "commit",
+        spriteId: commit.sprite,
+        spriteName: commit.name,
+      });
+    }
+  }
+};
+
 /** Starts the daemon, or returns null when another process holds `httpPort`. */
 export const startDaemon = async ({
   program,
   workspace = createWorkspace(),
   link: injectedLink,
+  eventHub,
+  maxEventStreams = MAX_EVENT_STREAMS,
+  minHeartbeatMs = MIN_HEARTBEAT_MS,
   version,
   httpHost = HOST,
   httpPort,
@@ -562,6 +996,8 @@ export const startDaemon = async ({
   }
   const address = http.address();
   const port = typeof address === "object" && address ? address.port : httpPort;
+  const hub = eventHub ?? new EventHub();
+  const activeStreams = new Set<() => void>();
 
   // Requests that arrive while the link starts wait for it.
   const ready = (async () => {
@@ -578,6 +1014,14 @@ export const startDaemon = async ({
       });
       link = ownedLink;
     }
+    const offStatus = link.onStatusChange?.((status) => {
+      hub.emit("aseprite.link.changed", {
+        aseprite: status.aseprite ?? null,
+        connected: status.connected,
+        error: status.error,
+        extension: status.extension,
+      });
+    });
     const backups = workspace.createBackups({ link, log });
     setTimeout(() => backups.cleanup(), 2000).unref();
     await mkdir(workspace.viewsDir, { recursive: true });
@@ -595,13 +1039,19 @@ export const startDaemon = async ({
       if (envelope.images?.length) {
         Promise.allSettled([workspace.pruneViews()]);
       }
+      emitCommitEvents(hub, envelope);
       return envelope;
     };
-    return { backups, execute, link, ownedLink };
+    return { backups, execute, link, offStatus, ownedLink };
   })();
 
   const close = async (): Promise<void> => {
-    const { ownedLink, backups } = await ready;
+    const { ownedLink, backups, offStatus } = await ready;
+    offStatus?.();
+    for (const stop of activeStreams) {
+      stop();
+    }
+    activeStreams.clear();
     await backups.flush().catch(ignore);
     if (ownedLink) {
       await ownedLink.close();
@@ -680,6 +1130,18 @@ export const startDaemon = async ({
         id: null,
         jsonrpc: "2.0",
       });
+      return;
+    }
+    if (
+      await handleExtensionRequest(body, req, res, {
+        activeStreams,
+        hub,
+        link,
+        maxEventStreams,
+        minHeartbeatMs,
+        version,
+      })
+    ) {
       return;
     }
     const transport = new StreamableHTTPServerTransport({
