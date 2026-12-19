@@ -114,7 +114,7 @@ test("initialize and server/discover advertise the skills extension", async () =
     "io.modelcontextprotocol/events": { listChanged: false },
     "io.modelcontextprotocol/skills": { directoryRead: true },
   });
-  assert.ok(result.supportedVersions.includes("2026-07-28"));
+  assert.ok(!result.supportedVersions.includes("2026-07-28"));
 });
 
 test("skills/list lists the skill with complete SHA-256 manifests and valid frontmatter", async () => {

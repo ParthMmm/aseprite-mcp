@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 
 import { isLoopbackAddress, startDaemon } from "../src/daemon.ts";
 import type { Daemon } from "../src/daemon.ts";
@@ -128,6 +129,82 @@ test("tools/list shows execute with the program's description, and feedback", as
     ]
   );
   await client.close();
+});
+
+const post = async (
+  method: string,
+  params: unknown,
+  headers: Record<string, string> = {}
+) => {
+  const res = await fetch(`${base}/mcp`, {
+    body: JSON.stringify({ id: 1, jsonrpc: "2.0", method, params }),
+    headers: {
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+      ...headers,
+    },
+    method: "POST",
+  });
+  return {
+    body: (await res.json()) as { result?: Record<string, unknown> },
+    status: res.status,
+  };
+};
+
+test("initialize answers a newer or unknown version with the latest supported one", async () => {
+  const requested = ["2026-07-28", "2024-01-01"];
+  const answers = await Promise.all(
+    requested.map((protocolVersion) =>
+      post("initialize", {
+        capabilities: {},
+        clientInfo: { name: "version-test", version: "0" },
+        protocolVersion,
+      })
+    )
+  );
+  assert.deepEqual(
+    answers.map(({ body, status }) => [status, body.result?.protocolVersion]),
+    requested.map(() => [200, LATEST_PROTOCOL_VERSION])
+  );
+});
+
+test("every version server/discover advertises is accepted on later requests", async () => {
+  const { body } = await post("server/discover", {});
+  const versions = body.result?.supportedVersions as string[];
+  assert.ok(versions.length > 0);
+  const listed = await Promise.all(
+    versions.map((version) =>
+      post("tools/list", {}, { "mcp-protocol-version": version })
+    )
+  );
+  assert.deepEqual(
+    listed.map(({ body: res, status }) => [
+      status,
+      Array.isArray(res.result?.tools) && res.result.tools.length > 0,
+    ]),
+    versions.map(() => [200, true])
+  );
+});
+
+test("a 2026-07-28 request gets the plain 400 that makes modern clients fall back to initialize", async () => {
+  const methods = [
+    "server/discover",
+    "tools/list",
+    "skills/list",
+    "events/list",
+  ];
+  const answers = await Promise.all(
+    methods.map((method) =>
+      post(method, {}, { "mcp-protocol-version": "2026-07-28" })
+    )
+  );
+  assert.deepEqual(
+    answers.map(({ body, status }) => [
+      status,
+      (body as { error?: { code: number } }).error?.code,
+    ]),
+    methods.map(() => [400, -32_000])
+  );
 });
 
 test("feedback rejects an unknown kind or empty text", async () => {

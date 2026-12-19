@@ -15,6 +15,7 @@ import {
   ListToolsRequestSchema,
   McpError,
   ErrorCode,
+  SUPPORTED_PROTOCOL_VERSIONS,
 } from "@modelcontextprotocol/sdk/types.js";
 
 import {
@@ -613,14 +614,9 @@ const discoverResult = (version: string) => ({
   capabilities: structuredClone(CAPABILITIES),
   instructions: INSTRUCTIONS,
   resultType: "complete",
-  supportedVersions: [
-    "2026-07-28",
-    "2025-11-25",
-    "2025-06-18",
-    "2025-03-26",
-    "2024-11-05",
-    "2024-10-07",
-  ],
+  // Only versions the SDK transport accepts. A modern (2026-07-28) client that finds none it speaks
+  // falls back to initialize; listing a version the transport rejects breaks every later request.
+  supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
   ttlMs: DISCOVER_CACHE_MS,
 });
 
@@ -873,6 +869,23 @@ const handleExtensionRequest = async (
 ): Promise<boolean> => {
   if (!isCustomRequest(body)) {
     return false;
+  }
+  // The same plain 400 the SDK transport gives MCP methods. A modern client reads it as a legacy server
+  // and falls back to initialize; a -32022 error would tell it to stay modern.
+  const requested = req.headers["mcp-protocol-version"];
+  if (
+    typeof requested === "string" &&
+    !SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
+  ) {
+    sendJson(res, 400, {
+      error: {
+        code: -32_000,
+        message: `Bad Request: Unsupported protocol version: ${requested} (supported versions: ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")})`,
+      },
+      id: null,
+      jsonrpc: "2.0",
+    });
+    return true;
   }
   const { id, method, params } = body;
   if (method === "events/stream") {
