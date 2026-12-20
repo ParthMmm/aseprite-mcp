@@ -81,3 +81,47 @@ test("a run ended at the deadline still reports the commits it made", async () =
   assert.equal(r.commit.length, 1);
   assert.equal(r.images.length, 1);
 });
+
+test("execute's timeoutMs ends a program sooner and cannot raise the runtime's limit", async () => {
+  const dir = await mkdtemp(nodePath.join(tmpdir(), "aseprite-mcp-timeout-"));
+  const make = (timeoutMs: number) =>
+    createRuntime({
+      globalsModule: new URL("fixtures/blocking-globals.ts", import.meta.url),
+      limits: { timeoutMs },
+      link: createFakeLink(),
+      workspace: createWorkspace({
+        allowedDirs: [dir],
+        autosaveDir: null,
+        libDir: null,
+        palettesFile: nodePath.join(dir, "palettes.json"),
+        spritesDir: null,
+        viewsDir: nodePath.join(dir, "views"),
+      }),
+    });
+  const timed = async (
+    runtime: ReturnType<typeof make>,
+    code: string,
+    timeoutMs: number
+  ) => {
+    const t0 = Date.now();
+    const r = await runtime.execute(code, { timeoutMs });
+    assert.equal(!r.ok && r.error.kind, "TimeoutExceeded", JSON.stringify(r));
+    return { message: !r.ok && r.error.message, ms: Date.now() - t0 };
+  };
+  const long = make(30_000);
+  // Starts the worker, so the timings below hold only the programs.
+  await long.execute("return 1");
+  // The interpreter's own timer and the forced stop both use the shorter limit.
+  for (const code of ["while (true) {}", "return block(60000)"]) {
+    // oxlint-disable-next-line no-await-in-loop
+    const { message, ms } = await timed(long, code, 300);
+    assert.ok(ms < 1000, `${code} took ${ms} ms with timeoutMs 300`);
+    assert.match(String(message), /after 300ms/u);
+    // oxlint-disable-next-line no-await-in-loop
+    await long.execute("return 1");
+  }
+  const short = make(TIMEOUT_MS);
+  const { message, ms } = await timed(short, "while (true) {}", 60_000);
+  assert.ok(ms < 2 * TIMEOUT_MS, `took ${ms} ms with a ${TIMEOUT_MS} ms limit`);
+  assert.match(String(message), new RegExp(`after ${TIMEOUT_MS}ms`, "u"));
+});

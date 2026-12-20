@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `execute` runs each program in a Program Worker thread. At the time limit the daemon ends the worker and answers `TimeoutExceeded`, so a backtracking regular expression or a blocking call no longer holds up every client. A run ended this way still lists the commits and views it made (PAL-4233).
+- `execute` takes an optional `timeoutMs`: end the program sooner than the server limit (60 seconds). A larger value gets the server limit; a value that is not a positive number is refused.
+
 ## 0.5.1 - 2026-12-19
 
 - MCP protocol `2026-07-28` (Claude Code 2.1.352): `server/discover` no longer lists `2026-07-28`, which the daemon does not implement, and now lists only the versions the MCP SDK transport accepts. A request whose `MCP-Protocol-Version` header names an unsupported version gets the same plain 400 from `server/discover`, `skills/*`, `events/*` and `resources/*` as from `tools/list`. Before, Claude Code chose `2026-07-28` from the discover list, and the daemon refused every `tools/list` with "Unsupported protocol version". Claude Code now falls back to `initialize` with `2025-11-25`.

@@ -1,12 +1,17 @@
 // Stands in for src/program.ts when a test starts the daemon with ASEPRITE_MCP_PROGRAM=<this file>.
-// execute("view") writes a 1x1 PNG into the workspace views dir; "throw" fails; any other code echoes back.
+// execute("view") writes a 1x1 PNG into the workspace views dir; "throw" fails; any other code echoes back,
+// with timeoutMs when the caller sent one.
 import { encodePng } from "../../src/codecs.ts";
-import type { Envelope, RuntimeOptions } from "../../src/daemon.ts";
+import type {
+  Envelope,
+  ExecuteOptions,
+  RuntimeOptions,
+} from "../../src/daemon.ts";
 
 export const DESCRIPTION = "FAKE execute: test runtime";
 
 export const createRuntime = ({ link, workspace }: RuntimeOptions) => ({
-  async execute(code: string): Promise<Envelope> {
+  async execute(code: string, options?: ExecuteOptions): Promise<Envelope> {
     if (code === "throw") {
       return {
         commit: [],
@@ -31,7 +36,13 @@ export const createRuntime = ({ link, workspace }: RuntimeOptions) => ({
       images,
       ms: 0,
       ok: true,
-      value: { code, connected: link.status().connected },
+      value: {
+        code,
+        connected: link.status().connected,
+        ...(options?.timeoutMs !== undefined && {
+          timeoutMs: options.timeoutMs,
+        }),
+      },
     };
   },
 });

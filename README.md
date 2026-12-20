@@ -227,7 +227,7 @@ Set these environment variables for the daemon.
 
 ## The program API
 
-The agent calls `execute` with a JavaScript program. Coordinates are 0-based, with (0,0) at the top left.
+The agent calls `execute` with `{ code, timeoutMs? }`: a JavaScript program and, optionally, a shorter time limit in milliseconds. The server limit (60 seconds) is the default and the maximum. Coordinates are 0-based, with (0,0) at the top left.
 
 Globals:
 
@@ -388,7 +388,7 @@ return await s.export("slime", { scale: 4, gif: true, columns: 4 });
 - The daemon listens on loopback addresses only (`127.0.0.1`) by default. With `serve --tailscale`, it also accepts requests that `tailscale serve` forwards for the allowed Tailscale users. With `serve --remote` (or a non-loopback `ASEPRITE_MCP_HTTP_HOST`), it requires `Authorization: Bearer <token>` from remote callers, rejects cross-site browser requests, and keeps `/shutdown` loopback-only.
 - Aseprite and the daemon pair with a shared token. Each side proves it knows the token with an HMAC-SHA256 exchange, and the extension checks the server too. The token never crosses the connection, unpaired WebSocket messages are capped at 64 KiB, and browser origins are rejected on the extension socket.
 - A program can read and write files only inside the allowed folders: by default `~/Pictures/aseprite-mcp` and the temporary directories. Set `ASEPRITE_MCP_FILE_DIRS` to change it.
-- Each program runs in a sandboxed interpreter (`psychoscript`). Defaults: 60 seconds, 64,000 bytes of output and a 64 MB draft.
+- Each program runs in a sandboxed interpreter (`psychoscript`) in a worker thread. Defaults: 60 seconds, 64,000 bytes of output and a 64 MB draft. At the time limit the daemon ends the worker, so a slow regular expression or a blocking call cannot hold up other requests.
 - The daemon saves backup copies after each commit and removes old ones by count, age and size.
 
 See [DISCLAIMER.md](DISCLAIMER.md).
@@ -429,6 +429,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | `src/daemon.ts` | HTTP MCP server, loopback/tailnet/remote bearer auth, `/health`, `/shutdown` and `/files` upload and download |
 | `src/feedback.ts` | `feedback` tool: hands reports to `agent-feedback`, or spools them |
 | `src/program.ts` | `psychoscript` sandbox runtime and the `execute` tool API |
+| `src/worker.ts`, `src/worker-entry.ts` | Program Worker: runs programs in a worker thread and ends it at the time limit |
 | `src/session.ts` | Sprite Session over `Link` (drafts, diffs, compare-and-swap commits, conflict merges, artist changes) |
 | `src/slices.ts` | Slice staging, checks and the commit op |
 | `src/link.ts`, `src/wire.ts` | Authenticated WebSocket transport and binary frame protocol |
