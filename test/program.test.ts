@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import nodePath from "node:path";
 import { test } from "node:test";
@@ -1175,4 +1181,36 @@ test("outline on art near the canvas edge warns only for pixels it really drops"
   assert.deepEqual(await warnings("[10, 10, 4, 22]"), [
     'outline on "Layer 1"@0 dropped 4 pixels outside the 32x32 canvas',
   ]);
+});
+
+test("every path a program passes must sit inside the allowed folders", async () => {
+  const { dir, run } = await setup();
+  const outside = await mkdtemp(nodePath.join(tmpdir(), "aseprite-mcp-out-"));
+  const secret = nodePath.join(outside, "secret.png");
+  await writeFile(secret, "SECRET-CONTENT");
+  await symlink(secret, nodePath.join(dir, "link.png"));
+  const calls = [
+    `await image(${JSON.stringify(secret)})`,
+    `await image(${JSON.stringify(nodePath.join(dir, "link.png"))})`,
+    `await image(${JSON.stringify(`${dir}/../${nodePath.basename(outside)}/secret.png`)})`,
+    `await sprite({ open: ${JSON.stringify(secret)} })`,
+    `await (await sprite({ new: [2, 2] })).save(${JSON.stringify(nodePath.join(outside, "x.aseprite"))})`,
+    `await (await sprite({ new: [2, 2] })).export(${JSON.stringify(nodePath.join(outside, "x"))})`,
+  ];
+  for (const code of calls) {
+    // oxlint-disable-next-line no-await-in-loop
+    const r = fail(await run(code));
+    assert.match(r.error.message, /outside the allowed folders/u, code);
+    assert.doesNotMatch(JSON.stringify(r), /SECRET-CONTENT/u, code);
+  }
+  // Names that become file names cannot climb out of their folders either.
+  for (const code of [
+    'lib("../escape", "export const x = 1")',
+    'await lib("../../etc/hosts")',
+    'await (await sprite({ new: [2, 2] })).checkpoint("../escape")',
+  ]) {
+    // oxlint-disable-next-line no-await-in-loop
+    fail(await run(code));
+  }
+  assert.deepEqual(await readdir(dir), ["link.png"]);
 });

@@ -405,7 +405,8 @@ export interface SpriteSession {
 
 export interface SpriteStore {
   list: () => Promise<SpriteSummary[]>;
-  openSession: () => SpriteSession;
+  /** `onCommit` hears each commit as it lands. */
+  openSession: (onCommit?: (info: CommitInfo) => void) => SpriteSession;
 }
 
 /**
@@ -2587,14 +2588,15 @@ const wireTiles = (
 export const createSpriteStore = ({
   link,
   draftBytes,
+  owner = randomUUID(),
 }: {
   link: Link;
   draftBytes: number;
+  /** Marks the sprites this daemon makes; pass the same value to every store of one daemon. */
+  owner?: string;
 }): SpriteStore => {
   /** sprite id -> cel key -> RGBA this daemon last saw in Aseprite (for changes()). */
   const lastSeen = new Map<number, Map<CelKey, Uint8Array>>();
-  /** Marks the sprites this daemon makes, so the extension lets close() drop their unsaved changes. */
-  const owner = randomUUID();
 
   const needExtension = (what: string, version: string): void => {
     const { extension } = link.status();
@@ -2720,9 +2722,15 @@ export const createSpriteStore = ({
     return readerOf(d);
   };
 
-  const openSession = (): SpriteSession => {
+  const openSession = (
+    onCommit?: (info: CommitInfo) => void
+  ): SpriteSession => {
     const states = new Map<number, { d: DraftState; api: SpriteDraft }>();
     const commits: CommitInfo[] = [];
+    const noteCommit = (info: CommitInfo): void => {
+      commits.push(info);
+      onCommit?.(info);
+    };
 
     const commitState = (
       st: { d: DraftState },
@@ -2799,7 +2807,7 @@ export const createSpriteStore = ({
             pixels: p.pixels,
             sprite: d.sprite.id,
           };
-          commits.push(info);
+          noteCommit(info);
           return info;
         }
         if (result.reason !== "conflict") {
