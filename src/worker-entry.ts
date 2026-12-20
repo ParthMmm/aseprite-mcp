@@ -1,28 +1,35 @@
-// The Program Worker's thread: runs programs with createProgramRunner. Link and Workspace calls go to the
-// main thread over the port, so the main thread can end this thread when a program runs past its limit.
-import { parentPort, workerData } from "node:worker_threads";
+// The Program Worker's thread: runs programs with createProgramRunner, one runner per Host (createRuntime).
+// Link and Workspace calls go to the main thread over the port, so the main thread can end this thread when a
+// program runs past its limit.
+import { parentPort } from "node:worker_threads";
 
 import { Runtime } from "psychoscript";
 
+import { messageOf } from "./check.ts";
 import type { Link, LinkReply, LinkStatus } from "./link.ts";
-import { createProgramRunner, PROGRAM_WORKSPACE_METHODS } from "./program.ts";
-import type { ProgramWorkspace } from "./program.ts";
-import type { ToWorker, WorkerData } from "./worker.ts";
+import { createProgramRunner } from "./program.ts";
+import type { ExecuteResult } from "./program.ts";
+import { PROGRAM_WORKSPACE_METHODS } from "./runtime-options.ts";
+import type { ProgramWorkspace } from "./runtime-options.ts";
+import type { HostData, ToWorker } from "./worker.ts";
 
 const port = parentPort;
 if (!port) {
   throw new Error("worker-entry.ts runs only as a worker thread.");
 }
-const data = workerData as WorkerData;
-let status: LinkStatus = data.status;
 
 let seq = 0;
 const pending = new Map<
   number,
   { resolve: (v: unknown) => void; reject: (e: Error) => void }
 >();
+const statuses = new Map<number, LinkStatus>();
+type Runner = ReturnType<typeof createProgramRunner>;
+const runners = new Map<number, Promise<Runner>>();
+const controllers = new Map<number, AbortController>();
 
 const call = (
+  host: number,
   target: "link" | "workspace",
   method: string,
   args: unknown[]
@@ -30,62 +37,84 @@ const call = (
   seq += 1;
   const { promise, reject, resolve } = Promise.withResolvers<unknown>();
   pending.set(seq, { reject, resolve });
-  port.postMessage({ args, id: seq, method, target, type: "call" });
+  port.postMessage({ args, host, id: seq, method, target, type: "call" });
   return promise;
 };
 
-const link: Link = {
-  request: <T>(cmd: string, args?: object, blobs?: Uint8Array[]) =>
-    call("link", "request", [cmd, args, blobs]) as Promise<LinkReply<T>>,
-  status: () => status,
+const makeRunner = async (host: number, data: HostData): Promise<Runner> => {
+  statuses.set(host, data.status);
+  const link: Link = {
+    request: <T>(cmd: string, args?: object, blobs?: Uint8Array[]) =>
+      call(host, "link", "request", [cmd, args, blobs]) as Promise<
+        LinkReply<T>
+      >,
+    status: () => statuses.get(host) ?? data.status,
+  };
+  const workspace = Object.fromEntries(
+    PROGRAM_WORKSPACE_METHODS.map((m) => [
+      m,
+      (...args: unknown[]) => call(host, "workspace", m, args),
+    ])
+  ) as unknown as ProgramWorkspace;
+  Object.assign(workspace, { libDir: data.libDir });
+  const extras: { default: Record<string, unknown> } | null = data.globalsModule
+    ? await import(data.globalsModule)
+    : null;
+  return createProgramRunner({
+    globals: extras?.default ?? {},
+    limits: data.limits,
+    link,
+    owner: data.owner,
+    workspace,
+  });
 };
 
-const workspace = Object.fromEntries(
-  PROGRAM_WORKSPACE_METHODS.map((m) => [
-    m,
-    (...args: unknown[]) => call("workspace", m, args),
-  ])
-) as unknown as ProgramWorkspace;
-Object.assign(workspace, { libDir: data.libDir });
-
-const extras: { default: Record<string, unknown> } | null = data.globalsModule
-  ? await import(data.globalsModule)
-  : null;
-const runner = createProgramRunner({
-  globals: extras?.default ?? {},
-  limits: data.limits,
-  link,
-  owner: data.owner,
-  workspace,
+const failed = (message: string, from?: ExecuteResult): ExecuteResult => ({
+  commit: from?.commit ?? [],
+  error: { kind: "ExecutionFailure", message },
+  images: from?.images ?? [],
+  ms: from?.ms ?? 0,
+  ok: false,
 });
-const controllers = new Map<number, AbortController>();
 
-const run = async (id: number, code: string, baseUrl?: string) => {
-  const controller = new AbortController();
-  controllers.set(id, controller);
-  const result = await runner.execute(code, {
-    ...(baseUrl && { baseUrl }),
-    onCommit: () => port.postMessage({ run: id, type: "commit" }),
-    signal: controller.signal,
-  });
-  controllers.delete(id);
+const send = (id: number, result: ExecuteResult): void => {
   try {
     port.postMessage({ result, run: id, type: "result" });
   } catch (error) {
     port.postMessage({
-      result: {
-        commit: result.commit,
-        error: {
-          kind: "ExecutionFailure",
-          message: `The result could not be sent: ${String(error)}`,
-        },
-        images: result.images,
-        ms: result.ms,
-        ok: false,
-      },
+      result: failed(`The result could not be sent: ${String(error)}`, result),
       run: id,
       type: "result",
     });
+  }
+};
+
+const run = async (m: ToWorker & { type: "run" }): Promise<void> => {
+  const id = m.run;
+  const controller = new AbortController();
+  controllers.set(id, controller);
+  statuses.set(m.host, m.status);
+  try {
+    const runner = await runners.get(m.host);
+    if (!runner) {
+      throw new Error(`No runtime ${m.host} in the Program Worker.`);
+    }
+    port.postMessage({ run: id, type: "start" });
+    send(
+      id,
+      await runner.execute(m.code, {
+        ...(m.baseUrl && { baseUrl: m.baseUrl }),
+        onCommit: (info) => port.postMessage({ info, run: id, type: "commit" }),
+        onCommitStart: () =>
+          port.postMessage({ run: id, type: "commit-start" }),
+        onImage: (path) => port.postMessage({ path, run: id, type: "image" }),
+        signal: controller.signal,
+      })
+    );
+  } catch (error) {
+    send(id, failed(messageOf(error)));
+  } finally {
+    controllers.delete(id);
   }
 };
 
@@ -94,7 +123,7 @@ port.on("message", (m: ToWorker) => {
     case "reply": {
       const p = pending.get(m.id);
       pending.delete(m.id);
-      ({ status } = m);
+      statuses.set(m.host, m.status);
       if (m.ok) {
         p?.resolve(m.value);
       } else {
@@ -102,12 +131,15 @@ port.on("message", (m: ToWorker) => {
       }
       break;
     }
-    case "status": {
-      ({ status } = m);
+    case "host": {
+      const runner = makeRunner(m.host, m.data);
+      // run() reports a failed start; this keeps it from counting as unhandled first.
+      runner.catch(() => null);
+      runners.set(m.host, runner);
       break;
     }
     case "run": {
-      void run(m.run, m.code, m.baseUrl);
+      void run(m);
       break;
     }
     case "abort": {

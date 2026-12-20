@@ -405,7 +405,8 @@ export interface SpriteSession {
 
 export interface SpriteStore {
   list: () => Promise<SpriteSummary[]>;
-  openSession: () => SpriteSession;
+  /** `onCommit` hears each commit as it lands. */
+  openSession: (onCommit?: (info: CommitInfo) => void) => SpriteSession;
 }
 
 /**
@@ -2721,9 +2722,15 @@ export const createSpriteStore = ({
     return readerOf(d);
   };
 
-  const openSession = (): SpriteSession => {
+  const openSession = (
+    onCommit?: (info: CommitInfo) => void
+  ): SpriteSession => {
     const states = new Map<number, { d: DraftState; api: SpriteDraft }>();
     const commits: CommitInfo[] = [];
+    const noteCommit = (info: CommitInfo): void => {
+      commits.push(info);
+      onCommit?.(info);
+    };
 
     const commitState = (
       st: { d: DraftState },
@@ -2800,7 +2807,7 @@ export const createSpriteStore = ({
             pixels: p.pixels,
             sprite: d.sprite.id,
           };
-          commits.push(info);
+          noteCommit(info);
           return info;
         }
         if (result.reason !== "conflict") {

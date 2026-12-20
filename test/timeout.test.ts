@@ -54,3 +54,30 @@ test("a loop, a backtracking regex and a blocking capability each stop at timeou
     await sumRuns();
   }
 });
+
+test("a run ended at the deadline still reports the commits it made", async () => {
+  const dir = await mkdtemp(nodePath.join(tmpdir(), "aseprite-mcp-timeout-"));
+  const runtime = createRuntime({
+    globalsModule: new URL("fixtures/blocking-globals.ts", import.meta.url),
+    limits: { timeoutMs: TIMEOUT_MS },
+    link: createFakeLink(),
+    workspace: createWorkspace({
+      allowedDirs: [dir],
+      autosaveDir: null,
+      libDir: null,
+      palettesFile: nodePath.join(dir, "palettes.json"),
+      spritesDir: null,
+      viewsDir: nodePath.join(dir, "views"),
+    }),
+  });
+  const r = await runtime.execute(`
+    const s = await sprite({ new: [2, 2] })
+    s.cel("Layer 1").px([[0, 0, "#ff0000"]])
+    await s.commit()
+    await s.view()
+    block(60000)
+  `);
+  assert.equal(!r.ok && r.error.kind, "TimeoutExceeded", JSON.stringify(r));
+  assert.equal(r.commit.length, 1);
+  assert.equal(r.images.length, 1);
+});

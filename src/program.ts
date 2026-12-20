@@ -116,19 +116,15 @@ import type { ColorMode } from "./wire.ts";
 
 export { DESCRIPTION } from "./help.ts";
 export { createRuntime } from "./worker.ts";
-export {
-  DEFAULT_LIMITS,
-  PROGRAM_WORKSPACE_METHODS,
-} from "./runtime-options.ts";
+export { DEFAULT_LIMITS } from "./runtime-options.ts";
 export type {
   ExecuteOptions,
   Limits,
-  ProgramWorkspace,
   RuntimeOptions,
 } from "./runtime-options.ts";
 export type { ArtistChange, CommitInfo } from "./session.ts";
 
-export interface RunnerOptions {
+interface RunnerOptions {
   link: Link;
   workspace: ProgramWorkspace;
   limits: Limits;
@@ -137,8 +133,11 @@ export interface RunnerOptions {
 }
 
 export interface RunOptions extends ExecuteOptions {
-  /** Called once the program has returned and its commit starts. */
-  onCommit?: () => void;
+  /** Called once the program has returned and its final commit starts. */
+  onCommitStart?: () => void;
+  /** Hear each commit and saved view as it lands, so a run that is ended early can still report them. */
+  onCommit?: (info: CommitInfo) => void;
+  onImage?: (path: string) => void;
 }
 
 /** A rect, or "selection" for the artist's selection. */
@@ -597,6 +596,7 @@ interface Run {
   /** Masks made by c.mask() in this run, indexed by MaskHandle.mask. */
   masks: Bits[];
   images: string[];
+  onImage?: (path: string) => void;
   /** "map on \"body\"@0" -> opaque pixels dropped outside the canvas and the canvas size then. */
   clips: Map<string, { pixels: number; size: string }>;
   /** Drawing warnings other than clipping, such as uneven line() runs; each once. */
@@ -1244,6 +1244,19 @@ const imageHandle = (run: Run, picture: R.Canvas): ImageHandle => {
   };
 };
 
+const newRun = (session: SpriteSession, options?: RunOptions): Run => ({
+  clips: new Map(),
+  handles: new Map(),
+  images: [],
+  libraries: new Set(),
+  loaded: [],
+  masks: [],
+  notes: new Set(),
+  session,
+  ...(options?.onImage && { onImage: options.onImage }),
+  ...(options?.baseUrl && { baseUrl: options.baseUrl }),
+});
+
 /** Runs programs in this thread. The daemon calls createRuntime, which runs this in a Program Worker. */
 export const createProgramRunner = ({
   link,
@@ -1354,6 +1367,7 @@ export const createProgramRunner = ({
     const save = async (png: Buffer) => {
       const path = await workspace.saveView(draft.name, png);
       run.images.push(path);
+      run.onImage?.(path);
       return path;
     };
     if (o.compare !== undefined) {
@@ -1989,17 +2003,7 @@ export const createProgramRunner = ({
   ): Promise<ExecuteResult> => {
     await warm;
     const t0 = Date.now();
-    const run: Run = {
-      clips: new Map(),
-      handles: new Map(),
-      images: [],
-      libraries: new Set(),
-      loaded: [],
-      masks: [],
-      notes: new Set(),
-      session: store.openSession(),
-      ...(options?.baseUrl && { baseUrl: options.baseUrl }),
-    };
+    const run = newRun(store.openSession(options?.onCommit), options);
     const done = <E extends object>(e: E) => ({ ...e, ms: Date.now() - t0 });
     let prepared: Prepared;
     try {
@@ -2063,7 +2067,7 @@ export const createProgramRunner = ({
       });
     }
     const commit = (): Promise<void> => {
-      options?.onCommit?.();
+      options?.onCommitStart?.();
       return run.session.commitAll();
     };
     try {

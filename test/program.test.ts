@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import nodePath from "node:path";
 import { test } from "node:test";
@@ -1197,4 +1203,14 @@ test("every path a program passes must sit inside the allowed folders", async ()
     assert.match(r.error.message, /outside the allowed folders/u, code);
     assert.doesNotMatch(JSON.stringify(r), /SECRET-CONTENT/u, code);
   }
+  // Names that become file names cannot climb out of their folders either.
+  for (const code of [
+    'lib("../escape", "export const x = 1")',
+    'await lib("../../etc/hosts")',
+    'await (await sprite({ new: [2, 2] })).checkpoint("../escape")',
+  ]) {
+    // oxlint-disable-next-line no-await-in-loop
+    fail(await run(code));
+  }
+  assert.deepEqual(await readdir(dir), ["link.png"]);
 });
