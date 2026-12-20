@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.2 - 2026-12-19
 
 - `execute` runs each program in a Program Worker thread. At the time limit the daemon ends the worker and answers `TimeoutExceeded`, so a backtracking regular expression or a blocking call no longer holds up every client. A run ended this way still lists the commits and views it made (PAL-4233).
 - `execute` takes an optional `timeoutMs`: end the program sooner than the server limit (60 seconds). A larger value gets the server limit; a value that is not a positive number is refused.
