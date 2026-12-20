@@ -46,6 +46,7 @@ import { createLink } from "./link.ts";
 import type { Link } from "./link.ts";
 import type { ExecuteOptions, RuntimeOptions } from "./program.ts";
 import { RpcError } from "./rpc.ts";
+import { DEFAULT_LIMITS } from "./runtime-options.ts";
 import {
   getSkill,
   listSkills,
@@ -520,6 +521,11 @@ const mcpServer = (
                 "JavaScript program body; its return value becomes `value`.",
               type: "string",
             },
+            timeoutMs: {
+              description: `Optional: end the program after this many milliseconds. Default and maximum: ${DEFAULT_LIMITS.timeoutMs}.`,
+              exclusiveMinimum: 0,
+              type: "number",
+            },
           },
           required: ["code"],
           type: "object",
@@ -571,7 +577,21 @@ const mcpServer = (
           "execute needs { code: string }."
         );
       }
-      const envelope = await execute(code, { baseUrl, signal });
+      const timeoutMs = params.arguments?.timeoutMs;
+      if (
+        timeoutMs !== undefined &&
+        !(typeof timeoutMs === "number" && timeoutMs > 0)
+      ) {
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          "execute: timeoutMs must be a positive number of milliseconds."
+        );
+      }
+      const envelope = await execute(code, {
+        baseUrl,
+        signal,
+        ...(timeoutMs !== undefined && { timeoutMs }),
+      });
       return {
         content: await toContent(envelope, inline),
         isError: !envelope.ok,

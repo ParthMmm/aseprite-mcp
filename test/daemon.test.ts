@@ -245,6 +245,33 @@ test("execute returns the envelope as one JSON text block, image paths without i
   await client.close();
 });
 
+test("execute passes timeoutMs to the program and refuses one that is not a positive number", async () => {
+  const client = await connect();
+  const { tools } = await client.listTools();
+  const schema = tools.find((t) => t.name === "execute")?.inputSchema;
+  assert.deepEqual(Object.keys(schema?.properties ?? {}), [
+    "code",
+    "timeoutMs",
+  ]);
+  const res = await client.callTool({
+    arguments: { code: "1", timeoutMs: 250 },
+    name: "execute",
+  });
+  assert.deepEqual(JSON.parse(blocks(res)[0]?.text ?? "").value, {
+    code: "1",
+    connected: false,
+    timeoutMs: 250,
+  });
+  for (const timeoutMs of [0, -5, "300"]) {
+    // oxlint-disable-next-line no-await-in-loop
+    await assert.rejects(
+      client.callTool({ arguments: { code: "1", timeoutMs }, name: "execute" }),
+      /timeoutMs must be a positive number/u
+    );
+  }
+  await client.close();
+});
+
 test("a failed program is an MCP tool error; a successful one is not", async () => {
   const client = await connect();
   const failed = await client.callTool({

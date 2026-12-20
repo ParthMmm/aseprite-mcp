@@ -109,6 +109,7 @@ const run = async (m: ToWorker & { type: "run" }): Promise<void> => {
           port.postMessage({ run: id, type: "commit-start" }),
         onImage: (path) => port.postMessage({ path, run: id, type: "image" }),
         signal: controller.signal,
+        timeoutMs: m.timeoutMs,
       })
     );
   } catch (error) {

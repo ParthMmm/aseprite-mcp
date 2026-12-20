@@ -12,7 +12,15 @@ export interface Limits {
 export interface ExecuteOptions {
   signal?: AbortSignal;
   baseUrl?: string;
+  /** A shorter limit for this program; the runtime's own `timeoutMs` caps it. */
+  timeoutMs?: number;
 }
+
+/** The limit one program gets: `requested` when it is a positive number below `max`, else `max`. */
+export const runLimit = (max: number, requested?: number): number =>
+  typeof requested === "number" && requested > 0
+    ? Math.min(max, Math.ceil(requested))
+    : max;
 
 export interface RuntimeOptions {
   link: Link;

@@ -12,6 +12,7 @@ import type { CommitInfo, ExecuteResult } from "./program.ts";
 import {
   DEFAULT_LIMITS,
   PROGRAM_WORKSPACE_METHODS,
+  runLimit,
 } from "./runtime-options.ts";
 import type {
   ExecuteOptions,
@@ -37,6 +38,7 @@ export type ToWorker =
       code: string;
       baseUrl?: string;
       status: LinkStatus;
+      timeoutMs: number;
     }
   | { type: "abort"; run: number; reason: string }
   | ({ type: "reply"; id: number; host: number; status: LinkStatus } & (
@@ -275,7 +277,7 @@ const dispatch = (
   const onAbort = () =>
     post(worker, { reason: messageOf(signal?.reason), run: id, type: "abort" });
   signal?.addEventListener("abort", onAbort, { once: true });
-  const limitMs = host.data.limits.timeoutMs;
+  const limitMs = runLimit(host.data.limits.timeoutMs, options?.timeoutMs);
   const pending: Pending = {
     arm: () => {
       clearTimeout(pending.timer);
@@ -304,6 +306,7 @@ const dispatch = (
     host: hostId,
     run: id,
     status: host.link.status(),
+    timeoutMs: limitMs,
     type: "run",
     ...(options?.baseUrl && { baseUrl: options.baseUrl }),
   });

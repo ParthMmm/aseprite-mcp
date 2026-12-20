@@ -20,6 +20,8 @@ Aseprite MCP lets an AI agent edit pixel art live in a running Aseprite instance
 
 **Sprite Session**: The host-side mirror of open sprites during a program run that tracks local edits, diffs, compare-and-swap commits, conflict merges, and artist changes over a Link. _Avoid_: Draft manager, sync service
 
+**Program Worker**: The worker thread that runs `execute` programs, with Link and Workspace calls passed back to the daemon's main thread; the daemon ends it when a program runs past its time limit and starts a new one. _Avoid_: Sandbox process, executor, VM
+
 **Link**: The authenticated transport between the daemon and the Aseprite extension carrying JSON commands and raw sprite-mode pixel blobs. _Avoid_: Socket, bridge, client
 
 ### Rendering & export

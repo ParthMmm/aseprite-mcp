@@ -66,6 +66,7 @@ import {
   renderSpriteView,
   tileCanvas,
 } from "./render.ts";
+import { runLimit } from "./runtime-options.ts";
 import type {
   ExecuteOptions,
   Limits,
@@ -2023,7 +2024,7 @@ export const createProgramRunner = ({
         globals: () => ({ ...globals(run), ...extraGlobals }),
         limits: {
           maxOutputBytes: lim.maxOutputBytes,
-          timeoutMs: lim.timeoutMs,
+          timeoutMs: runLimit(lim.timeoutMs, options?.timeoutMs),
         },
         translate: { functions: "drop" },
       });
