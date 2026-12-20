@@ -1176,3 +1176,25 @@ test("outline on art near the canvas edge warns only for pixels it really drops"
     'outline on "Layer 1"@0 dropped 4 pixels outside the 32x32 canvas',
   ]);
 });
+
+test("every path a program passes must sit inside the allowed folders", async () => {
+  const { dir, run } = await setup();
+  const outside = await mkdtemp(nodePath.join(tmpdir(), "aseprite-mcp-out-"));
+  const secret = nodePath.join(outside, "secret.png");
+  await writeFile(secret, "SECRET-CONTENT");
+  await symlink(secret, nodePath.join(dir, "link.png"));
+  const calls = [
+    `await image(${JSON.stringify(secret)})`,
+    `await image(${JSON.stringify(nodePath.join(dir, "link.png"))})`,
+    `await image(${JSON.stringify(`${dir}/../${nodePath.basename(outside)}/secret.png`)})`,
+    `await sprite({ open: ${JSON.stringify(secret)} })`,
+    `await (await sprite({ new: [2, 2] })).save(${JSON.stringify(nodePath.join(outside, "x.aseprite"))})`,
+    `await (await sprite({ new: [2, 2] })).export(${JSON.stringify(nodePath.join(outside, "x"))})`,
+  ];
+  for (const code of calls) {
+    // oxlint-disable-next-line no-await-in-loop
+    const r = fail(await run(code));
+    assert.match(r.error.message, /outside the allowed folders/u, code);
+    assert.doesNotMatch(JSON.stringify(r), /SECRET-CONTENT/u, code);
+  }
+});

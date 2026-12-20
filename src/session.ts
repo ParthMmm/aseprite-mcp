@@ -2587,14 +2587,15 @@ const wireTiles = (
 export const createSpriteStore = ({
   link,
   draftBytes,
+  owner = randomUUID(),
 }: {
   link: Link;
   draftBytes: number;
+  /** Marks the sprites this daemon makes; pass the same value to every store of one daemon. */
+  owner?: string;
 }): SpriteStore => {
   /** sprite id -> cel key -> RGBA this daemon last saw in Aseprite (for changes()). */
   const lastSeen = new Map<number, Map<CelKey, Uint8Array>>();
-  /** Marks the sprites this daemon makes, so the extension lets close() drop their unsaved changes. */
-  const owner = randomUUID();
 
   const needExtension = (what: string, version: string): void => {
     const { extension } = link.status();

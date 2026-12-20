@@ -22,7 +22,7 @@ import {
   toOklch,
 } from "./color.ts";
 import type { RampOptions, ShiftColorOptions } from "./color.ts";
-import type { SavedCopy, Workspace } from "./files.ts";
+import type { SavedCopy } from "./files.ts";
 import { help } from "./help.ts";
 import { listLibs, mapError, prepare, readLib, saveLib } from "./library.ts";
 import type { MappedError, Prepared } from "./library.ts";
@@ -66,6 +66,11 @@ import {
   renderSpriteView,
   tileCanvas,
 } from "./render.ts";
+import type {
+  ExecuteOptions,
+  Limits,
+  ProgramWorkspace,
+} from "./runtime-options.ts";
 import {
   CEL_OPTIONS,
   CLOSE_OPTIONS,
@@ -110,24 +115,30 @@ import type { TileKey, TileRows, TilesOptions } from "./tilemap.ts";
 import type { ColorMode } from "./wire.ts";
 
 export { DESCRIPTION } from "./help.ts";
+export { createRuntime } from "./worker.ts";
+export {
+  DEFAULT_LIMITS,
+  PROGRAM_WORKSPACE_METHODS,
+} from "./runtime-options.ts";
+export type {
+  ExecuteOptions,
+  Limits,
+  ProgramWorkspace,
+  RuntimeOptions,
+} from "./runtime-options.ts";
 export type { ArtistChange, CommitInfo } from "./session.ts";
 
-export interface Limits {
-  draftBytes: number;
-  maxOutputBytes: number;
-  timeoutMs: number;
-}
-
-/** `baseUrl` is the caller's own origin for the daemon, used to build download URLs in results. */
-export interface ExecuteOptions {
-  signal?: AbortSignal;
-  baseUrl?: string;
-}
-
-export interface RuntimeOptions {
+export interface RunnerOptions {
   link: Link;
-  workspace: Workspace;
-  limits?: Partial<Limits>;
+  workspace: ProgramWorkspace;
+  limits: Limits;
+  owner?: string;
+  globals?: Record<string, unknown>;
+}
+
+export interface RunOptions extends ExecuteOptions {
+  /** Called once the program has returned and its commit starts. */
+  onCommit?: () => void;
 }
 
 /** A rect, or "selection" for the artist's selection. */
@@ -636,12 +647,6 @@ export type ExecuteResult = ExecuteSuccess | ExecuteFailure;
 
 /** The result lists this many uneven-line warnings, then a count of the rest. */
 const MAX_LINE_NOTES = 5;
-
-export const DEFAULT_LIMITS: Limits = {
-  draftBytes: 64 * 1024 * 1024,
-  maxOutputBytes: 64_000,
-  timeoutMs: 60_000,
-};
 
 const noteClip = (
   run: Run,
@@ -1239,15 +1244,17 @@ const imageHandle = (run: Run, picture: R.Canvas): ImageHandle => {
   };
 };
 
-export const createRuntime = ({
+/** Runs programs in this thread. The daemon calls createRuntime, which runs this in a Program Worker. */
+export const createProgramRunner = ({
   link,
   workspace,
-  limits = {},
-}: RuntimeOptions): {
-  execute: (code: string, options?: ExecuteOptions) => Promise<ExecuteResult>;
+  limits: lim,
+  owner,
+  globals: extraGlobals = {},
+}: RunnerOptions): {
+  execute: (code: string, options?: RunOptions) => Promise<ExecuteResult>;
 } => {
-  const lim: Limits = { ...DEFAULT_LIMITS, ...limits };
-  const store = createSpriteStore({ draftBytes: lim.draftBytes, link });
+  const store = createSpriteStore({ draftBytes: lim.draftBytes, link, owner });
   // Once per process: without it, a long-lived Bun daemon runs later programs up to 4x slower.
   const warm = Runtime.warmup();
 
@@ -1978,7 +1985,7 @@ export const createRuntime = ({
 
   const execute = async (
     code: string,
-    options?: ExecuteOptions
+    options?: RunOptions
   ): Promise<ExecuteResult> => {
     await warm;
     const t0 = Date.now();
@@ -2009,7 +2016,7 @@ export const createRuntime = ({
     let r: Runtime.Result;
     try {
       const runtime = Runtime.make({
-        globals: () => globals(run),
+        globals: () => ({ ...globals(run), ...extraGlobals }),
         limits: {
           maxOutputBytes: lim.maxOutputBytes,
           timeoutMs: lim.timeoutMs,
@@ -2055,8 +2062,12 @@ export const createRuntime = ({
         ...logs,
       });
     }
+    const commit = (): Promise<void> => {
+      options?.onCommit?.();
+      return run.session.commitAll();
+    };
     try {
-      await run.session.commitAll();
+      await commit();
     } catch (error) {
       return done({
         commit: [...run.session.commits],
