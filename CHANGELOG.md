@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- psychoscript `0.20.0` to `0.21.0`. Programs gain `AbortController`, `AbortSignal` and `DOMException`, and values may nest 256 levels deep between a program and the server (32 before).
+
 ## 0.5.2 - 2026-12-19
 
 - `execute` runs each program in a Program Worker thread. At the time limit the daemon ends the worker and answers `TimeoutExceeded`, so a backtracking regular expression or a blocking call no longer holds up every client. A run ended this way still lists the commits and views it made (PAL-4233).
