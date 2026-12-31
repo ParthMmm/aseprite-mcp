@@ -38,13 +38,14 @@ export const createProgramKit = async (
       };
       return { envelope, pictures: [] };
     }
+    let picture: Uint8Array | undefined;
     if (code === "view") {
-      details.images.push(
-        await workspace.saveView(
-          "fake",
-          encodePng(1, 1, Uint8Array.of(255, 0, 0, 255))
-        )
-      );
+      const png = encodePng(1, 1, Uint8Array.of(255, 0, 0, 255));
+      details.images.push(await workspace.saveView("fake", png));
+      const caller = executeOptions?.caller as { inline?: boolean } | undefined;
+      if (caller?.inline === true) {
+        picture = png;
+      }
     }
     const envelope: Envelope = {
       details,
@@ -64,7 +65,10 @@ export const createProgramKit = async (
       },
       warnings: [],
     };
-    return { envelope, pictures: [] };
+    return {
+      envelope,
+      pictures: picture ? [{ data: picture, mimeType: "image/png" }] : [],
+    };
   };
   return kit;
 };

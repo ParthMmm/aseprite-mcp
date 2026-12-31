@@ -30,6 +30,7 @@
     "README.md",
     "CHANGELOG.md",
     "DISCLAIMER.md",
+    "vendor",
     "LICENSE"
   ],
   "type": "module",
@@ -44,7 +45,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "codemode-kit": "github:ParthMmm/codemode-kit#e869f4c631f45ceb99b6bcfebff704990015c04a",
+    "codemode-kit": "file:vendor/codemode-kit-0.1.0-c2066a2.tgz",
     "psychoscript": "0.21.0",
     "ws": "^8.21.0"
   },

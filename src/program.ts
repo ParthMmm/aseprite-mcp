@@ -12,6 +12,8 @@ import type {
   FunctionContext,
   Kit,
   ProgramExtras,
+  Server,
+  ServerDefinition,
 } from "codemode-kit";
 import type { Diagnostic } from "psychoscript";
 
@@ -88,7 +90,7 @@ import type {
   ProgramWorkspace,
   RuntimeOptions,
 } from "./runtime-options.ts";
-import { createProgramService, requestContext } from "./service.ts";
+import { createProgramService } from "./service.ts";
 import type { ProgramService, Service, ServiceContext } from "./service.ts";
 import {
   CEL_OPTIONS,
@@ -1277,9 +1279,18 @@ const plain = (error: unknown): unknown =>
     : error;
 
 /** Makes the globals, commit and details for one program run inside the kit's process. */
+interface CallerData {
+  baseUrl?: string;
+  inline?: boolean;
+  runId?: string;
+  libraries?: string[];
+}
+
 export const createProgramExtras = async (
   ctx: FunctionContext
 ): Promise<ProgramExtras> => {
+  const caller = (ctx.caller ?? {}) as CallerData;
+  const runId = caller.runId ?? "";
   const service = ctx.service<ProgramService>();
   const config = await service.config();
   const currentStatus = { status: config.status };
@@ -1290,7 +1301,7 @@ export const createProgramExtras = async (
       blobs?: Uint8Array[]
     ) => {
       try {
-        const reply = await service.linkRequest(cmd, args, blobs);
+        const reply = await service.linkRequest(runId, cmd, args, blobs);
         currentStatus.status = reply.status;
         return reply.reply as LinkReply<T>;
       } catch (error) {
@@ -1313,7 +1324,7 @@ export const createProgramExtras = async (
           if (!call) {
             throw new Error(`The program service has no ${method} method.`);
           }
-          return await call(...args);
+          return await call(runId, ...args);
         } catch (error) {
           throw plain(error);
         }
@@ -1325,7 +1336,7 @@ export const createProgramExtras = async (
     owner: config.owner,
     getSeen: async (sprite) => {
       try {
-        const entries = await service.seenGet(sprite);
+        const entries = await service.seenGet(runId, sprite);
         return entries ? new Map(entries) : undefined;
       } catch (error) {
         throw plain(error);
@@ -1333,21 +1344,21 @@ export const createProgramExtras = async (
     },
     setSeen: async (sprite, seen) => {
       try {
-        await service.seenSet(sprite, [...seen]);
+        await service.seenSet(runId, sprite, [...seen]);
       } catch (error) {
         throw plain(error);
       }
     },
     deleteSeen: async (sprite) => {
       try {
-        await service.seenDelete(sprite);
+        await service.seenDelete(runId, sprite);
       } catch (error) {
         throw plain(error);
       }
     },
     getCheckpoint: async (path) => {
       try {
-        const stored = await service.checkpointGet(path);
+        const stored = await service.checkpointGet(runId, path);
         return stored ? unpackDraft(stored) : undefined;
       } catch (error) {
         throw plain(error);
@@ -1355,7 +1366,7 @@ export const createProgramExtras = async (
     },
     setCheckpoint: async (path, draft) => {
       try {
-        await service.checkpointSet(path, packDraft(draft));
+        await service.checkpointSet(runId, path, packDraft(draft));
       } catch (error) {
         throw plain(error);
       }
@@ -1368,20 +1379,23 @@ export const createProgramExtras = async (
   });
   const programRun = newRun(
     store.openSession((info) => {
-      void service.noteCommit(info).catch(() => {
+      void service.noteCommit(runId, info).catch(() => {
         /* The run is ending; nothing to report. */
       });
     }),
     {
-      ...(config.baseUrl !== undefined && { baseUrl: config.baseUrl }),
+      ...(caller.baseUrl !== undefined && { baseUrl: caller.baseUrl }),
       onImage: (path) => {
-        void service.noteImage(path).catch(() => {
+        void service.noteImage(runId, path).catch(() => {
           /* The run is ending; nothing to report. */
         });
+        if (caller.inline === true) {
+          ctx.image({ path }, { send: true });
+        }
       },
     }
   );
-  programRun.libraries = new Set(config.libraries);
+  programRun.libraries = new Set(caller.libraries);
   let extraGlobals: Record<string, unknown> = {};
   if (config.globalsModule) {
     const loaded = (await import(config.globalsModule)) as {
@@ -2161,44 +2175,52 @@ const VERSION = JSON.parse(
 
 const INSTRUCTIONS = `Draw in the user's running Aseprite: send a JavaScript program to execute. Load the ${SKILL_NAME} MCP skill (${SKILL_URI}) for the full workflow and API references; help(topic) inside a program returns the same reference text as a fallback. Report a bug, a confusing step, a missing feature or something that worked well with the feedback tool.`;
 
+const PROGRAM_DECLARATIONS = `/*\n${PROGRAM_DESCRIPTION.replaceAll("*/", "* /")}\n*/`;
+
+/** Defines an Aseprite server whose Program Service this module's caller supplies. */
+export const createAsepriteServer = (
+  service: NonNullable<ServerDefinition["service"]>
+): Server =>
+  defineServer({
+    events: EVENTS,
+    feedback: (report) =>
+      submitFeedback(
+        {
+          kind: report.kind as FeedbackKind,
+          text: report.text,
+          ...(report.input === undefined ? {} : { input: report.input }),
+        },
+        { version: VERSION }
+      ),
+    functions: {},
+    help: TOPICS,
+    instructions: INSTRUCTIONS,
+    limits: {
+      maxImageBytes: 64 * 1024 * 1024,
+      maxOutputBytes: DEFAULT_LIMITS.maxOutputBytes,
+      maxTimeoutMs: DEFAULT_LIMITS.timeoutMs,
+      memoryMb: 2048,
+      timeoutMs: DEFAULT_LIMITS.timeoutMs,
+    },
+    name: "aseprite",
+    program: createProgramExtras,
+    programDeclarations: PROGRAM_DECLARATIONS,
+    search: false,
+    service,
+    skill: SKILL_FOLDER,
+    version: VERSION,
+  });
+
 const creationContext = new AsyncLocalStorage<ServiceContext>();
 
-const programServer = defineServer({
-  events: EVENTS,
-  feedback: (report) =>
-    submitFeedback(
-      {
-        kind: report.kind as FeedbackKind,
-        text: report.text,
-        ...(report.input === undefined ? {} : { input: report.input }),
-      },
-      { version: VERSION }
-    ),
-  functions: {},
-  help: TOPICS,
-  instructions: INSTRUCTIONS,
-  limits: {
-    maxImageBytes: 64 * 1024 * 1024,
-    maxOutputBytes: DEFAULT_LIMITS.maxOutputBytes,
-    maxTimeoutMs: DEFAULT_LIMITS.timeoutMs,
-    memoryMb: 2048,
-    timeoutMs: DEFAULT_LIMITS.timeoutMs,
-  },
-  name: "aseprite",
-  program: createProgramExtras,
-  programDeclarations: PROGRAM_DESCRIPTION,
-  search: false,
-  service: (ctx) => {
-    const build = creationContext.getStore();
-    if (!build) {
-      throw new Error(
-        "The Aseprite program service needs a link and a workspace."
-      );
-    }
-    return createProgramService({ ...build, emit: ctx.emit });
-  },
-  skill: SKILL_FOLDER,
-  version: VERSION,
+const programServer = createAsepriteServer((ctx) => {
+  const build = creationContext.getStore();
+  if (!build) {
+    throw new Error(
+      "The Aseprite program service needs a link and a workspace."
+    );
+  }
+  return createProgramService({ ...build, emit: ctx.emit });
 });
 
 export default programServer;
@@ -2337,6 +2359,9 @@ const mergeDetails = (
   }
 };
 
+const isRecordLike = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 /** Creates the kit for this daemon's Link and Workspace, with library loading and stable errors around it. */
 export const createProgramKit = async (
   options: ProgramKitOptions
@@ -2354,18 +2379,6 @@ export const createProgramKit = async (
   );
   const rawExecute = kit.runner.execute.bind(kit.runner);
   const service = (await kit.runner.service()) as unknown as Service;
-  let tail: Promise<unknown> = Promise.resolve();
-  const exclusive = async <T>(work: () => Promise<T>): Promise<T> => {
-    const previous = tail;
-    const next = Promise.withResolvers<undefined>();
-    tail = next.promise;
-    await previous;
-    try {
-      return await work();
-    } finally {
-      next.resolve(undefined);
-    }
-  };
   const finish = async (details: unknown): Promise<void> => {
     const value = details as {
       commit?: readonly CommitInfo[];
@@ -2374,19 +2387,20 @@ export const createProgramKit = async (
     service.finish(value);
     await options.onDetails?.(value);
   };
-  kit.runner.execute = (code, executeOptions) =>
-    exclusive(async () => {
-      const request = requestContext.getStore() ?? { inline: false };
-      service.begin({
-        ...(request.baseUrl !== undefined && { baseUrl: request.baseUrl }),
-        inline: request.inline,
-      });
+  let nextRun = 0;
+  kit.runner.execute = async (code, executeOptions) => {
+    nextRun += 1;
+    const runId = `run-${process.pid}-${nextRun}`;
+    service.begin(runId);
+    try {
       const started = Date.now();
       const externalSignal = executeOptions?.signal;
+      const baseCaller = isRecordLike(executeOptions?.caller)
+        ? executeOptions.caller
+        : {};
       let prepared: Prepared;
       try {
         prepared = await prepare(options.workspace.libDir, code);
-        service.setLibraries(prepared.libraries);
       } catch (error) {
         const outcome = manualFailure(
           "LibraryError",
@@ -2397,12 +2411,17 @@ export const createProgramKit = async (
         await finish(outcome.envelope.details);
         return outcome;
       }
+      const caller = {
+        ...baseCaller,
+        libraries: prepared.libraries,
+        runId,
+      };
       let abortedByCaller = false;
       let abortTimer: NodeJS.Timeout | undefined;
       const internal = externalSignal ? new AbortController() : undefined;
       const onAbort = (): void => {
         abortedByCaller = true;
-        service.abort(externalSignal?.reason);
+        service.abort(runId, externalSignal?.reason);
         abortTimer = setTimeout(
           () => internal?.abort(externalSignal?.reason),
           100
@@ -2418,6 +2437,7 @@ export const createProgramKit = async (
       try {
         outcome = await rawExecute(prepared.code, {
           ...executeOptions,
+          caller,
           ...(internal !== undefined && { signal: internal.signal }),
         });
       } finally {
@@ -2435,10 +2455,13 @@ export const createProgramKit = async (
       if (abortedByCaller) {
         markAborted(envelope, externalSignal?.reason);
       }
-      mergeDetails(envelope, service.live());
+      mergeDetails(envelope, service.live(runId));
       await finish(envelope.details ?? {});
       return outcome;
-    });
+    } finally {
+      service.end(runId);
+    }
+  };
   return kit;
 };
 
@@ -2487,30 +2510,26 @@ export const createRuntime = (
     runOptions?: ExecuteOptions
   ): Promise<ExecuteResult> => {
     const started = Date.now();
-    const outcome = await requestContext.run(
-      {
+    if (!pending) {
+      pending = createProgramKit(options);
+    }
+    const runtime = await pending;
+    const outcome = await runtime.runner.execute(code, {
+      ...(runOptions?.signal !== undefined && {
+        signal: runOptions.signal,
+      }),
+      caller: {
         ...(runOptions?.baseUrl !== undefined && {
           baseUrl: runOptions.baseUrl,
         }),
         inline: false,
       },
-      async () => {
-        if (!pending) {
-          pending = createProgramKit(options);
-        }
-        const runtime = await pending;
-        return runtime.runner.execute(code, {
-          ...(runOptions?.signal !== undefined && {
-            signal: runOptions.signal,
-          }),
-          maxOutputBytes: limits.maxOutputBytes,
-          timeoutMs: Math.min(
-            60_000,
-            runLimit(limits.timeoutMs, runOptions?.timeoutMs)
-          ),
-        });
-      }
-    );
+      maxOutputBytes: limits.maxOutputBytes,
+      timeoutMs: Math.min(
+        60_000,
+        runLimit(limits.timeoutMs, runOptions?.timeoutMs)
+      ),
+    });
     return legacyResult(outcome.envelope, started);
   };
   return {

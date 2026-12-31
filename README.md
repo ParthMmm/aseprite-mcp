@@ -441,6 +441,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | `src/files.ts`, `src/library.ts` | Injectable `Workspace` storage (path sandboxing, tokens, views, inbox, backups, palettes) and saved libraries |
 | `src/tailnet.ts` | Tailscale Serve integration and LAN/tailnet address discovery |
 | `src/skill.ts`, `skill/aseprite-codemode/` | Served skill constants and files |
+| `vendor/` | Vendored `codemode-kit` package tarball |
 | `extension/` | Aseprite Lua plugin (`0.6.0`) |
 
 ## License

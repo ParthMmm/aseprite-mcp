@@ -3,7 +3,7 @@
 // POST /files (upload to the inbox) and GET /files/<area>/<path> (download from the sprites, views or inbox folder).
 import { timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, open, readFile } from "node:fs/promises";
+import { mkdir, open } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
@@ -12,13 +12,11 @@ import { pipeline } from "node:stream/promises";
 import { mcpHandler } from "codemode-kit";
 import type { Kit, McpHandler } from "codemode-kit";
 
-import { checkArtistChanges } from "./events.ts";
 import { createWorkspace, UploadError } from "./files.ts";
 import type { BackupSprite, Workspace } from "./files.ts";
 import { createLink } from "./link.ts";
 import type { Link } from "./link.ts";
 import type { ProgramKitOptions } from "./program.ts";
-import { requestContext } from "./service.ts";
 import type { Tailnet } from "./tailnet.ts";
 
 export type { ExecuteOptions, RuntimeOptions } from "./program.ts";
@@ -369,239 +367,6 @@ const readRawBody = async (req: IncomingMessage): Promise<Buffer> => {
   return body;
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-interface McpMessage {
-  id?: unknown;
-  result?: {
-    content?: {
-      type?: string;
-      text?: string;
-      data?: string;
-      mimeType?: string;
-    }[];
-    structuredContent?: Record<string, unknown>;
-  };
-}
-
-const imagesOf = (message: McpMessage): string[] => {
-  if (!message.result) {
-    return [];
-  }
-  let envelope: unknown = message.result.structuredContent;
-  if (!isRecord(envelope)) {
-    const text = message.result.content?.find((block) => block.type === "text");
-    try {
-      envelope = JSON.parse(text?.text ?? "{}");
-    } catch {
-      return [];
-    }
-  }
-  if (!isRecord(envelope) || !isRecord(envelope.details)) {
-    return [];
-  }
-  const { images } = envelope.details;
-  return Array.isArray(images)
-    ? images.filter((path): path is string => typeof path === "string")
-    : [];
-};
-
-const addImageBlocks = async (
-  message: McpMessage,
-  requestId: unknown
-): Promise<McpMessage> => {
-  if (message.id !== requestId) {
-    return message;
-  }
-  const images = imagesOf(message);
-  if (images.length === 0 || !message.result?.content) {
-    return message;
-  }
-  const found = await Promise.all(
-    images.map(async (path) => {
-      const data = await readFile(path).catch(ignore);
-      return data
-        ? {
-            data: data.toString("base64"),
-            mimeType: "image/png",
-            type: "image",
-          }
-        : null;
-    })
-  );
-  const blocks = found.filter(
-    (block): block is NonNullable<typeof block> => block !== null
-  );
-  if (blocks.length === 0) {
-    return message;
-  }
-  const { content } = message.result;
-  const text = content.find((block) => block.type === "text");
-  message.result.content = [
-    ...(text ? [text] : []),
-    ...blocks,
-    ...content.filter((block) => block.type !== "text"),
-  ];
-  return message;
-};
-
-const augmentBody = async (
-  text: string,
-  contentType: string,
-  requestId: unknown
-): Promise<string> => {
-  if (contentType.includes("text/event-stream")) {
-    const frames = text.split("\n\n");
-    const next = await Promise.all(
-      frames.map(async (frame) => {
-        const lines = frame.split("\n");
-        const data = lines
-          .filter((line) => line.startsWith("data:"))
-          .map((line) => {
-            const value = line.slice(5);
-            return value.startsWith(" ") ? value.slice(1) : value;
-          })
-          .join("\n");
-        if (!data) {
-          return frame;
-        }
-        let message: McpMessage;
-        try {
-          message = JSON.parse(data) as McpMessage;
-        } catch {
-          return frame;
-        }
-        if ((await addImageBlocks(message, requestId)) === message) {
-          return frame;
-        }
-        return lines
-          .map((line) =>
-            line.startsWith("data:") ? `data: ${JSON.stringify(message)}` : line
-          )
-          .join("\n");
-      })
-    );
-    return next.join("\n\n");
-  }
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    let messages: Record<string, unknown>[] = [];
-    if (Array.isArray(parsed)) {
-      messages = parsed.filter(isRecord);
-    } else if (isRecord(parsed)) {
-      messages = [parsed];
-    }
-    await Promise.all(
-      messages.map((message) =>
-        addImageBlocks(message as McpMessage, requestId)
-      )
-    );
-    return JSON.stringify(parsed);
-  } catch {
-    return text;
-  }
-};
-
-const sseMessages = (text: string): McpMessage[] => {
-  const messages: McpMessage[] = [];
-  for (const frame of text.split("\n\n")) {
-    const data = frame
-      .split("\n")
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => {
-        const value = line.slice(5);
-        return value.startsWith(" ") ? value.slice(1) : value;
-      })
-      .join("\n");
-    if (!data) {
-      continue;
-    }
-    try {
-      messages.push(JSON.parse(data) as McpMessage);
-    } catch {
-      // Keep the frame's text as it was.
-    }
-  }
-  return messages;
-};
-
-const finalizeMcpResponse = async (
-  response: Response,
-  parsed: unknown,
-  inline: boolean
-): Promise<Response> => {
-  const streamMethod =
-    isRecord(parsed) &&
-    (parsed.method === "events/stream" ||
-      parsed.method === "subscriptions/listen");
-  const contentType = response.headers.get("content-type") ?? "";
-  if (!streamMethod && contentType.includes("text/event-stream")) {
-    const text = await response.text();
-    const messages = sseMessages(text);
-    if (messages.length !== 1) {
-      return new Response(text, {
-        headers: response.headers,
-        status: response.status,
-        statusText: response.statusText,
-      });
-    }
-    const [message] = messages;
-    if (message && inline && isExecuteCall(parsed) && parsed.id !== undefined) {
-      await addImageBlocks(message, parsed.id);
-    }
-    const responseHeaders = new Headers(response.headers);
-    responseHeaders.set("content-type", "application/json");
-    responseHeaders.delete("content-length");
-    return Response.json(message, {
-      headers: responseHeaders,
-      status: response.status,
-      statusText: response.statusText,
-    });
-  }
-  if (
-    inline &&
-    isExecuteCall(parsed) &&
-    parsed.id !== undefined &&
-    !contentType.includes("text/event-stream")
-  ) {
-    const text = await response.text();
-    const changed = await augmentBody(text, contentType, parsed.id);
-    const responseHeaders = new Headers(response.headers);
-    responseHeaders.delete("content-length");
-    return new Response(changed, {
-      headers: responseHeaders,
-      status: response.status,
-      statusText: response.statusText,
-    });
-  }
-  return response;
-};
-
-const isExecuteCall = (
-  body: unknown
-): body is {
-  id?: unknown;
-  method: "tools/call";
-  params?: { name?: string };
-} => {
-  if (!isRecord(body)) {
-    return false;
-  }
-  const params = isRecord(body.params) ? body.params : {};
-  return body.method === "tools/call" && params.name === "execute";
-};
-
-const requestsArtistCheck = (body: unknown): boolean => {
-  if (!isRecord(body)) {
-    return false;
-  }
-  if (body.method !== "events/poll" && body.method !== "events/stream") {
-    return false;
-  }
-  return isRecord(body.params) && body.params.name === "aseprite.artist.edited";
-};
-
 /** Starts the daemon, or returns null when another process holds `httpPort`. */
 export const startDaemon = async ({
   program,
@@ -693,7 +458,7 @@ export const startDaemon = async ({
   const handleMcp = async (
     req: IncomingMessage,
     res: ServerResponse,
-    context: { handler: McpHandler; kit: Kit; link: Link },
+    context: { handler: McpHandler },
     url: URL,
     access: Access
   ): Promise<void> => {
@@ -702,21 +467,6 @@ export const startDaemon = async ({
       return;
     }
     const body = await readRawBody(req);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(body.toString("utf-8"));
-    } catch {
-      parsed = undefined;
-    }
-    if (requestsArtistCheck(parsed)) {
-      await checkArtistChanges(context.link, (name, payload) => {
-        try {
-          context.kit.events.emit(name, payload);
-        } catch (error) {
-          log?.("Event failed:", errorMessage(error));
-        }
-      });
-    }
     const inline =
       access !== "loopback" || url.searchParams.get("images") === "inline";
     const baseUrl = callerOrigin(req, access, tailnet);
@@ -738,17 +488,16 @@ export const startDaemon = async ({
       `http://${req.headers.host ?? `${HOST}:${port}`}/mcp`,
       { body, headers, method: "POST", signal: controller.signal }
     );
-    const response = await requestContext.run(
-      {
-        ...(baseUrl !== undefined && { baseUrl }),
-        inline,
-      },
-      () => context.handler.fetch(request)
+    const response = await context.handler.fetch(request, {
+      ...(baseUrl !== undefined && { baseUrl }),
+      inline,
+    });
+    res.writeHead(
+      response.status,
+      Object.fromEntries(response.headers.entries())
     );
-    const final = await finalizeMcpResponse(response, parsed, inline);
-    res.writeHead(final.status, Object.fromEntries(final.headers.entries()));
-    if (final.body) {
-      await pipeline(Readable.fromWeb(final.body as never), res);
+    if (response.body) {
+      await pipeline(Readable.fromWeb(response.body as never), res);
     } else {
       res.end();
     }

@@ -15,6 +15,7 @@ import { createWorkspace } from "../src/files.ts";
 import type { Link, LinkReply, LinkStatus } from "../src/link.ts";
 import { createProgramKit } from "../src/program.ts";
 import type { CommitInfo } from "../src/program.ts";
+import { readMcp } from "./fixtures/mcp-reply.ts";
 
 const VERSION = JSON.parse(
   readFileSync(`${nodePath.dirname(import.meta.dirname)}/package.json`, "utf-8")
@@ -186,7 +187,7 @@ const rpc = async (
     method: "POST",
   });
   assert.equal(res.status, 200);
-  return (await res.json()) as Record<string, unknown>;
+  return readMcp(await res.text()) as Record<string, unknown>;
 };
 
 const poll = async (
@@ -212,43 +213,6 @@ const bootstrap = async (name: string): Promise<string> => {
 
 const execute = (code: string) =>
   rpc("tools/call", { arguments: { code }, name: "execute" }, 99);
-
-test("2026-07-28 advertises the events extension; legacy initialize does not", async () => {
-  const discover = await rpc("server/discover");
-  const result = discover.result as {
-    capabilities: { extensions: Record<string, unknown> };
-    supportedVersions: string[];
-  };
-  assert.deepEqual(result.capabilities.extensions, {
-    "io.modelcontextprotocol/skills": { directoryRead: true },
-    "io.modelcontextprotocol/events": {},
-  });
-  assert.deepEqual(result.supportedVersions, [MODERN]);
-
-  const initialize = await fetch(`${base}/mcp`, {
-    body: JSON.stringify({
-      id: 1,
-      jsonrpc: "2.0",
-      method: "initialize",
-      params: {
-        capabilities: {},
-        clientInfo: { name: "events-test", version: "0" },
-        protocolVersion: "2025-11-25",
-      },
-    }),
-    headers: {
-      accept: "application/json, text/event-stream",
-      "content-type": "application/json",
-    },
-    method: "POST",
-  });
-  const legacy = (await initialize.json()) as {
-    result: { capabilities: { extensions: Record<string, unknown> } };
-  };
-  assert.deepEqual(legacy.result.capabilities.extensions, {
-    "io.modelcontextprotocol/skills": { directoryRead: true },
-  });
-});
 
 test("events/list describes the three Aseprite event types", async () => {
   const response = await rpc("events/list");

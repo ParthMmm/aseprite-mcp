@@ -22,6 +22,7 @@ import type { Daemon, Program } from "../src/daemon.ts";
 import { createWorkspace } from "../src/files.ts";
 import * as programModule from "../src/program.ts";
 import { createFakeLink } from "./fake-link.ts";
+import { readMcp } from "./fixtures/mcp-reply.ts";
 
 const REMOTE_TOKEN = "r".repeat(48);
 const TAILNET_HOST = "box.example-tailnet.ts.net:9124";
@@ -159,7 +160,11 @@ const execute = async (code: string, headers = local) => {
     })
   );
   assert.equal(r.status, 200, r.body.toString());
-  const envelope = JSON.parse(json(r).result.content[0].text);
+  const reply = readMcp(r.body.toString("utf-8"));
+  assert.ok(reply.result?.content);
+  const text = reply.result.content[0]?.text;
+  assert.ok(text);
+  const envelope = JSON.parse(text);
   assert.equal(envelope.ok, true, JSON.stringify(envelope.error));
   return envelope.value;
 };

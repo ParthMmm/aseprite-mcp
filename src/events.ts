@@ -1,9 +1,40 @@
 // MCP Events for Aseprite: the three event types, their filters and the daemon-side checks that turn Aseprite
-// activity into emitted events.
+// activity into events.
 import { event, z } from "codemode-kit";
 
 import type { Link } from "./link.ts";
 import type { CommitInfo } from "./session.ts";
+
+const KEEP = 500;
+
+interface ArtistEvent {
+  seq: number;
+  eventId: string;
+  timestamp: string;
+  data: Record<string, unknown>;
+}
+
+let artistLink: Link | undefined;
+const artistEvents: ArtistEvent[] = [];
+let artistSeq = 0;
+
+/** The link that the artist.edited event's check reads. One daemon owns one link per process. */
+export const setArtistLink = (link: Link): void => {
+  artistLink = link;
+};
+
+const appendArtist = (data: Record<string, unknown>): void => {
+  artistSeq += 1;
+  artistEvents.push({
+    data,
+    eventId: `aseprite:${artistSeq}`,
+    seq: artistSeq,
+    timestamp: new Date().toISOString(),
+  });
+  if (artistEvents.length > KEEP) {
+    artistEvents.shift();
+  }
+};
 
 export const EVENTS = {
   "aseprite.sprite.committed": event({
@@ -42,6 +73,38 @@ export const EVENTS = {
     }),
   }),
   "aseprite.artist.edited": event({
+    check: async (filter, cursor, limit) => {
+      await checkArtistChanges();
+      const wanted = (filter as { spriteName?: string }).spriteName;
+      let from = artistSeq;
+      if (cursor !== null) {
+        const parsed = /^v1:(?<seq>\d+)$/u.exec(cursor)?.groups?.seq;
+        from =
+          parsed === undefined
+            ? (artistEvents[0]?.seq ?? artistSeq + 1) - 1
+            : Number(parsed);
+      }
+      const matched = artistEvents.filter(
+        (entry) =>
+          entry.seq > from &&
+          (wanted === undefined || entry.data.spriteName === wanted)
+      );
+      const selected = matched.slice(0, limit);
+      const hasMore = matched.length > selected.length;
+      const last = selected.at(-1);
+      const next = hasMore && last ? last.seq : artistSeq;
+      const oldest = artistEvents[0]?.seq ?? artistSeq + 1;
+      return {
+        cursor: `v1:${next}`,
+        events: selected.map(({ data, eventId, timestamp }) => ({
+          data,
+          eventId,
+          timestamp,
+        })),
+        hasMore,
+        truncated: cursor !== null && from + 1 < oldest,
+      };
+    },
     description:
       "Fires when the artist edits a sprite, either merged during a commit or reported by a changes check.",
     filter: z.strictObject({
@@ -65,7 +128,7 @@ interface CommitEventInfo extends CommitInfo {
   path?: unknown;
 }
 
-/** Emits the commit and artist-edit events for one finished program's details. */
+/** Emits the commit event and records the artist edits for the artist.edited check log. */
 export const emitCommitEvents = (
   emit: EventEmitter,
   details: { commit?: readonly CommitInfo[]; images?: readonly string[] }
@@ -101,7 +164,7 @@ export const emitCommitEvents = (
     const commitMerged = commit.merged ?? 0;
     const commitLost = commit.lost ?? 0;
     if (commitMerged > 0 || commitLost > 0) {
-      emit("aseprite.artist.edited", {
+      appendArtist({
         ...(commitMerged > 0 && { merged: commitMerged }),
         ...(commitLost > 0 && { lost: commitLost }),
         source: "commit",
@@ -179,7 +242,7 @@ const groupKey = (identity: { spriteId?: number; spriteName?: string }) => {
   return "*";
 };
 
-const emitChangeEntries = (emit: EventEmitter, entries: unknown[]): void => {
+const recordChangeEntries = (entries: unknown[]): void => {
   if (entries.length === 0) {
     return;
   }
@@ -197,7 +260,7 @@ const emitChangeEntries = (emit: EventEmitter, entries: unknown[]): void => {
     }
   }
   for (const group of groups.values()) {
-    emit("aseprite.artist.edited", {
+    appendArtist({
       ...(group.spriteId !== undefined && { spriteId: group.spriteId }),
       ...(group.spriteName !== undefined && {
         spriteName: group.spriteName,
@@ -221,9 +284,9 @@ const listFromResult = (result: Record<string, unknown>): unknown[] | null => {
   return null;
 };
 
-const emitChanges = (emit: EventEmitter, result: unknown): void => {
+const recordChanges = (result: unknown): void => {
   if (Array.isArray(result)) {
-    emitChangeEntries(emit, result);
+    recordChangeEntries(result);
     return;
   }
   if (!isRecord(result)) {
@@ -231,7 +294,7 @@ const emitChanges = (emit: EventEmitter, result: unknown): void => {
   }
   const list = listFromResult(result);
   if (list) {
-    emitChangeEntries(emit, list);
+    recordChangeEntries(list);
     return;
   }
   const changeCount = extractNumericChanges(result);
@@ -239,7 +302,7 @@ const emitChanges = (emit: EventEmitter, result: unknown): void => {
     return;
   }
   const identity = spriteIdentity(result);
-  emit("aseprite.artist.edited", {
+  appendArtist({
     ...(identity.spriteId !== undefined && {
       spriteId: identity.spriteId,
     }),
@@ -251,14 +314,12 @@ const emitChanges = (emit: EventEmitter, result: unknown): void => {
   });
 };
 
-/** Lightweight artist-edit check used while an artist.edited subscription polls or streams. */
+/** Lightweight artist-edit check used while an artist.edited subscription polls, streams or waits. */
 const pendingChecks = new WeakMap<Link, Promise<void>>();
 
-export const checkArtistChanges = async (
-  link: Link,
-  emit: EventEmitter
-): Promise<void> => {
-  if (!link.status().connected) {
+export const checkArtistChanges = async (): Promise<void> => {
+  const link = artistLink;
+  if (!link || !link.status().connected) {
     return;
   }
   const running = pendingChecks.get(link);
@@ -273,7 +334,7 @@ export const checkArtistChanges = async (
     } catch {
       return;
     }
-    emitChanges(emit, reply.result);
+    recordChanges(reply.result);
   })();
   pendingChecks.set(link, check);
   try {

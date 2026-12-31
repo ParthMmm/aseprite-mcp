@@ -1,12 +1,11 @@
 // The daemon-side Program Service: the one place Link and Workspace calls from a program's process land, and
 // the store state that outlives one program (owner, last seen base pixels, checkpoints, live result details).
-import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 
 import { KitError } from "codemode-kit";
 
 import type { Palette } from "./color.ts";
-import { emitCommitEvents } from "./events.ts";
+import { emitCommitEvents, setArtistLink } from "./events.ts";
 import type { EventEmitter } from "./events.ts";
 import type { BackupSprite, SavedCopy, Workspace } from "./files.ts";
 import type { Link, LinkReply, LinkStatus } from "./link.ts";
@@ -22,9 +21,6 @@ export interface ProgramConfig {
   libDir: string | null;
   globalsModule?: string;
   status: LinkStatus;
-  baseUrl?: string;
-  inline: boolean;
-  libraries: readonly string[];
 }
 
 type MaybePromise<T> = T | Promise<T>;
@@ -32,38 +28,62 @@ type MaybePromise<T> = T | Promise<T>;
 export interface ProgramService {
   config: () => ProgramConfig;
   linkRequest: (
+    runId: string,
     cmd: string,
     args?: object,
     blobs?: Uint8Array[]
   ) => Promise<{ reply: LinkReply; status: LinkStatus }>;
-  checkpointPath: (sprite: BackupSprite, name: unknown) => Promise<string>;
-  deletePalette: (name: string) => Promise<void>;
-  fileRoute: (absPath: string) => Promise<string | null>;
-  listBackups: () => Promise<SavedCopy[]>;
-  listCheckpoints: (sprite: BackupSprite) => Promise<SavedCopy[]>;
-  listPalettes: () => Promise<Record<string, Palette>>;
-  loadPalette: (name: string) => Promise<Palette>;
-  resolveOpen: (p: unknown) => Promise<{ path: string; copy: boolean }>;
-  resolvePath: (p: unknown, defaultExt?: string) => Promise<string>;
-  savePalette: (name: string, colors: Palette) => Promise<void>;
-  saveView: (spriteName: string, png: Uint8Array) => Promise<string>;
-  seenGet: (sprite: number) => MaybePromise<[CelKey, Uint8Array][] | undefined>;
+  checkpointPath: (
+    runId: string,
+    sprite: BackupSprite,
+    name: unknown
+  ) => Promise<string>;
+  deletePalette: (runId: string, name: string) => Promise<void>;
+  fileRoute: (runId: string, absPath: string) => Promise<string | null>;
+  listBackups: (runId: string) => Promise<SavedCopy[]>;
+  listCheckpoints: (
+    runId: string,
+    sprite: BackupSprite
+  ) => Promise<SavedCopy[]>;
+  listPalettes: (runId: string) => Promise<Record<string, Palette>>;
+  loadPalette: (runId: string, name: string) => Promise<Palette>;
+  resolveOpen: (
+    runId: string,
+    p: unknown
+  ) => Promise<{ path: string; copy: boolean }>;
+  resolvePath: (
+    runId: string,
+    p: unknown,
+    defaultExt?: string
+  ) => Promise<string>;
+  savePalette: (runId: string, name: string, colors: Palette) => Promise<void>;
+  saveView: (
+    runId: string,
+    spriteName: string,
+    png: Uint8Array
+  ) => Promise<string>;
+  seenGet: (
+    runId: string,
+    sprite: number
+  ) => MaybePromise<[CelKey, Uint8Array][] | undefined>;
   seenSet: (
+    runId: string,
     sprite: number,
     entries: [CelKey, Uint8Array][]
   ) => MaybePromise<void>;
-  seenDelete: (sprite: number) => MaybePromise<void>;
-  checkpointGet: (path: string) => MaybePromise<StoredDraft | undefined>;
-  checkpointSet: (path: string, draft: StoredDraft) => MaybePromise<void>;
-  noteCommit: (info: CommitInfo) => MaybePromise<void>;
-  noteImage: (path: string) => MaybePromise<void>;
+  seenDelete: (runId: string, sprite: number) => MaybePromise<void>;
+  checkpointGet: (
+    runId: string,
+    path: string
+  ) => MaybePromise<StoredDraft | undefined>;
+  checkpointSet: (
+    runId: string,
+    path: string,
+    draft: StoredDraft
+  ) => MaybePromise<void>;
+  noteCommit: (runId: string, info: CommitInfo) => MaybePromise<void>;
+  noteImage: (runId: string, path: string) => MaybePromise<void>;
 }
-
-export interface RequestInfo {
-  readonly baseUrl?: string;
-  readonly inline: boolean;
-}
-export const requestContext = new AsyncLocalStorage<RequestInfo>();
 
 export interface ServiceContext {
   link: Link;
@@ -74,10 +94,10 @@ export interface ServiceContext {
 }
 
 export interface ServiceControl {
-  abort: (reason: unknown) => void;
-  begin: (request: { baseUrl?: string; inline: boolean }) => void;
-  setLibraries: (names: readonly string[]) => void;
-  live: () => { commit: CommitInfo[]; images: string[] };
+  abort: (runId: string, reason: unknown) => void;
+  begin: (runId: string) => void;
+  end: (runId: string) => void;
+  live: (runId: string) => { commit: CommitInfo[]; images: string[] };
   finish: (details: {
     commit?: readonly CommitInfo[];
     images?: readonly string[];
@@ -96,16 +116,16 @@ export const createProgramService = ({
     /* No event listener. */
   },
 }: ServiceContext): Service => {
+  setArtistLink(link);
   const owner = randomUUID();
   const seen = new Map<number, Map<CelKey, Uint8Array>>();
   const checkpoints = new Map<string, StoredDraft>();
-  let request: { baseUrl?: string; inline: boolean } = { inline: false };
-  let libraries: readonly string[] = [];
-  let live = { commit: [] as CommitInfo[], images: [] as string[] };
-  let abortError: KitError | undefined;
-  const ensure = (): void => {
-    if (abortError) {
-      throw abortError;
+  const lives = new Map<string, { commit: CommitInfo[]; images: string[] }>();
+  const aborts = new Map<string, KitError>();
+  const ensure = (runId: string): void => {
+    const error = aborts.get(runId);
+    if (error) {
+      throw error;
     }
   };
   const offStatus = link.onStatusChange?.((status) => {
@@ -117,27 +137,29 @@ export const createProgramService = ({
     });
   });
   const service: Service = {
-    abort(reason) {
-      abortError = new KitError(
-        "Aborted",
-        `Execution aborted${reason === undefined ? "." : `: ${reason instanceof Error ? reason.message : String(reason)}`}`
+    abort(runId, reason) {
+      aborts.set(
+        runId,
+        new KitError(
+          "Aborted",
+          `Execution aborted${reason === undefined ? "." : `: ${reason instanceof Error ? reason.message : String(reason)}`}`
+        )
       );
     },
-    begin(next) {
-      request = next;
-      live = { commit: [], images: [] };
-      abortError = undefined;
+    begin(runId) {
+      lives.set(runId, { commit: [], images: [] });
+      aborts.delete(runId);
     },
-    checkpointGet: (path) => {
-      ensure();
+    checkpointGet: (runId, path) => {
+      ensure(runId);
       return checkpoints.get(path);
     },
-    checkpointPath: (sprite, name) => {
-      ensure();
+    checkpointPath: (runId, sprite, name) => {
+      ensure(runId);
       return workspace.checkpointPath(sprite, name);
     },
-    checkpointSet: (path, draft) => {
-      ensure();
+    checkpointSet: (runId, path, draft) => {
+      ensure(runId);
       checkpoints.delete(path);
       checkpoints.set(path, draft);
       for (const old of [...checkpoints.keys()].slice(0, -CHECKPOINT_CACHE)) {
@@ -152,84 +174,82 @@ export const createProgramService = ({
         globalsModule: String(globalsModule),
       }),
       status: link.status(),
-      ...(request.baseUrl !== undefined && { baseUrl: request.baseUrl }),
-      inline: request.inline,
-      libraries,
     }),
-    deletePalette: (name) => {
-      ensure();
+    deletePalette: (runId, name) => {
+      ensure(runId);
       return workspace.deletePalette(name);
     },
     dispose: () => {
       offStatus?.();
     },
-    fileRoute: (absPath) => {
-      ensure();
+    end: (runId) => {
+      lives.delete(runId);
+      aborts.delete(runId);
+    },
+    fileRoute: (runId, absPath) => {
+      ensure(runId);
       return workspace.fileRoute(absPath);
     },
     finish: (details) => {
       emitCommitEvents(emit, details);
     },
-    linkRequest: async (cmd, args, blobs) => {
-      ensure();
+    linkRequest: async (runId, cmd, args, blobs) => {
+      ensure(runId);
       return {
         reply: await link.request(cmd, args, blobs),
         status: link.status(),
       };
     },
-    listBackups: () => {
-      ensure();
+    listBackups: (runId) => {
+      ensure(runId);
       return workspace.listBackups();
     },
-    listCheckpoints: (sprite) => {
-      ensure();
+    listCheckpoints: (runId, sprite) => {
+      ensure(runId);
       return workspace.listCheckpoints(sprite);
     },
-    listPalettes: () => {
-      ensure();
+    listPalettes: (runId) => {
+      ensure(runId);
       return workspace.listPalettes();
     },
-    live: () => live,
-    loadPalette: (name) => {
-      ensure();
+    live: (runId) => lives.get(runId) ?? { commit: [], images: [] },
+    loadPalette: (runId, name) => {
+      ensure(runId);
       return workspace.loadPalette(name);
     },
-    noteCommit: (info) => {
-      live.commit.push(info);
+    noteCommit: (runId, info) => {
+      lives.get(runId)?.commit.push(info);
     },
-    noteImage: (path) => {
-      live.images.push(path);
+    noteImage: (runId, path) => {
+      lives.get(runId)?.images.push(path);
     },
-    resolveOpen: (p) => {
-      ensure();
+    resolveOpen: (runId, p) => {
+      ensure(runId);
       return workspace.resolveOpen(p);
     },
-    resolvePath: (p, defaultExt) => {
-      ensure();
+    resolvePath: (runId, p, defaultExt) => {
+      ensure(runId);
       return workspace.resolvePath(p, defaultExt);
     },
-    savePalette: (name, colors) => {
-      ensure();
+    savePalette: (runId, name, colors) => {
+      ensure(runId);
       return workspace.savePalette(name, colors);
     },
-    saveView: (spriteName, png) => {
-      ensure();
+    saveView: (runId, spriteName, png) => {
+      ensure(runId);
       return workspace.saveView(spriteName, Buffer.from(png));
     },
-    setLibraries: (names) => {
-      libraries = names;
-    },
-    seenDelete: (sprite) => {
-      ensure();
+    seenDelete: (runId, sprite) => {
+      ensure(runId);
       seen.delete(sprite);
     },
-    seenGet: (sprite) => {
-      ensure();
+    seenGet: (runId, sprite) => {
+      ensure(runId);
       const map = seen.get(sprite);
       return map ? [...map] : undefined;
     },
-    seenSet: (sprite, entries) => {
-      ensure();
+    seenSet: (runId, sprite, entries) => {
+      ensure(runId);
       seen.set(sprite, new Map(entries));
     },
   };

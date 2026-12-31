@@ -30,6 +30,7 @@ import {
   waitForHealth,
 } from "./fixtures/daemon-env.ts";
 import * as fakeProgram from "./fixtures/fake-program.ts";
+import { readMcp } from "./fixtures/mcp-reply.ts";
 
 const TAILNET_HOST = "machine.example-tailnet.ts.net:9124";
 const ALICE = "alice@example.com";
@@ -122,7 +123,9 @@ const executeView = async (headers: Record<string, string>) => {
     }
   );
   assert.equal(res.status, 200, res.body);
-  return JSON.parse(res.body).result.content as Block[];
+  const reply = readMcp(res.body);
+  assert.ok(reply.result);
+  return reply.result.content as Block[];
 };
 
 test("an allowed tailnet user can execute and gets image blocks without ?images=inline", async () => {

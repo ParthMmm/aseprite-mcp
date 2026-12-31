@@ -11,6 +11,7 @@ import { createWorkspace } from "../src/files.ts";
 import type { Link } from "../src/link.ts";
 import { rawRequest, root, waitForHealth } from "./fixtures/daemon-env.ts";
 import * as fakeProgram from "./fixtures/fake-program.ts";
+import { readMcp } from "./fixtures/mcp-reply.ts";
 
 const VERSION = JSON.parse(
   readFileSync(`${root}/package.json`, "utf-8")
@@ -92,7 +93,7 @@ const post = async (
     method: "POST",
   });
   return {
-    body: (await res.json()) as {
+    body: readMcp(await res.text()) as {
       result?: Record<string, unknown>;
       error?: { code: number; message: string };
     },
@@ -202,7 +203,7 @@ test("initialize answers 2025 clients, while modern 2026-07-28 requests need no 
     method: "POST",
   });
   assert.equal(modern.status, 200);
-  const body = (await modern.json()) as {
+  const body = readMcp(await modern.text()) as {
     result?: { structuredContent?: { value?: unknown } };
   };
   assert.deepEqual(body.result?.structuredContent?.value, {
@@ -233,7 +234,7 @@ test("server/discover advertises 2026-07-28, and modern requests use it", async 
     headers,
     method: "POST",
   });
-  const body = (await discover.json()) as {
+  const body = readMcp(await discover.text()) as {
     result?: { supportedVersions: string[] };
   };
   assert.deepEqual(body.result?.supportedVersions, ["2026-07-28"]);
@@ -248,7 +249,7 @@ test("server/discover advertises 2026-07-28, and modern requests use it", async 
     method: "POST",
   });
   assert.equal(listed.status, 200);
-  const listing = (await listed.json()) as {
+  const listing = readMcp(await listed.text()) as {
     result?: { tools: { name: string }[] };
   };
   assert.deepEqual(
@@ -546,8 +547,9 @@ test("remote bearer mode authenticates remote callers, inlines views, blocks cro
       }
     );
     assert.equal(mcp.status, 200, mcp.body);
-    const [text, image, ...extra] = JSON.parse(mcp.body).result
-      .content as Block[];
+    const reply = readMcp(mcp.body);
+    assert.ok(reply.result);
+    const [text, image, ...extra] = reply.result.content as Block[];
     const [imgPath] = JSON.parse(text?.text ?? "").details.images;
     assert.deepEqual(image, {
       data: readFileSync(imgPath).toString("base64"),
@@ -649,7 +651,7 @@ test("remote bearer mode authenticates remote callers, inlines views, blocks cro
       }
     );
     assert.equal(skills.status, 200, skills.body);
-    assert.equal(JSON.parse(skills.body).result.skills.length, 1);
+    assert.equal(readMcp(skills.body).result?.skills?.length, 1);
 
     // Cross-site Origin and Sec-Fetch-Site are rejected even with a valid bearer token.
     const foreignOrigin = await rawRequest(port, "GET", "/health", {

@@ -5,6 +5,8 @@
 - Moved the server onto `codemode-kit`: one `execute` tool, feedback, skills and events are served by the kit, and MCP `2026-07-28` is supported next to the 2025 handshake. Each program now runs in a fresh child process instead of a reused worker thread; the owner, last-seen base pixels and checkpoint cache live in the daemon's Program Service so later programs still see them.
 - `execute` results now use the kit envelope: `commit` and `images` are under `details`, `ok`, `value`, `error`, `logs`, `warnings` and `truncated` stay at the top. `error.kind`, messages and the daemon's line/library mapping are unchanged.
 - The served skill files are in `skill/aseprite-codemode/`, and the feedback tool's validation now comes from the kit's schema.
+- `codemode-kit` is vendored in `vendor/` so `npm ci --allow-git=none` works; programs of different callers run side by side, inline view pictures come from `ctx.image({ path }, { send: true })`, and `events.wait` reads the artist-edit check log.
+- Because `codemode-kit` keeps one program process ready, a program that comes after a pause starts in about 8 ms, while 20 programs back to back take about 250 ms each.
 - psychoscript `0.20.0` to `0.21.0`. Programs gain `AbortController`, `AbortSignal` and `DOMException`, and values may nest 256 levels deep between a program and the server (32 before).
 
 ## 0.5.2 - 2026-12-19
