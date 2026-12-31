@@ -45,7 +45,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "codemode-kit": "file:vendor/codemode-kit-0.1.0-c2066a2.tgz",
+    "codemode-kit": "file:vendor/codemode-kit-0.1.0-2c513eb.tgz",
     "psychoscript": "0.21.0",
     "ws": "^8.21.0"
   },

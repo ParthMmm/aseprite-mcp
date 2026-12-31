@@ -967,9 +967,40 @@ const checkMap: (
   }
 };
 
-const tilesetHandle = (ts: TilesetAccess): TilesetHandle => {
+type Finish = FunctionContext["finish"];
+const FINISHED = Symbol.for("aseprite-mcp.finished");
+
+/** Wraps every function so a promise it returns keeps the program's process alive. */
+const finishing = <T extends object>(value: T, finish: Finish): T =>
+  Object.fromEntries(
+    Object.entries(value).map(([key, field]) => {
+      if (typeof field === "function") {
+        const wrapped = (...args: unknown[]): unknown => {
+          const result = field(...args);
+          return result &&
+            typeof (result as PromiseLike<unknown>).then === "function"
+            ? finish(result as Promise<unknown>)
+            : result;
+        };
+        (wrapped as unknown as Record<symbol, boolean>)[FINISHED] = true;
+        return [key, wrapped];
+      }
+      if (
+        field &&
+        typeof field === "object" &&
+        !Array.isArray(field) &&
+        (Object.getPrototypeOf(field) === Object.prototype ||
+          Object.getPrototypeOf(field) === null)
+      ) {
+        return [key, finishing(field as object, finish)];
+      }
+      return [key, field];
+    })
+  ) as T;
+
+const tilesetHandle = (ts: TilesetAccess, finish: Finish): TilesetHandle => {
   const [w, h] = ts.grid;
-  return {
+  const handle: TilesetHandle = {
     count: ts.count,
     grid: [w, h],
     map: (index, palette, rows, o) => {
@@ -983,13 +1014,15 @@ const tilesetHandle = (ts: TilesetAccess): TilesetHandle => {
       return R.read({ data: ts.tile(index), height: h, width: w }, o);
     },
   };
+  return finishing(handle, finish);
 };
 
 const celHandle = (
   run: Run,
   draft: SpriteDraft,
   layer: string,
-  frame: number
+  frame: number,
+  finish: Finish
 ): CelHandle => {
   draft.readable(layer, frame);
   const canvas = (data: Uint8Array): R.Canvas => ({
@@ -1076,7 +1109,7 @@ const celHandle = (
     }
     return n;
   };
-  return {
+  const handle: CelHandle = {
     bounds: () => draft.bounds(layer, frame),
     clear: (r, o) => {
       // clear({ mask }) is clear(undefined, { mask }).
@@ -1243,13 +1276,19 @@ const celHandle = (
       return changed;
     },
   };
+  return finishing(handle, finish);
 };
 
-const imageHandle = (run: Run, picture: R.Canvas): ImageHandle => {
+const imageHandle = (
+  run: Run,
+  picture: R.Canvas,
+  finish: Finish
+): ImageHandle => {
   run.loaded.push(picture);
-  return {
+  const handle: ImageHandle = {
     colors: (max) => R.colors(picture, max),
-    downscale: (factor) => imageHandle(run, R.downscale(picture, factor)),
+    downscale: (factor) =>
+      imageHandle(run, R.downscale(picture, factor), finish),
     height: picture.height,
     image: run.loaded.length - 1,
     read: (o) => {
@@ -1258,6 +1297,7 @@ const imageHandle = (run: Run, picture: R.Canvas): ImageHandle => {
     },
     width: picture.width,
   };
+  return finishing(handle, finish);
 };
 
 const newRun = (session: SpriteSession, options?: RunOptions): Run => ({
@@ -1292,6 +1332,7 @@ export const createProgramExtras = async (
   const caller = (ctx.caller ?? {}) as CallerData;
   const runId = caller.runId ?? "";
   const service = ctx.service<ProgramService>();
+  const { finish } = ctx;
   const config = await service.config();
   const currentStatus = { status: config.status };
   const link: Link = {
@@ -1781,20 +1822,24 @@ export const createProgramExtras = async (
     return { cels, pixels };
   };
 
-  const spriteHandle = (run: Run, draft: SpriteDraft): SpriteHandle => {
+  const spriteHandle = (
+    run: Run,
+    draft: SpriteDraft,
+    track: Finish
+  ): SpriteHandle => {
     const { id, name, width, height, colorMode } = draft;
     // Handles copy width, height and colorMode once, so a change to them needs a new handle.
     const renew = (): SpriteHandle => {
-      const fresh = spriteHandle(run, draft);
+      const fresh = spriteHandle(run, draft, track);
       run.handles.set(draft.id, fresh);
       return fresh;
     };
-    return {
-      cel: (layer, frame = 0) => celHandle(run, draft, layer, frame),
+    const handle: SpriteHandle = {
+      cel: (layer, frame = 0) => celHandle(run, draft, layer, frame, track),
       cels: (layer) => {
         draft.readable(layer, 0);
         return Array.from({ length: draft.frames() }, (_, f) =>
-          celHandle(run, draft, layer, f)
+          celHandle(run, draft, layer, f, track)
         );
       },
       changes: () => draft.changes(),
@@ -1838,9 +1883,9 @@ export const createProgramExtras = async (
       duplicate: async (o) => {
         checkOptions("duplicate", o, DUPLICATE_OPTIONS);
         const copy = await run.session.duplicate(draft.id, o ?? {});
-        const handle = spriteHandle(run, copy);
-        run.handles.set(copy.id, handle);
-        return handle;
+        const copyHandle = spriteHandle(run, copy, track);
+        run.handles.set(copy.id, copyHandle);
+        return copyHandle;
       },
       durations: () => [...draft.durations],
       export: (nameOrPath, o) => exportSprite(run, draft, nameOrPath, o),
@@ -1990,7 +2035,7 @@ export const createProgramExtras = async (
             to,
           })
         ),
-      tileset: (layerName) => tilesetHandle(draft.tileset(layerName)),
+      tileset: (layerName) => tilesetHandle(draft.tileset(layerName), track),
       undo: (n, o) => {
         const [steps, opts] =
           n !== null && typeof n === "object" ? [undefined, n] : [n, o];
@@ -2000,6 +2045,7 @@ export const createProgramExtras = async (
       view: (o) => view(run, draft, o),
       width,
     };
+    return finishing(handle, track);
   };
 
   const libs = (): string => {
@@ -2029,7 +2075,7 @@ export const createProgramExtras = async (
     async image(path: unknown): Promise<ImageHandle> {
       const abs = await workspace.resolvePath(path, ".png");
       try {
-        return imageHandle(run, decodePng(await readFile(abs)));
+        return imageHandle(run, decodePng(await readFile(abs)), finish);
       } catch (error) {
         throw new Error(`image('${abs}'): ${messageOf(error)}`, {
           cause: error,
@@ -2116,7 +2162,7 @@ export const createProgramExtras = async (
       if (existing && current) {
         return existing;
       }
-      const handle = spriteHandle(run, draft);
+      const handle = spriteHandle(run, draft, finish);
       run.handles.set(draft.id, handle);
       return handle;
     },
@@ -2149,7 +2195,7 @@ export const createProgramExtras = async (
     return list.length ? { discarded: list } : {};
   };
   return {
-    globals: { ...globals(programRun), ...extraGlobals },
+    globals: finishing({ ...globals(programRun), ...extraGlobals }, finish),
     commit: async () => {
       try {
         await programRun.session.commitAll();

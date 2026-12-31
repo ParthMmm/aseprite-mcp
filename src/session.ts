@@ -612,6 +612,23 @@ const DEFAULT_PROPS: CelProps = { color: null, data: "", opacity: 255, z: 0 };
 const HISTORY_EXTENSION = "0.6.0";
 /** Checkpoints kept in memory per daemon; older ones are read back from their files. */
 const CHECKPOINT_CACHE = 8;
+/** Sprites whose base pixels are kept for changes() and the old-extension undo guard. */
+const SEEN_SPRITES = 64;
+const rememberSeen = (
+  map: Map<number, Map<CelKey, Uint8Array>>,
+  sprite: number,
+  seen: Map<CelKey, Uint8Array>
+): void => {
+  map.delete(sprite);
+  map.set(sprite, seen);
+  while (map.size > SEEN_SPRITES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    map.delete(oldest);
+  }
+};
 const AUTO_LABEL = "program";
 const TAG_DIRECTIONS = new Set<string>([
   "forward",
@@ -2634,7 +2651,7 @@ export const createSpriteStore = ({
     owner: ownerOption,
     getSeen: (sprite) => localSeen.get(sprite),
     setSeen: (sprite, seen) => {
-      localSeen.set(sprite, seen);
+      rememberSeen(localSeen, sprite, seen);
     },
     deleteSeen: (sprite) => {
       localSeen.delete(sprite);

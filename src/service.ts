@@ -14,6 +14,7 @@ import type { Limits } from "./runtime-options.ts";
 import type { CelKey, CommitInfo, StoredDraft } from "./session.ts";
 
 const CHECKPOINT_CACHE = 8;
+const SEEN_SPRITES = 64;
 
 export interface ProgramConfig {
   owner: string;
@@ -250,7 +251,15 @@ export const createProgramService = ({
     },
     seenSet: (runId, sprite, entries) => {
       ensure(runId);
+      seen.delete(sprite);
       seen.set(sprite, new Map(entries));
+      while (seen.size > SEEN_SPRITES) {
+        const oldest = seen.keys().next().value;
+        if (oldest === undefined) {
+          break;
+        }
+        seen.delete(oldest);
+      }
     },
   };
   return service;
