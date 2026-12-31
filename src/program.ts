@@ -1,10 +1,18 @@
 // The code-mode runtime: one execute() runs one agent program against a SpriteSession, then commits what is
 // left as one undo step per sprite. Globals: sprite, sprites, image, ramp, color, palette, palettes, lib, use, help, backups. Handles are plain objects of
 // closures; mutable state is behind methods because psychoscript copies plain fields once at the boundary.
+import { AsyncLocalStorage } from "node:async_hooks";
+import { readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import nodePath from "node:path";
 
-import { Runtime } from "psychoscript";
+import { createKit, defineServer, KitError } from "codemode-kit";
+import type {
+  Envelope,
+  FunctionContext,
+  Kit,
+  ProgramExtras,
+} from "codemode-kit";
 import type { Diagnostic } from "psychoscript";
 
 import { checkOptions, messageOf, wholeNumber } from "./check.ts";
@@ -22,11 +30,14 @@ import {
   toOklch,
 } from "./color.ts";
 import type { RampOptions, ShiftColorOptions } from "./color.ts";
+import { EVENTS } from "./events.ts";
+import { submitFeedback } from "./feedback.ts";
+import type { FeedbackKind } from "./feedback.ts";
 import type { SavedCopy } from "./files.ts";
-import { help } from "./help.ts";
+import { DESCRIPTION as PROGRAM_DESCRIPTION, help, TOPICS } from "./help.ts";
 import { listLibs, mapError, prepare, readLib, saveLib } from "./library.ts";
 import type { MappedError, Prepared } from "./library.ts";
-import type { Link } from "./link.ts";
+import type { Link, LinkReply } from "./link.ts";
 import { LINT_OPTIONS, lint } from "./lint.ts";
 import type { LintOptions, LintResult } from "./lint.ts";
 import {
@@ -66,22 +77,31 @@ import {
   renderSpriteView,
   tileCanvas,
 } from "./render.ts";
-import { runLimit } from "./runtime-options.ts";
+import {
+  DEFAULT_LIMITS,
+  PROGRAM_WORKSPACE_METHODS,
+  runLimit,
+} from "./runtime-options.ts";
 import type {
   ExecuteOptions,
   Limits,
   ProgramWorkspace,
+  RuntimeOptions,
 } from "./runtime-options.ts";
+import { createProgramService, requestContext } from "./service.ts";
+import type { ProgramService, Service, ServiceContext } from "./service.ts";
 import {
   CEL_OPTIONS,
   CLOSE_OPTIONS,
   createSpriteStore,
   DUPLICATE_OPTIONS,
+  packDraft,
   FRAME_OPTIONS,
   LAYER_OPTIONS,
   QUANTIZE_OPTIONS,
   TAG_OPTIONS,
   UNDO_OPTIONS,
+  unpackDraft,
 } from "./session.ts";
 import type {
   ArtistChange,
@@ -102,6 +122,7 @@ import type {
   SpriteReader,
   SpriteSession,
   SpriteSummary,
+  StoreMemory,
   Tag,
   TagOptions,
   UndoHistory,
@@ -109,6 +130,7 @@ import type {
   UndoResult,
   TilesetAccess,
 } from "./session.ts";
+import { SKILL_FOLDER, SKILL_NAME, SKILL_URI } from "./skill.ts";
 import { SLICE_OPTIONS } from "./slices.ts";
 import type { Slice, SliceOptions } from "./slices.ts";
 import { TILES_OPTIONS } from "./tilemap.ts";
@@ -116,7 +138,6 @@ import type { TileKey, TileRows, TilesOptions } from "./tilemap.ts";
 import type { ColorMode } from "./wire.ts";
 
 export { DESCRIPTION } from "./help.ts";
-export { createRuntime } from "./worker.ts";
 export { DEFAULT_LIMITS } from "./runtime-options.ts";
 export type {
   ExecuteOptions,
@@ -124,14 +145,6 @@ export type {
   RuntimeOptions,
 } from "./runtime-options.ts";
 export type { ArtistChange, CommitInfo } from "./session.ts";
-
-interface RunnerOptions {
-  link: Link;
-  workspace: ProgramWorkspace;
-  limits: Limits;
-  owner?: string;
-  globals?: Record<string, unknown>;
-}
 
 export interface RunOptions extends ExecuteOptions {
   /** Called once the program has returned and its final commit starts. */
@@ -1258,19 +1271,124 @@ const newRun = (session: SpriteSession, options?: RunOptions): Run => ({
   ...(options?.baseUrl && { baseUrl: options.baseUrl }),
 });
 
-/** Runs programs in this thread. The daemon calls createRuntime, which runs this in a Program Worker. */
-export const createProgramRunner = ({
-  link,
-  workspace,
-  limits: lim,
-  owner,
-  globals: extraGlobals = {},
-}: RunnerOptions): {
-  execute: (code: string, options?: RunOptions) => Promise<ExecuteResult>;
-} => {
-  const store = createSpriteStore({ draftBytes: lim.draftBytes, link, owner });
-  // Once per process: without it, a long-lived Bun daemon runs later programs up to 4x slower.
-  const warm = Runtime.warmup();
+const plain = (error: unknown): unknown =>
+  error instanceof KitError
+    ? Object.assign(new Error(error.message), { name: "Error" })
+    : error;
+
+/** Makes the globals, commit and details for one program run inside the kit's process. */
+export const createProgramExtras = async (
+  ctx: FunctionContext
+): Promise<ProgramExtras> => {
+  const service = ctx.service<ProgramService>();
+  const config = await service.config();
+  const currentStatus = { status: config.status };
+  const link: Link = {
+    request: async <T = unknown>(
+      cmd: string,
+      args?: object,
+      blobs?: Uint8Array[]
+    ) => {
+      try {
+        const reply = await service.linkRequest(cmd, args, blobs);
+        currentStatus.status = reply.status;
+        return reply.reply as LinkReply<T>;
+      } catch (error) {
+        throw plain(error);
+      }
+    },
+    status: () => currentStatus.status,
+  };
+  const workspace = Object.fromEntries(
+    PROGRAM_WORKSPACE_METHODS.map((method) => [
+      method,
+      async (...args: unknown[]) => {
+        try {
+          const call = (
+            service as unknown as Record<
+              string,
+              (...a: unknown[]) => Promise<unknown>
+            >
+          )[method];
+          if (!call) {
+            throw new Error(`The program service has no ${method} method.`);
+          }
+          return await call(...args);
+        } catch (error) {
+          throw plain(error);
+        }
+      },
+    ])
+  ) as unknown as ProgramWorkspace;
+  Object.assign(workspace, { libDir: config.libDir });
+  const memory: StoreMemory = {
+    owner: config.owner,
+    getSeen: async (sprite) => {
+      try {
+        const entries = await service.seenGet(sprite);
+        return entries ? new Map(entries) : undefined;
+      } catch (error) {
+        throw plain(error);
+      }
+    },
+    setSeen: async (sprite, seen) => {
+      try {
+        await service.seenSet(sprite, [...seen]);
+      } catch (error) {
+        throw plain(error);
+      }
+    },
+    deleteSeen: async (sprite) => {
+      try {
+        await service.seenDelete(sprite);
+      } catch (error) {
+        throw plain(error);
+      }
+    },
+    getCheckpoint: async (path) => {
+      try {
+        const stored = await service.checkpointGet(path);
+        return stored ? unpackDraft(stored) : undefined;
+      } catch (error) {
+        throw plain(error);
+      }
+    },
+    setCheckpoint: async (path, draft) => {
+      try {
+        await service.checkpointSet(path, packDraft(draft));
+      } catch (error) {
+        throw plain(error);
+      }
+    },
+  };
+  const store = createSpriteStore({
+    draftBytes: config.draftBytes,
+    link,
+    memory,
+  });
+  const programRun = newRun(
+    store.openSession((info) => {
+      void service.noteCommit(info).catch(() => {
+        /* The run is ending; nothing to report. */
+      });
+    }),
+    {
+      ...(config.baseUrl !== undefined && { baseUrl: config.baseUrl }),
+      onImage: (path) => {
+        void service.noteImage(path).catch(() => {
+          /* The run is ending; nothing to report. */
+        });
+      },
+    }
+  );
+  programRun.libraries = new Set(config.libraries);
+  let extraGlobals: Record<string, unknown> = {};
+  if (config.globalsModule) {
+    const loaded = (await import(config.globalsModule)) as {
+      default?: Record<string, unknown>;
+    };
+    extraGlobals = loaded.default ?? {};
+  }
 
   /** The download URL of a file the daemon serves, or undefined. */
   const urlOf = async (run: Run, abs: string): Promise<string | undefined> => {
@@ -1998,113 +2116,408 @@ export const createProgramRunner = ({
     },
   });
 
-  const execute = async (
-    code: string,
-    options?: RunOptions
-  ): Promise<ExecuteResult> => {
-    await warm;
-    const t0 = Date.now();
-    const run = newRun(store.openSession(options?.onCommit), options);
-    const done = <E extends object>(e: E) => ({ ...e, ms: Date.now() - t0 });
-    let prepared: Prepared;
-    try {
-      prepared = await prepare(workspace.libDir, code);
-    } catch (error) {
-      return done({
-        commit: [],
-        error: { kind: "LibraryError", message: messageOf(error) },
-        images: [],
-        ok: false as const,
-      });
-    }
-    run.libraries = new Set(prepared.libraries);
-    let r: Runtime.Result;
-    try {
-      const runtime = Runtime.make({
-        globals: () => ({ ...globals(run), ...extraGlobals }),
-        limits: {
-          maxOutputBytes: lim.maxOutputBytes,
-          timeoutMs: runLimit(lim.timeoutMs, options?.timeoutMs),
-        },
-        translate: { functions: "drop" },
-      });
-      r = await runtime.execute(prepared.code, { signal: options?.signal });
-    } catch (error) {
-      const aborted = error instanceof Error && error.name === "AbortError";
-      r = {
-        error: {
-          kind: aborted ? "Aborted" : "ExecutionFailure",
-          message: aborted
-            ? `Execution aborted${error.cause ? `: ${messageOf(error.cause)}` : "."}`
-            : messageOf(error),
-        },
-        metadata: null,
-        ok: false,
-      };
-    }
-    const logs = r.logs?.length ? { logs: r.logs } : {};
-    const discarded = (): { discarded?: DiscardedSprite[] } => {
-      const list = run.session.discarded();
-      return list.length ? { discarded: list } : {};
-    };
-    if (!r.ok) {
-      return done({
-        commit: [...run.session.commits],
-        error: mapError(prepared, r.error),
-        ok: false as const,
-        ...discarded(),
-        images: run.images,
-        ...logs,
-      });
-    }
-    if (options?.signal?.aborted) {
-      return done({
-        commit: [...run.session.commits],
-        error: { kind: "Aborted", message: "Execution aborted." },
-        ok: false as const,
-        ...discarded(),
-        images: run.images,
-        ...logs,
-      });
-    }
-    const commit = (): Promise<void> => {
-      options?.onCommitStart?.();
-      return run.session.commitAll();
-    };
-    try {
-      await commit();
-    } catch (error) {
-      return done({
-        commit: [...run.session.commits],
-        error: { kind: "CommitFailed", message: messageOf(error) },
-        ok: false as const,
-        ...discarded(),
-        images: run.images,
-        ...logs,
-      });
-    }
-    const clipped = [...run.clips].map(
+  const clipped = (): string[] =>
+    [...programRun.clips].map(
       ([call, { pixels, size }]) =>
         `${call} dropped ${pixels} pixel${pixels === 1 ? "" : "s"} outside the ${size} canvas`
     );
-    const notes = [...run.notes];
+  const customWarnings = (): string[] => {
+    const notes = [...programRun.notes];
     const more = notes.length - MAX_LINE_NOTES;
-    const all = [
-      ...(r.warnings ?? []),
-      ...clipped,
+    return [
+      ...clipped(),
       ...notes.slice(0, MAX_LINE_NOTES),
       ...(more > 0 ? [`and ${more} more lines with uneven end runs`] : []),
     ];
-    const warnings = all.length ? { warnings: all } : {};
-    return done({
-      commit: [...run.session.commits],
-      images: run.images,
-      ok: true as const,
-      value: r.value,
-      ...logs,
-      ...warnings,
-    });
   };
+  const discarded = (): { discarded?: DiscardedSprite[] } => {
+    const list = programRun.session.discarded();
+    return list.length ? { discarded: list } : {};
+  };
+  return {
+    globals: { ...globals(programRun), ...extraGlobals },
+    commit: async () => {
+      try {
+        await programRun.session.commitAll();
+      } catch (error) {
+        throw new KitError("CommitFailed", messageOf(error));
+      }
+    },
+    details: () => {
+      const notes = customWarnings();
+      return {
+        commit: [...programRun.session.commits],
+        images: [...programRun.images],
+        ...discarded(),
+        ...(notes.length > 0 && { warnings: notes }),
+      };
+    },
+  };
+};
 
-  return { execute };
+const VERSION = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf-8")
+).version as string;
+
+const INSTRUCTIONS = `Draw in the user's running Aseprite: send a JavaScript program to execute. Load the ${SKILL_NAME} MCP skill (${SKILL_URI}) for the full workflow and API references; help(topic) inside a program returns the same reference text as a fallback. Report a bug, a confusing step, a missing feature or something that worked well with the feedback tool.`;
+
+const creationContext = new AsyncLocalStorage<ServiceContext>();
+
+const programServer = defineServer({
+  events: EVENTS,
+  feedback: (report) =>
+    submitFeedback(
+      {
+        kind: report.kind as FeedbackKind,
+        text: report.text,
+        ...(report.input === undefined ? {} : { input: report.input }),
+      },
+      { version: VERSION }
+    ),
+  functions: {},
+  help: TOPICS,
+  instructions: INSTRUCTIONS,
+  limits: {
+    maxImageBytes: 64 * 1024 * 1024,
+    maxOutputBytes: DEFAULT_LIMITS.maxOutputBytes,
+    maxTimeoutMs: DEFAULT_LIMITS.timeoutMs,
+    memoryMb: 2048,
+    timeoutMs: DEFAULT_LIMITS.timeoutMs,
+  },
+  name: "aseprite",
+  program: createProgramExtras,
+  programDeclarations: PROGRAM_DESCRIPTION,
+  search: false,
+  service: (ctx) => {
+    const build = creationContext.getStore();
+    if (!build) {
+      throw new Error(
+        "The Aseprite program service needs a link and a workspace."
+      );
+    }
+    return createProgramService({ ...build, emit: ctx.emit });
+  },
+  skill: SKILL_FOLDER,
+  version: VERSION,
+});
+
+export default programServer;
+
+export interface ProgramKitOptions extends RuntimeOptions {
+  onDetails?: (details: {
+    commit?: readonly CommitInfo[];
+    images?: readonly string[];
+  }) => void | Promise<void>;
+}
+
+type Outcome = Awaited<ReturnType<Kit["runner"]["execute"]>>;
+
+const manualFailure = (
+  kind: string,
+  message: string,
+  options:
+    | { timeoutMs?: number | undefined; maxOutputBytes?: number | undefined }
+    | undefined,
+  started: number
+): Outcome => {
+  const timeoutMs = Math.min(
+    programServer.limits.maxTimeoutMs,
+    Math.max(
+      50,
+      Math.floor(options?.timeoutMs ?? programServer.limits.timeoutMs)
+    )
+  );
+  const maxOutputBytes =
+    options?.maxOutputBytes ?? programServer.limits.maxOutputBytes;
+  return {
+    envelope: {
+      details: { commit: [], images: [] },
+      error: { kind, message },
+      limits: { maxOutputBytes, timeoutMs },
+      logs: [],
+      ms: Date.now() - started,
+      ok: false,
+      toolCalls: [],
+      toolCallsDropped: 0,
+      truncated: false,
+      warnings: [],
+    },
+    pictures: [],
+  };
+};
+
+const normalizeError = (
+  envelope: Envelope,
+  prepared: Prepared,
+  options: { signal?: AbortSignal | undefined } | undefined
+): void => {
+  const { error } = envelope;
+  if (!error) {
+    return;
+  }
+  const mapped = mapError(prepared, {
+    kind: error.kind,
+    message: error.message,
+    ...(error.location && { location: error.location }),
+  });
+  let next: Record<string, unknown> = {
+    kind: mapped.kind,
+    message: mapped.message,
+    ...(error.location && { location: { ...error.location } }),
+    ...(error.suggestions?.length && { suggestions: [...error.suggestions] }),
+    ...(mapped.line !== undefined && { line: mapped.line }),
+    ...(mapped.library !== undefined && { library: mapped.library }),
+  };
+  if (error.location && mapped.line !== undefined) {
+    next.location = { ...error.location, line: mapped.line };
+  }
+  const used = envelope.limits.timeoutMs;
+  if (
+    next.kind === "TimeoutExceeded" &&
+    (String(next.message).includes("out of time") ||
+      /The program passed its limit of \d+ ms/u.test(String(next.message)))
+  ) {
+    next = {
+      kind: "TimeoutExceeded",
+      message: `Execution timed out after ${used}ms; the runtime ended it and restarted.`,
+    };
+  }
+  if (next.kind === "Aborted" && options?.signal?.aborted) {
+    const { reason } = options.signal;
+    next = {
+      kind: "Aborted",
+      message:
+        reason === undefined
+          ? "Execution aborted."
+          : `Execution aborted: ${messageOf(reason)}`,
+    };
+  }
+  (envelope as unknown as { error?: unknown }).error = next;
+};
+
+const markAborted = (envelope: Envelope, reason: unknown): void => {
+  const next = envelope as unknown as {
+    error?: unknown;
+    ok: boolean;
+    value?: unknown;
+  };
+  next.ok = false;
+  delete next.value;
+  next.error = {
+    kind: "Aborted",
+    message:
+      reason === undefined
+        ? "Execution aborted."
+        : `Execution aborted: ${messageOf(reason)}`,
+  };
+};
+
+const mergeDetails = (
+  envelope: Envelope,
+  live: { commit: CommitInfo[]; images: string[] }
+): void => {
+  const mutable = envelope as unknown as {
+    details?: Record<string, unknown>;
+    warnings: string[];
+  };
+  if (!mutable.details) {
+    mutable.details = {};
+  }
+  const { details } = mutable;
+  if (!Array.isArray(details.commit)) {
+    details.commit = [...live.commit];
+  }
+  if (!Array.isArray(details.images)) {
+    details.images = [...live.images];
+  }
+  const notes = details.warnings;
+  delete details.warnings;
+  if (envelope.ok && Array.isArray(notes) && notes.length > 0) {
+    mutable.warnings = [...mutable.warnings, ...notes.map(String)];
+  }
+};
+
+/** Creates the kit for this daemon's Link and Workspace, with library loading and stable errors around it. */
+export const createProgramKit = async (
+  options: ProgramKitOptions
+): Promise<Kit> => {
+  const kit = await creationContext.run(
+    {
+      link: options.link,
+      workspace: options.workspace,
+      ...(options.limits !== undefined && { limits: options.limits }),
+      ...(options.globalsModule !== undefined && {
+        globalsModule: options.globalsModule,
+      }),
+    },
+    () => createKit(new URL(import.meta.url))
+  );
+  const rawExecute = kit.runner.execute.bind(kit.runner);
+  const service = (await kit.runner.service()) as unknown as Service;
+  let tail: Promise<unknown> = Promise.resolve();
+  const exclusive = async <T>(work: () => Promise<T>): Promise<T> => {
+    const previous = tail;
+    const next = Promise.withResolvers<undefined>();
+    tail = next.promise;
+    await previous;
+    try {
+      return await work();
+    } finally {
+      next.resolve(undefined);
+    }
+  };
+  const finish = async (details: unknown): Promise<void> => {
+    const value = details as {
+      commit?: readonly CommitInfo[];
+      images?: readonly string[];
+    };
+    service.finish(value);
+    await options.onDetails?.(value);
+  };
+  kit.runner.execute = (code, executeOptions) =>
+    exclusive(async () => {
+      const request = requestContext.getStore() ?? { inline: false };
+      service.begin({
+        ...(request.baseUrl !== undefined && { baseUrl: request.baseUrl }),
+        inline: request.inline,
+      });
+      const started = Date.now();
+      const externalSignal = executeOptions?.signal;
+      let prepared: Prepared;
+      try {
+        prepared = await prepare(options.workspace.libDir, code);
+        service.setLibraries(prepared.libraries);
+      } catch (error) {
+        const outcome = manualFailure(
+          "LibraryError",
+          messageOf(error),
+          executeOptions,
+          started
+        );
+        await finish(outcome.envelope.details);
+        return outcome;
+      }
+      let abortedByCaller = false;
+      let abortTimer: NodeJS.Timeout | undefined;
+      const internal = externalSignal ? new AbortController() : undefined;
+      const onAbort = (): void => {
+        abortedByCaller = true;
+        service.abort(externalSignal?.reason);
+        abortTimer = setTimeout(
+          () => internal?.abort(externalSignal?.reason),
+          100
+        );
+      };
+      if (externalSignal) {
+        externalSignal.addEventListener("abort", onAbort, { once: true });
+        if (externalSignal.aborted) {
+          onAbort();
+        }
+      }
+      let outcome: Outcome;
+      try {
+        outcome = await rawExecute(prepared.code, {
+          ...executeOptions,
+          ...(internal !== undefined && { signal: internal.signal }),
+        });
+      } finally {
+        clearTimeout(abortTimer);
+        externalSignal?.removeEventListener("abort", onAbort);
+      }
+      const { envelope } = outcome;
+      if (envelope.error) {
+        normalizeError(
+          envelope,
+          prepared,
+          abortedByCaller ? { signal: externalSignal } : executeOptions
+        );
+      }
+      if (abortedByCaller) {
+        markAborted(envelope, externalSignal?.reason);
+      }
+      mergeDetails(envelope, service.live());
+      await finish(envelope.details ?? {});
+      return outcome;
+    });
+  return kit;
+};
+
+const legacyResult = (envelope: Envelope, started: number): ExecuteResult => {
+  const details = envelope.details ?? {};
+  const commits = Array.isArray(details.commit)
+    ? (details.commit as CommitInfo[])
+    : [];
+  const images = Array.isArray(details.images)
+    ? (details.images as string[])
+    : [];
+  const logs = envelope.logs.length > 0 ? { logs: envelope.logs } : {};
+  const base = { commit: commits, images, ms: Date.now() - started };
+  if (envelope.ok) {
+    const warnings =
+      envelope.warnings.length > 0 ? { warnings: envelope.warnings } : {};
+    return { ...base, ...logs, ...warnings, ok: true, value: envelope.value };
+  }
+  const error = (envelope.error ?? {
+    kind: "ExecutionFailure",
+    message: "The program failed.",
+  }) as unknown as MappedError;
+  const clean = {
+    kind: error.kind,
+    message: error.message,
+    ...(error.line !== undefined && { line: error.line }),
+    ...(error.library !== undefined && { library: error.library }),
+  };
+  const discarded = Array.isArray(details.discarded)
+    ? { discarded: details.discarded as DiscardedSprite[] }
+    : {};
+  return { ...base, ...logs, ...discarded, error: clean, ok: false };
+};
+
+/** Runs programs through the kit against a Link and Workspace, for tests and tools in this process. */
+export const createRuntime = (
+  options: RuntimeOptions
+): {
+  execute: (code: string, options?: ExecuteOptions) => Promise<ExecuteResult>;
+  dispose: () => Promise<void>;
+} => {
+  const limits: Limits = { ...DEFAULT_LIMITS, ...options.limits };
+  let pending: Promise<Kit> | undefined;
+  const execute = async (
+    code: string,
+    runOptions?: ExecuteOptions
+  ): Promise<ExecuteResult> => {
+    const started = Date.now();
+    const outcome = await requestContext.run(
+      {
+        ...(runOptions?.baseUrl !== undefined && {
+          baseUrl: runOptions.baseUrl,
+        }),
+        inline: false,
+      },
+      async () => {
+        if (!pending) {
+          pending = createProgramKit(options);
+        }
+        const runtime = await pending;
+        return runtime.runner.execute(code, {
+          ...(runOptions?.signal !== undefined && {
+            signal: runOptions.signal,
+          }),
+          maxOutputBytes: limits.maxOutputBytes,
+          timeoutMs: Math.min(
+            60_000,
+            runLimit(limits.timeoutMs, runOptions?.timeoutMs)
+          ),
+        });
+      }
+    );
+    return legacyResult(outcome.envelope, started);
+  };
+  return {
+    execute,
+    dispose: async () => {
+      const kit = pending ? await pending : undefined;
+      await kit?.dispose();
+    },
+  };
 };

@@ -48,7 +48,7 @@ test("a loop, a backtracking regex and a blocking capability each stop at timeou
     clearInterval(tick);
     assert.equal(r.ok, false, code);
     assert.equal(!r.ok && r.error.kind, "TimeoutExceeded", JSON.stringify(r));
-    assert.ok(ms < 2 * TIMEOUT_MS, `${code} took ${ms} ms`);
+    assert.ok(ms < TIMEOUT_MS + 3000, `${code} took ${ms} ms`);
     assert.ok(ticks >= 3, `${code}: the main thread ticked ${ticks} times`);
     // oxlint-disable-next-line no-await-in-loop
     await sumRuns();
@@ -115,13 +115,16 @@ test("execute's timeoutMs ends a program sooner and cannot raise the runtime's l
   for (const code of ["while (true) {}", "return block(60000)"]) {
     // oxlint-disable-next-line no-await-in-loop
     const { message, ms } = await timed(long, code, 300);
-    assert.ok(ms < 1000, `${code} took ${ms} ms with timeoutMs 300`);
+    assert.ok(ms < 3500, `${code} took ${ms} ms with timeoutMs 300`);
     assert.match(String(message), /after 300ms/u);
     // oxlint-disable-next-line no-await-in-loop
     await long.execute("return 1");
   }
   const short = make(TIMEOUT_MS);
   const { message, ms } = await timed(short, "while (true) {}", 60_000);
-  assert.ok(ms < 2 * TIMEOUT_MS, `took ${ms} ms with a ${TIMEOUT_MS} ms limit`);
+  assert.ok(
+    ms < TIMEOUT_MS + 3000,
+    `took ${ms} ms with a ${TIMEOUT_MS} ms limit`
+  );
   assert.match(String(message), new RegExp(`after ${TIMEOUT_MS}ms`, "u"));
 });

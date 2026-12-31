@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 // End to end through the command MCP clients launch: `aseprite-mcp` (stdio proxy) starts the daemon
 // detached and pipes JSON-RPC to it. The daemon runs the fake runtime (test/fixtures/fake-program.ts).
 import { test } from "node:test";
-
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 import {
   BIN,
@@ -15,17 +12,70 @@ import {
   waitForHealth,
 } from "./fixtures/daemon-env.ts";
 
-const proxyClient = async (env: Record<string, string>) => {
-  const client = new Client({ name: "e2e", version: "0" });
-  await client.connect(
-    new StdioClientTransport({
-      args: [BIN],
-      command: process.execPath,
-      env,
-      stderr: "pipe",
-    })
+interface Reply {
+  id?: number;
+  result?: {
+    content?: {
+      type: string;
+      text?: string;
+      data?: string;
+      mimeType?: string;
+    }[];
+    tools?: { name: string }[];
+  };
+  error?: { code: number; message: string };
+}
+
+const connectProxy = async (env: NodeJS.ProcessEnv) => {
+  const child = spawn(process.execPath, [BIN], {
+    env,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const pending = new Map<number, (reply: Reply) => void>();
+  let buffer = "";
+  child.stdout?.setEncoding("utf-8");
+  child.stdout?.on("data", (chunk: string) => {
+    buffer += chunk;
+    let newline = buffer.indexOf("\n");
+    while (newline >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (line) {
+        const reply = JSON.parse(line) as Reply;
+        if (typeof reply.id === "number") {
+          pending.get(reply.id)?.(reply);
+          pending.delete(reply.id);
+        }
+      }
+      newline = buffer.indexOf("\n");
+    }
+  });
+  let id = 0;
+  const request = (method: string, params: unknown): Promise<Reply> => {
+    id += 1;
+    const wanted = id;
+    const { promise, resolve } = Promise.withResolvers<Reply>();
+    pending.set(wanted, resolve);
+    child.stdin?.write(
+      `${JSON.stringify({ id: wanted, jsonrpc: "2.0", method, params })}\n`
+    );
+    return promise;
+  };
+  const initialized = await request("initialize", {
+    capabilities: {},
+    clientInfo: { name: "e2e", version: "0" },
+    protocolVersion: "2025-11-25",
+  });
+  assert.ok(initialized.result);
+  child.stdin?.write(
+    `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`
   );
-  return client;
+  return {
+    callTool: (name: string, args: unknown): Promise<Reply> =>
+      request("tools/call", { arguments: args, name }),
+    close: () => child.stdin?.end(),
+    listTools: (): Promise<Reply> => request("tools/list", {}),
+  };
 };
 
 test("the stdio proxy starts a daemon, lists the one tool and inlines views", async (t) => {
@@ -37,28 +87,25 @@ test("the stdio proxy starts a daemon, lists the one tool and inlines views", as
     "no daemon before the proxy runs"
   );
 
-  const client = await proxyClient(ctx.env);
-  const { tools } = await client.listTools();
+  const client = await connectProxy(ctx.env);
+  const listed = await client.listTools();
   assert.deepEqual(
-    tools.map((tool) => tool.name),
+    listed.result?.tools?.map((tool) => tool.name),
     ["execute", "feedback"]
   );
 
-  const res = await client.callTool({
-    arguments: { code: "view" },
-    name: "execute",
-  });
-  const [text, image] = (res as { content: { text: string }[] }).content;
+  const res = await client.callTool("execute", { code: "view" });
+  const [text, image] = res.result?.content ?? [];
   const envelope = JSON.parse(text?.text ?? "");
   assert.equal(envelope.ok, true);
   assert.deepEqual(image, {
-    data: readFileSync(envelope.images[0]).toString("base64"),
+    data: readFileSync(envelope.details.images[0]).toString("base64"),
     mimeType: "image/png",
     type: "image",
   });
 
   const { pid } = await waitForHealth(ctx.base);
-  await client.close();
+  client.close();
   const { pid: pidAfter } = await waitForHealth(ctx.base);
   assert.equal(pidAfter, pid, "the daemon outlives the proxy");
 });
@@ -69,22 +116,15 @@ test("the proxy reuses a running daemon instead of starting another", async (t) 
   const daemon = serve(ctx.env);
   await waitForHealth(ctx.base);
 
-  const client = await proxyClient(ctx.env);
-  const res = await client.callTool({
-    arguments: { code: "1" },
-    name: "execute",
+  const client = await connectProxy(ctx.env);
+  const res = await client.callTool("execute", { code: "1" });
+  assert.deepEqual(JSON.parse(res.result?.content?.[0]?.text ?? "").value, {
+    code: "1",
+    connected: false,
   });
-  assert.deepEqual(
-    JSON.parse((res as { content: { text: string }[] }).content[0]?.text ?? "")
-      .value,
-    {
-      code: "1",
-      connected: false,
-    }
-  );
   const { pid } = await waitForHealth(ctx.base);
   assert.equal(pid, daemon.child.pid);
-  await client.close();
+  client.close();
 });
 
 test("status and stop talk to the daemon", async (t) => {

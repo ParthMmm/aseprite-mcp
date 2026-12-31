@@ -11,7 +11,7 @@ import type { Daemon } from "../src/daemon.ts";
 import { createWorkspace } from "../src/files.ts";
 import { TOPICS, TOPIC_ORDER, help } from "../src/help.ts";
 import type { Link } from "../src/link.ts";
-import { SKILL_DESCRIPTION, SKILL_URI } from "../src/skills.ts";
+import { SKILL_DESCRIPTION, SKILL_URI } from "../src/skill.ts";
 import * as fakeProgram from "./fixtures/fake-program.ts";
 
 const VERSION = JSON.parse(
@@ -62,21 +62,32 @@ after(async () => {
   rmSync(dir, { force: true, recursive: true });
 });
 
+const MODERN = "2026-07-28";
+const meta = {
+  "io.modelcontextprotocol/clientCapabilities": {},
+  "io.modelcontextprotocol/clientInfo": { name: "skills-test", version: "0" },
+  "io.modelcontextprotocol/protocolVersion": MODERN,
+};
+
 const rpc = async (
   method: string,
-  params?: unknown,
+  params: Record<string, unknown> = {},
   id: number | string = 1
 ): Promise<Record<string, unknown>> => {
+  const name = params.name ?? params.uri;
   const res = await fetch(`${base}/mcp`, {
     body: JSON.stringify({
       id,
       jsonrpc: "2.0",
       method,
-      ...(params !== undefined && { params }),
+      params: { ...params, _meta: meta },
     }),
     headers: {
       accept: "application/json, text/event-stream",
       "content-type": "application/json",
+      "mcp-method": method,
+      "mcp-protocol-version": MODERN,
+      ...(typeof name === "string" ? { "mcp-name": name } : {}),
     },
     method: "POST",
   });
@@ -87,23 +98,34 @@ const rpc = async (
 const sha256 = (text: string): string =>
   `sha256:${createHash("sha256").update(Buffer.from(text, "utf-8")).digest("hex")}`;
 
-test("initialize and server/discover advertise the skills extension", async () => {
-  const initialize = await rpc("initialize", {
-    capabilities: {},
-    clientInfo: { name: "skills-test", version: "0" },
-    protocolVersion: "2025-11-25",
+test("server/discover advertises the skills and events extensions on 2026-07-28", async () => {
+  const initialize = await fetch(`${base}/mcp`, {
+    body: JSON.stringify({
+      id: 1,
+      jsonrpc: "2.0",
+      method: "initialize",
+      params: {
+        capabilities: {},
+        clientInfo: { name: "skills-test", version: "0" },
+        protocolVersion: "2025-11-25",
+      },
+    }),
+    headers: {
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+    },
+    method: "POST",
   });
-  const caps = (initialize.result as { capabilities: Record<string, unknown> })
-    .capabilities;
-  assert.deepEqual(caps.extensions, {
-    "io.modelcontextprotocol/events": { listChanged: false },
+  const legacy = (await initialize.json()) as {
+    result: {
+      capabilities: { extensions: Record<string, unknown> };
+      instructions?: string;
+    };
+  };
+  assert.deepEqual(legacy.result.capabilities.extensions, {
     "io.modelcontextprotocol/skills": { directoryRead: true },
   });
-  assert.deepEqual(caps.resources, {});
-  assert.match(
-    String((initialize.result as { instructions?: string }).instructions),
-    /aseprite-codemode/u
-  );
+  assert.match(String(legacy.result.instructions), /aseprite-codemode/u);
 
   const discover = await rpc("server/discover", {});
   const result = discover.result as {
@@ -111,10 +133,10 @@ test("initialize and server/discover advertise the skills extension", async () =
     supportedVersions: string[];
   };
   assert.deepEqual(result.capabilities.extensions, {
-    "io.modelcontextprotocol/events": { listChanged: false },
     "io.modelcontextprotocol/skills": { directoryRead: true },
+    "io.modelcontextprotocol/events": {},
   });
-  assert.ok(!result.supportedVersions.includes("2026-07-28"));
+  assert.deepEqual(result.supportedVersions, ["2026-07-28"]);
 });
 
 test("skills/list lists the skill with complete SHA-256 manifests and valid frontmatter", async () => {
@@ -218,7 +240,7 @@ test("resources/list and resources/read serve exact bytes matching digest and si
       size: skill.resources.find((entry) => entry.uri === SKILL_URI)?.size,
     }
   );
-  assert.equal(resources.length, TOPIC_ORDER.length + 1);
+  assert.equal(resources.length, 1);
 
   await Promise.all(
     skill.resources.map(async (entry) => {
@@ -273,17 +295,6 @@ test("resources/list and resources/read serve exact bytes matching digest and si
 });
 
 test("resources/directory/read lists direct children and marks subdirectories", async () => {
-  const namespace = await rpc("resources/directory/read", {
-    uri: "skill://aseprite",
-  });
-  assert.deepEqual((namespace.result as { resources: unknown[] }).resources, [
-    {
-      mimeType: "inode/directory",
-      name: "aseprite-codemode",
-      uri: "skill://aseprite/aseprite-codemode",
-    },
-  ]);
-
   const root = await rpc("resources/directory/read", {
     uri: "skill://aseprite/aseprite-codemode",
   });
@@ -301,7 +312,7 @@ test("resources/directory/read lists direct children and marks subdirectories", 
     rootResources.some(
       (resource) =>
         resource.uri === SKILL_URI &&
-        resource.name === "aseprite-codemode" &&
+        resource.name === "SKILL.md" &&
         resource.mimeType === "text/markdown"
     )
   );
@@ -323,7 +334,7 @@ test("resources/directory/read lists direct children and marks subdirectories", 
   ).resources;
   assert.deepEqual(
     referenceResources.map((resource) => resource.name),
-    TOPIC_ORDER.map((topic) => `${topic}.md`)
+    TOPIC_ORDER.toSorted().map((topic) => `${topic}.md`)
   );
   assert.ok(
     referenceResources.every(

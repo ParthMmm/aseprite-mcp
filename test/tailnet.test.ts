@@ -127,7 +127,7 @@ const executeView = async (headers: Record<string, string>) => {
 
 test("an allowed tailnet user can execute and gets image blocks without ?images=inline", async () => {
   const [text, image, ...extra] = await executeView(viaTailscale(ALICE));
-  const [path] = JSON.parse(text?.text ?? "").images;
+  const [path] = JSON.parse(text?.text ?? "").details.images;
   assert.deepEqual(image, {
     data: readFileSync(path).toString("base64"),
     mimeType: "image/png",

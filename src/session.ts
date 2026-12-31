@@ -2585,18 +2585,76 @@ const wireTiles = (
   };
 };
 
+/** A draft without its WeakMap, small enough to keep in the service between programs. */
+export type StoredDraft = Omit<DraftState, "drops">;
+export const packDraft = (draft: DraftState): StoredDraft => {
+  const { drops: _drops, ...stored } = draft;
+  return stored;
+};
+export const unpackDraft = (stored: StoredDraft): DraftState => ({
+  ...stored,
+  drops: new WeakMap(),
+});
+
+/** State a store keeps across programs: its owner, the last base bits it saw, and checkpoint snapshots. */
+export interface StoreMemory {
+  readonly owner: string;
+  getSeen: (
+    sprite: number
+  ) =>
+    | Map<CelKey, Uint8Array>
+    | undefined
+    | Promise<Map<CelKey, Uint8Array> | undefined>;
+  setSeen: (
+    sprite: number,
+    seen: Map<CelKey, Uint8Array>
+  ) => void | Promise<void>;
+  deleteSeen: (sprite: number) => void | Promise<void>;
+  getCheckpoint: (
+    path: string
+  ) => DraftState | undefined | Promise<DraftState | undefined>;
+  setCheckpoint: (path: string, draft: DraftState) => void | Promise<void>;
+}
+
 export const createSpriteStore = ({
   link,
   draftBytes,
-  owner = randomUUID(),
+  owner: ownerOption = randomUUID(),
+  memory,
 }: {
   link: Link;
   draftBytes: number;
   /** Marks the sprites this daemon makes; pass the same value to every store of one daemon. */
   owner?: string;
+  memory?: StoreMemory;
 }): SpriteStore => {
-  /** sprite id -> cel key -> RGBA this daemon last saw in Aseprite (for changes()). */
-  const lastSeen = new Map<number, Map<CelKey, Uint8Array>>();
+  const localSeen = new Map<number, Map<CelKey, Uint8Array>>();
+  const localCheckpoints = new Map<string, StoredDraft>();
+  const store: StoreMemory = memory ?? {
+    owner: ownerOption,
+    getSeen: (sprite) => localSeen.get(sprite),
+    setSeen: (sprite, seen) => {
+      localSeen.set(sprite, seen);
+    },
+    deleteSeen: (sprite) => {
+      localSeen.delete(sprite);
+    },
+    getCheckpoint: (path) => {
+      const stored = localCheckpoints.get(path);
+      return stored ? unpackDraft(stored) : undefined;
+    },
+    setCheckpoint: (path, draft) => {
+      localCheckpoints.delete(path);
+      localCheckpoints.set(path, packDraft(draft));
+      for (const old of [...localCheckpoints.keys()].slice(
+        0,
+        -CHECKPOINT_CACHE
+      )) {
+        localCheckpoints.delete(old);
+      }
+    },
+  };
+  const { owner } = store;
 
   const needExtension = (what: string, version: string): void => {
     const { extension } = link.status();
@@ -2621,16 +2679,6 @@ export const createSpriteStore = ({
     }
   };
 
-  /** Checkpoint path -> the sprite as it was saved there, newest last. */
-  const checkpoints = new Map<string, DraftState>();
-  const remember = (absPath: string, d: DraftState): void => {
-    checkpoints.delete(absPath);
-    checkpoints.set(absPath, d);
-    for (const old of [...checkpoints.keys()].slice(0, -CHECKPOINT_CACHE)) {
-      checkpoints.delete(old);
-    }
-  };
-
   const read = async (cmd: string, args: object): Promise<DraftState> => {
     // Extension 0.6.0 adds tilesets and tilemap cels when asked; older ones ignore the flag.
     const { result, blobs } = await link.request(cmd, { ...args, tiles: true });
@@ -2651,8 +2699,8 @@ export const createSpriteStore = ({
 
   const snapshot = async (ref?: unknown): Promise<DraftState> => {
     const d = await read("snapshot", ref === undefined ? {} : { sprite: ref });
-    if (!lastSeen.has(d.sprite.id)) {
-      lastSeen.set(d.sprite.id, baseMap(d));
+    if (!(await store.getSeen(d.sprite.id))) {
+      await store.setSeen(d.sprite.id, baseMap(d));
     }
     return d;
   };
@@ -2712,13 +2760,13 @@ export const createSpriteStore = ({
   };
 
   const readFile = async (absPath: string): Promise<SpriteReader> => {
-    const known = checkpoints.get(absPath);
+    const known = await store.getCheckpoint(absPath);
     if (known) {
       return readerOf(known);
     }
     needExtension("reading a checkpoint file", HISTORY_EXTENSION);
     const d = await read("read_file", { path: absPath });
-    remember(absPath, d);
+    await store.setCheckpoint(absPath, d);
     return readerOf(d);
   };
 
@@ -2797,7 +2845,7 @@ export const createSpriteStore = ({
         }
         if (result.applied) {
           rebaseDraft(d, p, nextRaw, tileRaw);
-          lastSeen.set(d.sprite.id, baseMap(d));
+          await store.setSeen(d.sprite.id, baseMap(d));
           const info: CommitInfo = {
             cels: result.cels ?? 0,
             label,
@@ -2871,7 +2919,7 @@ export const createSpriteStore = ({
       const before = await snapshot(id);
       if (action === "undo" && !ledger && o.force !== true) {
         // An older extension cannot tell whose step is on top; an artist edit since the daemon last looked may be.
-        const seen = lastSeen.get(id) ?? new Map<CelKey, Uint8Array>();
+        const seen = (await store.getSeen(id)) ?? new Map<CelKey, Uint8Array>();
         const now = baseMap(before);
         const { width: w, height: h } = before.sprite;
         for (const key of new Set([...seen.keys(), ...now.keys()])) {
@@ -2895,7 +2943,7 @@ export const createSpriteStore = ({
       });
       const reply = record("history", result);
       st.d = await snapshot(id);
-      lastSeen.set(id, baseMap(st.d));
+      await store.setSeen(id, baseMap(st.d));
       return {
         steps: typeof reply.steps === "number" ? reply.steps : n,
         ...(reply.items !== undefined && { items: historySteps(reply.items) }),
@@ -2924,7 +2972,7 @@ export const createSpriteStore = ({
       await commitState(st, AUTO_LABEL);
       const { id } = st.d.sprite;
       await link.request("backup", { path: absPath, sprite: id });
-      remember(absPath, await snapshot(id));
+      await store.setCheckpoint(absPath, await snapshot(id));
     };
 
     /** Palette and colour mode changes apply in Aseprite now, as their own undo step, then the draft re-reads. */
@@ -2945,7 +2993,7 @@ export const createSpriteStore = ({
       const { id } = st.d.sprite;
       await link.request(cmd, { ...args(st.d), label: what, sprite: id });
       st.d = await snapshot(id);
-      lastSeen.set(id, baseMap(st.d));
+      await store.setSeen(id, baseMap(st.d));
     };
 
     const setPalette = async (
@@ -2990,7 +3038,7 @@ export const createSpriteStore = ({
     }): Promise<ArtistChange[]> => {
       const { id } = st.d.sprite;
       const fresh = await snapshot(id);
-      const before = lastSeen.get(id) ?? new Map<CelKey, Uint8Array>();
+      const before = (await store.getSeen(id)) ?? new Map<CelKey, Uint8Array>();
       const after = baseMap(fresh);
       const { width: w, height: h } = fresh.sprite;
       const out: ArtistChange[] = [];
@@ -3011,7 +3059,7 @@ export const createSpriteStore = ({
           ),
         });
       }
-      lastSeen.set(id, after);
+      await store.setSeen(id, after);
       if (!pendingOf(st.d).dirty) {
         st.d = fresh;
       }
@@ -3033,7 +3081,7 @@ export const createSpriteStore = ({
         ...(o.discard === true && { discard: true }),
       });
       states.delete(id);
-      lastSeen.delete(id);
+      await store.deleteSeen(id);
       Object.defineProperty(st, "d", {
         get: () => {
           throw new Error(

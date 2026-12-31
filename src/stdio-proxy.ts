@@ -1,11 +1,7 @@
 // What MCP clients that launch a command (Claude Code, Cursor, ...) run: make sure the daemon is up,
-// then pipe stdio JSON-RPC to its /mcp?images=inline endpoint.
+// then pipe stdio JSON-RPC to its /mcp?images=inline endpoint. Event streams stay open beside other calls.
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 
 import { compareVersions } from "./link.ts";
 
@@ -103,37 +99,37 @@ export const ensureDaemon = async ({
   return started;
 };
 
-const streamKey = (id: string | number): string => `${typeof id}:${String(id)}`;
+interface JsonRpcMessage {
+  id?: unknown;
+  method?: unknown;
+  params?: unknown;
+  [key: string]: unknown;
+}
 
-const cancelRequestId = (msg: JSONRPCMessage): string | number | undefined => {
-  if (
-    !("method" in msg) ||
-    msg.method !== "notifications/cancelled" ||
-    !("params" in msg)
-  ) {
+const streamKey = (id: unknown): string => `${typeof id}:${String(id)}`;
+
+const hasId = (message: JsonRpcMessage): boolean =>
+  typeof message.id === "string" || typeof message.id === "number";
+
+const cancelRequestId = (message: JsonRpcMessage): unknown => {
+  if (message.method !== "notifications/cancelled") {
     return undefined;
   }
-  const params = msg.params as unknown;
-  if (typeof params !== "object" || params === null) {
+  if (typeof message.params !== "object" || message.params === null) {
     return undefined;
   }
-  const { requestId } = params as { requestId?: unknown };
+  const { requestId } = message.params as { requestId?: unknown };
   return typeof requestId === "string" || typeof requestId === "number"
     ? requestId
     : undefined;
 };
 
 const isEventsStreamRequest = (
-  msg: JSONRPCMessage
-): msg is JSONRPCMessage & {
+  message: JsonRpcMessage
+): message is JsonRpcMessage & {
   id: string | number;
   method: "events/stream";
-  params?: unknown;
-} =>
-  "method" in msg &&
-  msg.method === "events/stream" &&
-  "id" in msg &&
-  (typeof msg.id === "string" || typeof msg.id === "number");
+} => message.method === "events/stream" && hasId(message);
 
 const readSse = async (
   body: ReadableStream<Uint8Array>,
@@ -176,6 +172,10 @@ const readSse = async (
   }
 };
 
+const sendLocal = (message: unknown): void => {
+  process.stdout.write(`${JSON.stringify(message)}\n`);
+};
+
 export const runProxy = async ({
   port,
   version,
@@ -183,27 +183,72 @@ export const runProxy = async ({
   log,
 }: ProxyOptions): Promise<void> => {
   await ensureDaemon({ binPath, log, port, version });
-  const local = new StdioServerTransport();
-  const upstream = new StreamableHTTPClientTransport(
-    new URL(`${base(port)}/mcp?images=inline`)
-  );
   const eventStreams = new Map<string, AbortController>();
+  const url = `${base(port)}/mcp?images=inline`;
+
+  const forward = async (message: JsonRpcMessage): Promise<void> => {
+    try {
+      const response = await fetch(url, {
+        body: JSON.stringify(message),
+        headers: {
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+        },
+        method: "POST",
+      });
+      const type = (response.headers.get("content-type") ?? "").toLowerCase();
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        throw new Error(`HTTP ${response.status}${text ? `: ${text}` : ""}`);
+      }
+      if (type.includes("text/event-stream")) {
+        if (response.body) {
+          await readSse(response.body, (data) => {
+            try {
+              sendLocal(JSON.parse(data));
+            } catch (parseError) {
+              log?.("Daemon sent invalid SSE JSON:", errorMessage(parseError));
+            }
+            return Promise.resolve();
+          });
+        }
+        return;
+      }
+      const text = await response.text();
+      if (text.trim()) {
+        sendLocal(JSON.parse(text));
+      }
+    } catch (error) {
+      const reason = errorMessage(error);
+      log?.("Daemon request failed:", reason);
+      if (hasId(message) && message.method !== undefined) {
+        sendLocal({
+          error: {
+            code: -32_000,
+            message: `aseprite-mcp daemon unreachable: ${reason}`,
+          },
+          id: message.id,
+          jsonrpc: "2.0",
+        });
+      }
+      try {
+        await ensureDaemon({ binPath, log, port, version });
+      } catch (restartError) {
+        log?.(errorMessage(restartError));
+      }
+    }
+  };
 
   const openEventStream = async (
-    message: JSONRPCMessage & {
-      id: string | number;
-      method: "events/stream";
-      params?: unknown;
-    }
+    message: JsonRpcMessage & { id: string | number; method: "events/stream" }
   ): Promise<void> => {
     const { id } = message;
     const key = streamKey(id);
     const controller = new AbortController();
-    // A reused request id replaces its earlier stream instead of leaking it.
     eventStreams.get(key)?.abort();
     eventStreams.set(key, controller);
     try {
-      const response = await fetch(`${base(port)}/mcp?images=inline`, {
+      const response = await fetch(url, {
         body: JSON.stringify(message),
         headers: {
           accept: "application/json, text/event-stream",
@@ -221,21 +266,19 @@ export const runProxy = async ({
         if (!response.body) {
           return;
         }
-        await readSse(response.body, async (data) => {
-          let parsed: JSONRPCMessage;
+        await readSse(response.body, (data) => {
           try {
-            parsed = JSON.parse(data) as JSONRPCMessage;
+            sendLocal(JSON.parse(data));
           } catch (parseError) {
             log?.("Daemon sent invalid SSE JSON:", errorMessage(parseError));
-            return;
           }
-          await local.send(parsed);
+          return Promise.resolve();
         });
         return;
       }
       const text = await response.text();
       if (text.trim()) {
-        await local.send(JSON.parse(text) as JSONRPCMessage);
+        sendLocal(JSON.parse(text));
       }
     } catch (error) {
       if (
@@ -246,7 +289,7 @@ export const runProxy = async ({
       }
       const reason = errorMessage(error);
       log?.("Daemon request failed:", reason);
-      await local.send({
+      sendLocal({
         error: {
           code: -32_000,
           message: `aseprite-mcp daemon unreachable: ${reason}`,
@@ -266,51 +309,41 @@ export const runProxy = async ({
     }
   };
 
-  // The SDK transports take callback properties, not DOM events.
-  Object.assign(local, {
-    onmessage: async (msg: JSONRPCMessage) => {
-      const requestId = cancelRequestId(msg);
-      if (requestId !== undefined) {
-        const key = streamKey(requestId);
-        const controller = eventStreams.get(key);
-        if (controller) {
-          eventStreams.delete(key);
-          controller.abort();
-          return;
-        }
-      }
-      if (isEventsStreamRequest(msg)) {
-        void openEventStream(msg);
+  const onMessage = (message: JsonRpcMessage): void => {
+    const requestId = cancelRequestId(message);
+    if (requestId !== undefined) {
+      const key = streamKey(requestId);
+      const controller = eventStreams.get(key);
+      if (controller) {
+        eventStreams.delete(key);
+        controller.abort();
         return;
       }
-      try {
-        await upstream.send(msg);
-      } catch (error) {
-        const reason = errorMessage(error);
-        log?.("Daemon request failed:", reason);
-        if ("method" in msg && "id" in msg && msg.id !== undefined) {
-          await local.send({
-            error: {
-              code: -32_000,
-              message: `aseprite-mcp daemon unreachable: ${reason}`,
-            },
-            id: msg.id,
-            jsonrpc: "2.0",
-          });
-        }
+    }
+    if (isEventsStreamRequest(message)) {
+      void openEventStream(message);
+      return;
+    }
+    void forward(message);
+  };
+
+  let buffer = "";
+  process.stdin.setEncoding("utf-8");
+  process.stdin.on("data", (chunk: string) => {
+    buffer += chunk;
+    let newline = buffer.indexOf("\n");
+    while (newline >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (line.length > 0) {
         try {
-          await ensureDaemon({ binPath, log, port, version });
-        } catch (restartError) {
-          log?.(errorMessage(restartError));
+          onMessage(JSON.parse(line) as JsonRpcMessage);
+        } catch (error) {
+          log?.("Invalid stdin JSON:", errorMessage(error));
         }
       }
-    },
+      newline = buffer.indexOf("\n");
+    }
   });
-  Object.assign(upstream, {
-    onerror: (error: Error) => log?.("Daemon transport error:", error.message),
-    onmessage: (msg: JSONRPCMessage) => local.send(msg),
-  });
-  await upstream.start();
-  await local.start();
   process.stdin.on("end", () => process.exit(0));
 };

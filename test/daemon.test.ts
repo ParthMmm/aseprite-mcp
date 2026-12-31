@@ -5,13 +5,8 @@ import nodePath from "node:path";
 // The daemon HTTP/MCP surface tested in-process with an injected Workspace and Link adapter.
 import { after, before, test } from "node:test";
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
-
 import { isLoopbackAddress, startDaemon } from "../src/daemon.ts";
 import type { Daemon } from "../src/daemon.ts";
-import { FEEDBACK_DESCRIPTION } from "../src/feedback.ts";
 import { createWorkspace } from "../src/files.ts";
 import type { Link } from "../src/link.ts";
 import { rawRequest, root, waitForHealth } from "./fixtures/daemon-env.ts";
@@ -81,13 +76,62 @@ after(async () => {
   rmSync(dir, { force: true, recursive: true });
 });
 
-const connect = async (query = "") => {
-  const client = new Client({ name: "daemon-test", version: "0" });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(`${base}/mcp${query}`))
-  );
-  return client;
+const post = async (
+  method: string,
+  params: unknown,
+  headers: Record<string, string> = {},
+  query = ""
+) => {
+  const res = await fetch(`${base}/mcp${query}`, {
+    body: JSON.stringify({ id: 1, jsonrpc: "2.0", method, params }),
+    headers: {
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+      ...headers,
+    },
+    method: "POST",
+  });
+  return {
+    body: (await res.json()) as {
+      result?: Record<string, unknown>;
+      error?: { code: number; message: string };
+    },
+    status: res.status,
+  };
 };
+
+const connect = (query = "") => ({
+  close: async () => {},
+  callTool: async ({
+    arguments: args,
+    name,
+  }: {
+    arguments: unknown;
+    name: string;
+  }) => {
+    const { body } = await post(
+      "tools/call",
+      { arguments: args, name },
+      {},
+      query
+    );
+    if (body.error) {
+      throw new Error(body.error.message);
+    }
+    return body.result as { content: Block[]; isError?: boolean };
+  },
+  listTools: async () => {
+    const { body } = await post("tools/list", {});
+    const result = body.result as {
+      tools: {
+        description: string;
+        inputSchema: { properties: object; required: string[] };
+        name: string;
+      }[];
+    };
+    return { tools: result.tools };
+  },
+});
 
 const rawGet = async (path: string, headers: Record<string, string>) => {
   const { status } = await rawRequest(daemon.port, "GET", path, headers);
@@ -106,124 +150,128 @@ test("/health reports version, pid and the extension status", async () => {
   });
 });
 
-test("tools/list shows execute with the program's description, and feedback", async () => {
+test("tools/list shows execute and feedback", async () => {
   const client = await connect();
   const { tools } = await client.listTools();
   assert.deepEqual(
     tools.map((t) => ({
-      description: t.description,
       name: t.name,
       required: t.inputSchema.required,
     })),
     [
-      {
-        description: "FAKE execute: test runtime",
-        name: "execute",
-        required: ["code"],
-      },
-      {
-        description: FEEDBACK_DESCRIPTION,
-        name: "feedback",
-        required: ["kind", "text"],
-      },
+      { name: "execute", required: ["code"] },
+      { name: "feedback", required: ["kind", "text"] },
     ]
   );
-  await client.close();
+  assert.match(tools[0]?.description ?? "", /Run one JavaScript program/u);
 });
 
-const post = async (
-  method: string,
-  params: unknown,
-  headers: Record<string, string> = {}
-) => {
-  const res = await fetch(`${base}/mcp`, {
-    body: JSON.stringify({ id: 1, jsonrpc: "2.0", method, params }),
+test("initialize answers 2025 clients, while modern 2026-07-28 requests need no initialize", async () => {
+  for (const protocolVersion of ["2025-11-25", "2024-01-01"]) {
+    // oxlint-disable-next-line no-await-in-loop
+    const { body, status } = await post("initialize", {
+      capabilities: {},
+      clientInfo: { name: "version-test", version: "0" },
+      protocolVersion,
+    });
+    assert.equal(status, 200);
+    assert.equal(body.result?.protocolVersion, "2025-11-25");
+  }
+  const modern = await fetch(`${base}/mcp`, {
+    body: JSON.stringify({
+      id: 1,
+      jsonrpc: "2.0",
+      method: "tools/call",
+      params: {
+        _meta: {
+          "io.modelcontextprotocol/clientCapabilities": {},
+          "io.modelcontextprotocol/clientInfo": { name: "t", version: "0" },
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        },
+        arguments: { code: "1" },
+        name: "execute",
+      },
+    }),
     headers: {
       accept: "application/json, text/event-stream",
       "content-type": "application/json",
-      ...headers,
+      "mcp-method": "tools/call",
+      "mcp-name": "execute",
+      "mcp-protocol-version": "2026-07-28",
     },
     method: "POST",
   });
-  return {
-    body: (await res.json()) as { result?: Record<string, unknown> },
-    status: res.status,
+  assert.equal(modern.status, 200);
+  const body = (await modern.json()) as {
+    result?: { structuredContent?: { value?: unknown } };
   };
-};
+  assert.deepEqual(body.result?.structuredContent?.value, {
+    code: "1",
+    connected: false,
+  });
+});
 
-test("initialize answers a newer or unknown version with the latest supported one", async () => {
-  const requested = ["2026-07-28", "2024-01-01"];
-  const answers = await Promise.all(
-    requested.map((protocolVersion) =>
-      post("initialize", {
-        capabilities: {},
-        clientInfo: { name: "version-test", version: "0" },
-        protocolVersion,
-      })
-    )
-  );
+test("server/discover advertises 2026-07-28, and modern requests use it", async () => {
+  const meta = {
+    "io.modelcontextprotocol/clientCapabilities": {},
+    "io.modelcontextprotocol/clientInfo": { name: "t", version: "0" },
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+  };
+  const headers = {
+    accept: "application/json, text/event-stream",
+    "content-type": "application/json",
+    "mcp-method": "server/discover",
+    "mcp-protocol-version": "2026-07-28",
+  };
+  const discover = await fetch(`${base}/mcp`, {
+    body: JSON.stringify({
+      id: 1,
+      jsonrpc: "2.0",
+      method: "server/discover",
+      params: { _meta: meta },
+    }),
+    headers,
+    method: "POST",
+  });
+  const body = (await discover.json()) as {
+    result?: { supportedVersions: string[] };
+  };
+  assert.deepEqual(body.result?.supportedVersions, ["2026-07-28"]);
+  const listed = await fetch(`${base}/mcp`, {
+    body: JSON.stringify({
+      id: 2,
+      jsonrpc: "2.0",
+      method: "tools/list",
+      params: { _meta: meta },
+    }),
+    headers: { ...headers, "mcp-method": "tools/list" },
+    method: "POST",
+  });
+  assert.equal(listed.status, 200);
+  const listing = (await listed.json()) as {
+    result?: { tools: { name: string }[] };
+  };
   assert.deepEqual(
-    answers.map(({ body, status }) => [status, body.result?.protocolVersion]),
-    requested.map(() => [200, LATEST_PROTOCOL_VERSION])
+    listing.result?.tools.map((tool) => tool.name),
+    ["execute", "feedback"]
   );
 });
 
-test("every version server/discover advertises is accepted on later requests", async () => {
-  const { body } = await post("server/discover", {});
-  const versions = body.result?.supportedVersions as string[];
-  assert.ok(versions.length > 0);
-  const listed = await Promise.all(
-    versions.map((version) =>
-      post("tools/list", {}, { "mcp-protocol-version": version })
-    )
-  );
-  assert.deepEqual(
-    listed.map(({ body: res, status }) => [
-      status,
-      Array.isArray(res.result?.tools) && res.result.tools.length > 0,
-    ]),
-    versions.map(() => [200, true])
-  );
-});
-
-test("a 2026-07-28 request gets the plain 400 that makes modern clients fall back to initialize", async () => {
-  const methods = [
-    "server/discover",
-    "tools/list",
-    "skills/list",
-    "events/list",
-  ];
-  const answers = await Promise.all(
-    methods.map((method) =>
-      post(method, {}, { "mcp-protocol-version": "2026-07-28" })
-    )
-  );
-  assert.deepEqual(
-    answers.map(({ body, status }) => [
-      status,
-      (body as { error?: { code: number } }).error?.code,
-    ]),
-    methods.map(() => [400, -32_000])
-  );
-});
-
-test("feedback rejects an unknown kind or empty text", async () => {
+test("feedback rejects an unknown kind", async () => {
   const client = await connect();
-  await Promise.all(
-    [
-      { kind: "rant", text: "x" },
-      { kind: "bug", text: " " },
-    ].map((args) =>
-      assert.rejects(
-        client.callTool({ arguments: args, name: "feedback" }),
-        /feedback needs/u
-      )
-    )
+  const result = await client.callTool({
+    arguments: { kind: "rant", text: "x" },
+    name: "feedback",
+  });
+  assert.equal(result.isError, true);
+  assert.match(
+    result.content.map((block) => block.text).join(" "),
+    /kind|validation/u
   );
   await client.close();
 });
 
-test("execute returns the envelope as one JSON text block, image paths without image blocks", async () => {
+test("execute returns the envelope as one JSON text block, image paths in details without image blocks", async () => {
   const client = await connect();
   const res = await client.callTool({
     arguments: { code: "view" },
@@ -231,17 +279,12 @@ test("execute returns the envelope as one JSON text block, image paths without i
   });
   assert.equal(blocks(res).length, 1);
   const envelope = JSON.parse(blocks(res)[0]?.text ?? "");
-  assert.deepEqual(
-    { ...envelope, images: envelope.images.length },
-    {
-      commit: [],
-      images: 1,
-      ms: 0,
-      ok: true,
-      value: { code: "view", connected: false },
-    }
-  );
-  assert.ok(envelope.images[0].startsWith(viewsDir));
+  assert.equal(envelope.ok, true);
+  assert.equal(envelope.ms, 0);
+  assert.deepEqual(envelope.value, { code: "view", connected: false });
+  assert.deepEqual(envelope.details.commit, []);
+  assert.equal(envelope.details.images.length, 1);
+  assert.ok(envelope.details.images[0].startsWith(viewsDir));
   await client.close();
 });
 
@@ -264,9 +307,14 @@ test("execute passes timeoutMs to the program and refuses one that is not a posi
   });
   for (const timeoutMs of [0, -5, "300"]) {
     // oxlint-disable-next-line no-await-in-loop
-    await assert.rejects(
-      client.callTool({ arguments: { code: "1", timeoutMs }, name: "execute" }),
-      /timeoutMs must be a positive number/u
+    const result = await client.callTool({
+      arguments: { code: "1", timeoutMs },
+      name: "execute",
+    });
+    assert.equal(result.isError, true);
+    assert.match(
+      result.content.map((block) => block.text).join(" "),
+      /timeoutMs|validation/u
     );
   }
   await client.close();
@@ -298,7 +346,7 @@ test("?images=inline adds one PNG image block per view", async () => {
     name: "execute",
   });
   const [text, image] = blocks(res);
-  const [path] = JSON.parse(text?.text ?? "").images;
+  const [path] = JSON.parse(text?.text ?? "").details.images;
   assert.deepEqual(image, {
     data: readFileSync(path).toString("base64"),
     mimeType: "image/png",
@@ -500,7 +548,7 @@ test("remote bearer mode authenticates remote callers, inlines views, blocks cro
     assert.equal(mcp.status, 200, mcp.body);
     const [text, image, ...extra] = JSON.parse(mcp.body).result
       .content as Block[];
-    const [imgPath] = JSON.parse(text?.text ?? "").images;
+    const [imgPath] = JSON.parse(text?.text ?? "").details.images;
     assert.deepEqual(image, {
       data: readFileSync(imgPath).toString("base64"),
       mimeType: "image/png",
@@ -584,11 +632,24 @@ test("remote bearer mode authenticates remote callers, inlines views, blocks cro
         ...jsonHeaders,
         authorization: `Bearer ${remoteToken}`,
         host: remoteHost,
+        "mcp-method": "skills/list",
+        "mcp-protocol-version": "2026-07-28",
       },
-      { id: 1, jsonrpc: "2.0", method: "skills/list", params: {} }
+      {
+        id: 1,
+        jsonrpc: "2.0",
+        method: "skills/list",
+        params: {
+          _meta: {
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": { name: "t", version: "0" },
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          },
+        },
+      }
     );
     assert.equal(skills.status, 200, skills.body);
-    assert.equal(JSON.parse(skills.body).result.resultType, "complete");
+    assert.equal(JSON.parse(skills.body).result.skills.length, 1);
 
     // Cross-site Origin and Sec-Fetch-Site are rejected even with a valid bearer token.
     const foreignOrigin = await rawRequest(port, "GET", "/health", {

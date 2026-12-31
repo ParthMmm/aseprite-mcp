@@ -26,6 +26,7 @@
   "files": [
     "bin",
     "src",
+    "skill",
     "README.md",
     "CHANGELOG.md",
     "DISCLAIMER.md",
@@ -43,7 +44,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "codemode-kit": "github:ParthMmm/codemode-kit#e869f4c631f45ceb99b6bcfebff704990015c04a",
     "psychoscript": "0.21.0",
     "ws": "^8.21.0"
   },
