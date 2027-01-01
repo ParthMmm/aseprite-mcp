@@ -23,8 +23,10 @@ local function same(a, b, where)
   for k in pairs(b) do check(a[k] ~= nil, where .. "." .. tostring(k) .. " only on the right") end
 end
 
+-- Without the change number, which an undo does not bring back.
 local function snap(ref)
   local result, blobs = call("snapshot", { sprite = ref })
+  result.sprite.change = nil
   return { result = result, blobs = blobs }
 end
 
@@ -84,7 +86,7 @@ case("commit writes pixels as one trimmed cel", function()
     sprite = id, label = "dots", ops = {},
     writes = { { layer = "Layer 1", frame = 0, base = base and 0 or nil, next = base and 1 or 0 } },
   }, base and { base, next } or { next })
-  same(r, { applied = true, label = "dots", cels = 1 }, "reply")
+  same(r, { applied = true, label = "dots", cels = 1, change = r.change }, "reply")
   check(celBytes(snap(id), "Layer 1", 0) == next, "snapshot returns the written canvas")
   local b = app.activeSprite.layers[1]:cel(1).bounds
   check(b.x == 1 and b.y == 1 and b.width == 2 and b.height == 2, "cel trimmed to content")
@@ -1115,6 +1117,197 @@ case("commit sets tag colour, repeats, rename and remove, layer lock and user da
   check(snap(id).result.layers[1].color == nil, "#00000000 clears the colour")
 end)
 
+local function changeOf(id)
+  return call("snapshot", { sprite = id }).sprite.change
+end
+
+case("every change gives the sprite a new change number; reading, hiding and locking do not", function()
+  local id = call("new_sprite", { width = 4, height = 1, colorMode = "indexed" }).spriteId
+  local sprite = app.activeSprite
+  local layer = sprite.layers[1]
+  call("palette", { sprite = id, colors = { "#00000000", "#ff0000ff", "#00ff00ff" } })
+  call("commit", { sprite = id, label = "seed", ops = {}, writes = { { layer = "Layer 1", frame = 0, next = 0 } } },
+    { "\1\2\0\0" })
+  local cel = layer:cel(1)
+  local changes = {
+    stroke = function() app.useTool { tool = "pencil", color = Color(1), points = { Point(3, 0) } } end,
+    swatch = function()
+      local p = Palette(sprite.palettes[1])
+      p:setColor(2, Color { r = 0, g = 0, b = 255, a = 255 })
+      sprite:setPalette(p)
+    end,
+    ["transparent index"] = function() sprite.transparentColor = 2 end,
+    ["new layer"] = function() sprite:newLayer() end,
+    ["layer name"] = function() layer.name = "ink" end,
+    ["layer opacity"] = function() layer.opacity = 90 end,
+    ["layer order"] = function() layer.stackIndex = #sprite.layers end,
+    ["new frame"] = function() sprite:newEmptyFrame(2) end,
+    duration = function() sprite.frames[1].duration = 0.5 end,
+    ["cel place"] = function() cel.position = Point(-1, 0) end,
+    ["cel opacity"] = function() cel.opacity = 80 end,
+    tag = function() sprite:newTag(1, 1) end,
+    slice = function() sprite:newSlice(Rectangle(0, 0, 1, 1)) end,
+    tileset = function() app.command.NewLayer { tilemap = true, gridBounds = Rectangle(0, 0, 1, 1) } end,
+    size = function() sprite:crop(0, 0, 3, 1) end,
+    mode = function() app.command.ChangePixelFormat { ui = false, format = "rgb" } end,
+    undo = function() app.undo() end,
+    redo = function() app.redo() end,
+  }
+  for _, what in ipairs({
+    "stroke", "swatch", "transparent index", "new layer", "layer name", "layer opacity", "layer order", "new frame",
+    "duration", "cel place", "cel opacity", "tag", "slice", "tileset", "size", "mode", "undo", "redo",
+  }) do
+    local before = changeOf(id)
+    app.activeSprite = sprite
+    app.activeLayer = layer
+    changes[what]()
+    check(changeOf(id) ~= before, what .. " keeps the number")
+    before = changeOf(id)
+    check(changeOf(id) == before, "reading after " .. what .. " changes the number")
+  end
+  local before = changeOf(id)
+  layer.isVisible = false
+  layer.isEditable = false
+  call("backup", { sprite = id, path = app.fs.joinPath(dir, "number.aseprite") })
+  check(changeOf(id) == before, "hiding, locking and a backup keep the number")
+end)
+
+case("a change worked out on an old state is refused whole: no undo step, redo kept; with the number it is one step", function()
+  local id = call("new_sprite", { width = 4, height = 1 }).spriteId
+  local sprite = app.activeSprite
+  dot(id, 0, "first")
+  local old = changeOf(id)
+  artistStroke(sprite, 3)
+  dot(id, 1, "second")
+  app.undo()
+  local before, history = snap(id), sprite.undoHistory
+  local undo, redo = history.undoSteps, history.redoSteps
+  check(redo == 1, "one step to redo")
+  local requests = {
+    { "commit", { label = "crop", ops = { { op = "canvas.resize", width = 2, height = 1, x = 0, y = 0 } }, writes = {} } },
+    { "palette", { colors = { "#000000ff" } } },
+    { "palette", { from = "art", max = 4 } },
+    { "color_mode", { mode = "gray" } },
+  }
+  for _, request in ipairs(requests) do
+    local cmd, args = request[1], request[2]
+    args.sprite, args.change = id, old
+    same(call(cmd, args), { applied = false, reason = "stale", change = changeOf(id) }, cmd .. " reply")
+    same(snap(id), before, cmd .. " changes nothing")
+    check(history.undoSteps == undo and history.redoSteps == redo, cmd .. " keeps the undo and redo steps")
+  end
+  call("history", { sprite = id, action = "redo" })
+  for _, request in ipairs(requests) do
+    local cmd, args = request[1], request[2]
+    local now, steps = snap(id), history.undoSteps
+    args.change = changeOf(id)
+    local r = call(cmd, args)
+    check(r.reason == nil, cmd .. " goes in: " .. tostring(r.message))
+    check(r.change == nil or r.change == changeOf(id), "the reply carries the new number")
+    check(history.undoSteps == steps + 1, cmd .. " is one undo step")
+    app.undo()
+    same(snap(id), now, "one undo takes back " .. cmd)
+    app.redo()
+  end
+  local steps = history.undoSteps
+  call("color_mode", { sprite = id, mode = "gray", change = changeOf(id) })
+  check(history.undoSteps == steps, "a mode the sprite has adds no undo step")
+end)
+
+case("an error inside a commit rolls back everything and keeps the redo steps and the number", function()
+  local id = call("new_sprite", { width = 4, height = 1 }).spriteId
+  local history = app.activeSprite.undoHistory
+  dot(id, 0, "first")
+  dot(id, 1, "second")
+  app.undo()
+  local before, number = snap(id), changeOf(id)
+  local r = call("commit", { sprite = id, change = number, label = "bad", writes = {}, ops = {
+    { op = "palette.append", colors = { "#123456ff" } }, { op = "canvas.resize", width = 2, height = 1, x = 0, y = 0 },
+    { op = "layer.remove", path = "missing" },
+  } })
+  check(r.reason == "structure", "refused")
+  same(snap(id), before, "rolled back")
+  check(history.undoSteps == 1 and history.redoSteps == 1, "undo and redo steps kept")
+  check(changeOf(id) == number, "the same number")
+end)
+
+case("a cel past the canvas edge comes whole with the snapshot; a crop cuts it, growing shows it", function()
+  local id = call("new_sprite", { width = 4, height = 1 }).spriteId
+  local sprite = app.activeSprite
+  local img = Image(4, 1)
+  img.bytes = rgbaCanvas(4, 1, { { 0, 0, RED }, { 3, 0, BLUE } })
+  sprite:newCel(sprite.layers[1], 1, img, Point(2, 0))
+  local s = snap(id)
+  same(s.result.cels[1].over.rect, { 2, 0, 4, 1 }, "its place")
+  check(s.blobs[s.result.cels[1].over.blob + 1] == img.bytes, "its whole image")
+  call("commit", { sprite = id, label = "grow", writes = {}, ops = { { op = "canvas.resize", width = 8, height = 1, x = 0, y = 0 } } })
+  s = snap(id)
+  check(s.result.cels[1].over == nil, "inside the canvas now")
+  check(celBytes(s, "Layer 1", 0) == rgbaCanvas(8, 1, { { 2, 0, RED }, { 5, 0, BLUE } }), "the hidden pixel shows")
+end)
+
+case("canvas.resize keeps linked cels linked and a background layer full", function()
+  local id = call("new_sprite", { width = 4, height = 1 }).spriteId
+  local sprite = app.activeSprite
+  local layer = sprite.layers[1]
+  dot(id, 1, "px")
+  sprite:newEmptyFrame(2)
+  app.range.layers = { layer }
+  app.range.frames = { sprite.frames[1], sprite.frames[2] }
+  app.command.LinkCels()
+  check(layer:cel(2).image.id == layer:cel(1).image.id, "setup: linked")
+  local ground = sprite:newLayer()
+  ground.name = "ground"
+  local img = Image(sprite.spec)
+  img:clear(Color { r = 0, g = 0, b = 255, a = 255 })
+  sprite:newCel(ground, 1, img, Point(0, 0))
+  app.activeLayer = ground
+  app.command.BackgroundFromLayer()
+  local path = ground.name
+  for _, size in ipairs({ { 2, -1 }, { 5, 0 } }) do
+    local w, x = size[1], size[2]
+    local r = call("commit", { sprite = id, label = "size", writes = {}, ops = {
+      { op = "canvas.resize", width = w, height = 1, x = x, y = 0 },
+    } })
+    check(r.applied, "applied: " .. tostring(r.message))
+    local s = snap(id)
+    for f = 0, 1 do
+      check(celBytes(s, "Layer 1", f) == rgbaCanvas(w, 1, { { 0, 0, RED } }), "the linked pixel on frame " .. f)
+    end
+    check(layer:cel(2).image.id == layer:cel(1).image.id, "still linked")
+    check(ground.isBackground, "still a background layer")
+    local b = ground:cel(1).bounds
+    check(b.x == 0 and b.y == 0 and b.width == w and b.height == 1, "the background fills the canvas")
+    check(celBytes(s, path, 0):sub(1, 4) == string.char(table.unpack(BLUE)), "its pixels stay")
+  end
+end)
+
+-- Seconds on a big sprite: 20 frames of 512x512, each with its own pixels.
+local function timing()
+  local id = call("new_sprite", { width = 512, height = 512 }).spriteId
+  local writes, blobs, durations = {}, {}, {}
+  for f = 1, 20 do
+    writes[f] = { layer = "Layer 1", frame = f - 1, next = f - 1 }
+    blobs[f] = string.rep(string.char(f, 2, 3, 255), 512 * 512)
+    durations[f] = 100
+  end
+  local old = changeOf(id)
+  call("commit", { sprite = id, label = "fill", ops = { { op = "frames.set", count = 20, durations = durations } }, writes = writes }, blobs)
+  local out = {}
+  local function time(name, fn)
+    local t = os.clock()
+    fn()
+    out[name] = os.clock() - t
+  end
+  local change = changeOf(id)
+  local crop = { { op = "canvas.resize", width = 256, height = 256, x = 0, y = 0 } }
+  time("snapshot", function() changeOf(id) end)
+  time("refused", function() call("commit", { sprite = id, change = old, label = "crop", ops = crop, writes = {} }) end)
+  time("crop", function() call("commit", { sprite = id, change = change, label = "crop", ops = crop, writes = {} }) end)
+  app.activeSprite:close()
+  return out
+end
+
 -- Aseprite's render order for cel z-index and cel opacity, one 1x1 pixel per scenario: four half-alpha layers
 -- (L2 and L3 inside group G when spec.group), compared with the daemon's composite in Node.
 local ZORDER = {
@@ -1191,5 +1384,6 @@ out:write(wire.encode({
   hmacLongKey = sha256.hmacHex(string.rep("k", 100), "server|b|a"),
   blend = blendFixture(),
   zorder = zorderFixture(),
+  timing = timing(),
 }))
 out:close()

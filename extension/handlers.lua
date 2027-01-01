@@ -1,8 +1,9 @@
 -- The commands the daemon sends. Pixels cross only as Image.bytes strings: full-canvas, in the sprite's mode.
 
-local M = { VERSION = "0.6.0" }
+local M = { VERSION = "0.7.0" }
 
 local STRUCTURE = "\0structure:"
+local STALE = "\0stale"
 
 local function structure(msg)
   error(STRUCTURE .. msg, 0)
@@ -29,6 +30,15 @@ end
 local ledgers = {}
 local agentLabel
 
+-- ledgers[id].change is the sprite's change number: a new one with every undo step, undo and redo, whoever made it.
+-- Changes without an undo step do not count: hiding or locking a layer, which loses no work, and another script's
+-- putPixel. Numbers start at the clock, so one from before a restart never matches.
+local lastChange = os.time() * 1000
+local function nextChange()
+  lastChange = lastChange + 1
+  return lastChange
+end
+
 local function dropOldest(steps, n)
   if n <= 0 then return steps end
   local kept = {}
@@ -51,10 +61,11 @@ local function reconcile(ledger, sprite)
 end
 
 local function watch(sprite, id)
-  local ledger = { steps = {}, top = 0 }
+  local ledger = { steps = {}, top = 0, change = nextChange() }
   ledgers[id] = ledger
   reconcile(ledger, sprite)
   sprite.events:on("change", function(ev)
+    ledger.change = nextChange()
     local top = sprite.undoHistory.undoSteps
     if not ev.fromUndo then
       local steps = dropOldest(ledger.steps, ledger.top + 1 - top)
@@ -76,6 +87,16 @@ local function spriteId(sprite)
   registry[#registry + 1] = { sprite = sprite, id = id }
   watch(sprite, id)
   return id
+end
+
+local function changeOf(sprite)
+  return ledgers[spriteId(sprite)].change
+end
+
+-- The first step inside every transaction: args.change is the number of the state the daemon worked its change out
+-- on. Older daemons send none.
+local function checkChange(sprite, args)
+  if args.change ~= nil and args.change ~= changeOf(sprite) then fail(STALE) end
 end
 
 local function openSprites()
@@ -377,7 +398,7 @@ function handlers.snapshot(args)
   local sprite = resolve(args.sprite)
   local info = {
     id = spriteId(sprite), name = nameOf(sprite), width = sprite.width, height = sprite.height,
-    colorMode = modeOf(sprite), transparentIndex = sprite.transparentColor,
+    colorMode = modeOf(sprite), transparentIndex = sprite.transparentColor, change = changeOf(sprite),
   }
   info.path = fileOf(sprite)
 
@@ -448,6 +469,12 @@ function handlers.snapshot(args)
           if count[id] > 1 then c.link = first[id] end
           if cel.opacity ~= 255 then c.opacity = cel.opacity end
           if cel.zIndex ~= 0 then c.z = cel.zIndex end
+          -- The whole image of a cel that reaches past the canvas: a crop or a write cuts what lies there.
+          local b = cel.bounds
+          if b.x < 0 or b.y < 0 or b.x + b.width > sprite.width or b.y + b.height > sprite.height then
+            blobs[#blobs + 1] = cel.image.bytes
+            c.over = { rect = { b.x, b.y, b.width, b.height }, blob = #blobs - 1 }
+          end
           putUserData(c, cel)
           cels[#cels + 1] = c
         end
@@ -593,8 +620,13 @@ function handlers.palette(args)
   if args.from == "art" then
     if sprite.colorMode ~= ColorMode.RGB then fail("A palette from the art needs an RGB sprite.") end
     local max = math.tointeger(args.max) or 256
-    withActive(sprite, function() app.command.ColorQuantization { ui = false, maxColors = max, withAlpha = true } end)
-    return { palette = paletteOf(sprite) }
+    withActive(sprite, function()
+      app.transaction("MCP: palette", function()
+        checkChange(sprite, args)
+        app.command.ColorQuantization { ui = false, maxColors = max, withAlpha = true }
+      end)
+    end)
+    return { palette = paletteOf(sprite), change = changeOf(sprite) }
   end
   local colors = args.colors
   if type(colors) ~= "table" or #colors < 1 or #colors > 256 then fail("palette needs 1 to 256 colours.") end
@@ -606,13 +638,14 @@ function handlers.palette(args)
   end
   withActive(sprite, function()
     app.transaction("MCP: palette", function()
+      checkChange(sprite, args)
       local p = Palette(#parsed)
       for i, c in ipairs(parsed) do p:setColor(i - 1, c) end
       sprite:setPalette(p)
       if type(args.remap) == "table" and sprite.colorMode == ColorMode.INDEXED then remapCels(sprite, args.remap) end
     end)
   end)
-  return { palette = paletteOf(sprite) }
+  return { palette = paletteOf(sprite), change = changeOf(sprite) }
 end
 
 local DITHERS = { none = "none", ordered = "ordered", error = "error-diffusion" }
@@ -624,11 +657,16 @@ function handlers.color_mode(args)
   local dither = DITHERS[args.dither or "none"] or fail("Unknown dither '" .. tostring(args.dither) .. "'.")
   if modeOf(sprite) ~= args.mode then
     withActive(sprite, function()
-      app.command.ChangePixelFormat { ui = false, format = args.mode, dithering = dither }
+      app.transaction("MCP: colour mode", function()
+        checkChange(sprite, args)
+        app.command.ChangePixelFormat { ui = false, format = args.mode, dithering = dither }
+      end)
     end)
+  else
+    checkChange(sprite, args)
   end
   if modeOf(sprite) ~= args.mode then fail("Aseprite did not change the colour mode to " .. args.mode .. ".") end
-  return { colorMode = modeOf(sprite) }
+  return { colorMode = modeOf(sprite), change = changeOf(sprite) }
 end
 
 local ops = {}
@@ -998,7 +1036,7 @@ function handlers.commit(args, blobs)
     conflicts[#conflicts + 1] = entry
   end
 
-  -- An op's checks name the cels it deletes; each must still hold the pixels the daemon saw.
+  -- From older daemons: an op's checks name the cels it deletes; each must still hold the pixels they saw.
   local function checkDrops(op)
     if op.checks == nil then return end
     local blank = blankBytes(sprite)
@@ -1017,6 +1055,7 @@ function handlers.commit(args, blobs)
     withActive(sprite, function() ok, err = pcall(app.transaction, "MCP: " .. tostring(args.label), fn) end)
   end
   transaction(function()
+    checkChange(sprite, args)
     for _, op in ipairs(args.ops or {}) do
       local apply = ops[op.op] or structure("unknown op '" .. tostring(op.op) .. "'")
       checkDrops(op)
@@ -1069,7 +1108,7 @@ function handlers.commit(args, blobs)
 
   if ok then
     local maps = args.tiles and args.tiles.maps or {}
-    return { applied = true, label = args.label, cels = #writes + #maps }
+    return { applied = true, label = args.label, cels = #writes + #maps, change = changeOf(sprite) }
   end
   if conflict then return { applied = false, reason = "conflict", conflicts = conflict.conflicts }, conflict.current end
   if type(err) == "string" and err:sub(1, #STRUCTURE) == STRUCTURE then
@@ -1086,6 +1125,7 @@ function M.handle(cmd, args, blobs)
   agentLabel = (args and args.label) or cmd
   local ok, result, out = pcall(h, args or {}, blobs or {})
   agentLabel = nil
+  if result == STALE then return { applied = false, reason = "stale", change = changeOf(resolve(args.sprite)) }, {} end
   if not ok then error(result, 0) end
   return result, out or {}
 end

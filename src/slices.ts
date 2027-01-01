@@ -194,7 +194,7 @@ export const moveSlices = (
 
 const FIELDS = ["name", "bounds", "center", "pivot", "color", "data"] as const;
 
-const same = (a: Slice, b: Slice): boolean =>
+export const sameSlice = (a: Slice, b: Slice): boolean =>
   FIELDS.every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
 
 /** The op that turns `was` into `now`, or null when nothing changed. */
@@ -208,7 +208,7 @@ export const slicesOp = (
   // Aseprite puts each new slice first, so create the draft's last one first to end in the draft's order.
   for (const s of now.toReversed()) {
     const base = was.find((b) => b.name === s.from);
-    if (base && same(base, s)) {
+    if (base && sameSlice(base, s)) {
       continue;
     }
     set.push({ ...plain(s), ...(s.from !== null && { from: s.from }) });

@@ -3,6 +3,11 @@
 ## Unreleased
 
 - psychoscript `0.20.0` to `0.21.0`. Programs gain `AbortController`, `AbortSignal` and `DOMException`, and values may nest 256 levels deep between a program and the server (32 before).
+- A commit no longer removes or changes what the artist did while the agent's program ran. A crop, the removal of a layer, group or frame, `setPalette`, `setColorMode`, or a layer, tag, slice, tile, cel property or frame duration edit that would undo such work stops, changes nothing and names it; before, most of these went through without a word. Edits that do not touch the artist's work go in as before.
+- Indexed sprites: a commit that meets a new palette color keeps both sides' colors. Before, it could write the agent's pixels with the wrong index.
+- Breaking: removing a frame the artist drew on meanwhile now stops the commit. Before, the frame went and the pixels counted in `lost`.
+- After a stopped commit, `sprite()` in the same program drops the uncommitted edits and shows the sprite as it is now. A commit whose pixels all lost to the artist's now reports `lost`.
+- Aseprite extension `0.7.0`: a change number per sprite, which the extension compares inside Aseprite's transaction. Older extensions still work; with them the daemon checks just before the commit, and what the artist does in the moment between can still be lost.
 
 ## 0.5.2 - 2026-12-19
 

@@ -60,7 +60,7 @@ Rules:
 - view() returns the path of a PNG; open it to look. critique: colour, values, silhouette.
 - Warnings name drawing calls that dropped pixels off the canvas; move the art or s.resize().
 - Unknown option keys throw.
-- If the artist drew on your cels too, edits merge (artist wins overlaps); the commit reports merged and lost.
+- Edits merge with the artist's, who wins overlaps; an edit that would undo their work stops. help("conflicts")
 
 Example:
 const s = await sprite({ new: [32, 32] })
@@ -132,10 +132,20 @@ export const TOPICS: Record<HelpTopic, string> = {
 - If the artist changed a cel you also changed, the two edits are merged: your pixels where only you changed
   them, the artist's elsewhere; where both changed the same pixel, the artist wins. The commit entry reports
   merged (cels) and lost (your pixels the artist overrode). The merge retries at most 3 times.
-- If the artist drew on a frame your program removes (frame(i, { remove }), moveTo, or setFrames with fewer
-  frames), the commit still removes it. With extension 0.4.0 it adds the artist's changed pixels there to lost;
-  older extensions drop them without counting.
-- If the artist removed or renamed a layer you write to, the commit fails with a message; call sprite() again.
+- New colours from both sides on an indexed sprite go into the palette together, and your pixels get their indexes
+  worked out again.
+- An edit that would undo what someone else did since you read the sprite stops and changes nothing: a crop that
+  cuts their new pixels; removing a layer, group or frame that they drew on or added to; setPalette over a swatch
+  they changed; setPalette or setColorMode that gives their new pixels or tiles another colour; or setting the same
+  tag, slice, tile, opacity or duration as they did. It also stops when a layer or frame you draw on is gone or
+  renamed, or when they changed the canvas size or colour mode under your drawing. Edits that do not touch their
+  work go in.
+- The error names what changed. Call sprite() again, in this program or the next: it drops your uncommitted edits
+  to that sprite and shows it as it is now. Then make the change again. Edits that setPalette or setColorMode
+  committed before they stopped stay in.
+- With an extension older than 0.7.0 the check runs just before the commit, not inside it, and only for resize,
+  removals, setFrames, setPalette, setColorMode and commits on indexed sprites. What the artist does in the moment
+  between, and pixels they moved past the canvas edge, can still be lost. Update the extension to close that gap.
 - s.changes() lists what the artist drew since you last looked (layer, frame, rect, palette, rows).
   The first call on a sprite compares against the state your first sprite() call saw.
   undo, redo, setPalette and setColorMode re-read the sprite, so changes() then misses artist edits made
@@ -456,7 +466,8 @@ export const TOPICS: Record<HelpTopic, string> = {
   each pixel becomes the nearest palette entry, so set the palette first. dither: "ordered" or "error" dithers.
   "gray" and "rgb" work the same way. Use the returned handle: it has the new colorMode.
 - setPalette and setColorMode act at once: pending edits commit first, the change is its own undo step, and
-  later edits go into the usual program commit. They need extension 0.4.0.
+  later edits go into the usual program commit. They need extension 0.4.0. They stop when they would undo a swatch
+  or recolour pixels that the artist changed since you read the sprite (help("conflicts")).
 - s.quantize(colors) snaps every visible pixel to the nearest colour by OKLab distance, on all layers and
   frames; { layer: "body" } limits it to one layer or group. colors is a list or a palette from palette(name).
   It returns { pixels, cels, offColors, off }: off lists up to 32 colours that were not in the palette, most
@@ -513,7 +524,7 @@ export const TOPICS: Record<HelpTopic, string> = {
   so after an offset that is not a multiple of the tile size the cel keeps its own grid: cell (0, 0) is still the
   cell that holds pixel (0, 0).
 - If the artist changes a tile or a tilemap cel that this program also changed, the commit fails and changes
-  nothing; run the program again.
+  nothing; call sprite() again.
 - Not supported: tileset names and user data, giving a new layer another layer's tileset, linking tilemap cels,
   and s.restore() of a tilemap layer that changed (it throws; place the tiles again).`,
 

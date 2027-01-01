@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { createSpriteStore } from "../src/session.ts";
+import type { SpriteDraft } from "../src/session.ts";
 import { toRgba } from "../src/wire.ts";
 import { createFakeLink, pixel } from "./fake-link.ts";
 import type { FakeLink } from "./fake-link.ts";
@@ -656,45 +657,27 @@ test("flatten blends layers inside groups straight onto the layers below the gro
   assert.deepEqual([...d.flatten(0).data], R);
 });
 
-test("artist edits on frames the commit removes or moves count as lost", async () => {
+test("artist edits on frames a commit removes, moves or cuts off stop it", async () => {
   const { link, store } = setup();
-  const s = store.openSession();
-  const d = await s.open({ new: [2, 1] });
-  d.setFrames(3, 100);
-  d.writable("Layer 1", 1).set(R, 0);
-  await d.commit("seed");
-
-  const paintDuringCommit = (frame: number) => {
-    let done = false;
-    link.beforeRequest = (cmd) => {
-      if (cmd === "commit" && !done) {
-        done = true;
-        link.artist(d.id, "Layer 1", frame, (bytes) => {
-          bytes.set(G, 0);
-          bytes.set(G, 4);
-        });
-      }
-    };
-  };
-
-  paintDuringCommit(1);
-  d.frame(1, { remove: true });
-  const removed = await d.commit("remove");
-  assert.equal(removed.lost, 2);
-  assert.equal(link.sprite(d.id).state.frames.length, 2);
-
-  // An empty cel the artist paints on is checked too.
-  paintDuringCommit(0);
-  d.frame(0, { moveTo: 1 });
-  const moved = await d.commit("move");
-  assert.equal(moved.lost, 2);
-
-  paintDuringCommit(1);
-  d.setFrames(1);
-  const cut = await d.commit("cut");
-  assert.equal(cut.lost, 2);
-  assert.equal(link.sprite(d.id).state.frames.length, 1);
-  link.beforeRequest = null;
+  const edits: [number, (d: SpriteDraft) => void][] = [
+    [1, (d) => d.frame(1, { remove: true })],
+    [0, (d) => d.frame(0, { moveTo: 1 })],
+    [2, (d) => d.setFrames(1)],
+  ];
+  await Promise.all(
+    edits.map(async ([frame, edit]) => {
+      const d = await store.openSession().open({ new: [2, 1] });
+      d.setFrames(3, 100);
+      await d.commit("seed");
+      edit(d);
+      link.artist(d.id, "Layer 1", frame, (bytes) => bytes.fill(255));
+      await assert.rejects(
+        d.commit("edit"),
+        new RegExp(`2 new pixels on 'Layer 1' frame ${frame}`, "u")
+      );
+      assert.equal(link.sprite(d.id).state.frames.length, 3);
+    })
+  );
 });
 
 test("discarded() counts staged structure changes", async () => {

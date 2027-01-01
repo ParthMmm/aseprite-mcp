@@ -55,6 +55,8 @@ interface LuaResult {
   cases: { name: string; ok: boolean; error?: string }[];
   blend?: BlendFixture;
   zorder?: ZorderFixture;
+  /** Seconds per step on a big sprite. */
+  timing?: Record<string, number>;
   [key: string]: unknown;
 }
 
@@ -215,6 +217,11 @@ describe("extension handlers in Aseprite", { skip }, () => {
       assert.deepEqual([...d.flatten(0).data], rgba, spec.name);
     };
     await Promise.all(f.cases.map(check));
+  });
+
+  test("refusing an old change number takes no time, also on a big sprite", (t) => {
+    t.diagnostic(JSON.stringify(result.timing));
+    assert.ok((result.timing?.refused ?? 1) < 0.05);
   });
 
   test("Node decodes the binary frame Lua encoded", () => {
