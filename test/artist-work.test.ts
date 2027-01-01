@@ -1202,6 +1202,27 @@ for (const extension of ["0.7.0", "0.6.0"]) {
     assert.deepEqual(session.notes, []);
   });
 
+  test(`what a new frame holds on a background layer is nobody's edit (extension ${extension})`, async () => {
+    const { d, now, session } = await withBackground(extension);
+    d.frame(1, { insert: 1 });
+    d.writable("Layer 1", 1).set(G, 0);
+    landed(await d.commit("insert and draw"));
+    // The new frame is a copy of the last one.
+    d.setFrames(3);
+    await d.commit("add");
+    d.writable("Layer 1", 2).set(G, 4);
+    landed(await d.commit("draw"));
+    assert.deepEqual(
+      [0, 1].flatMap((x) => [1, 2].map((f) => at(now(), x, `Layer 1@${f}`))),
+      [G, G, K, G]
+    );
+    crop(d);
+    await d.commit("crop");
+    d.setFrames(1);
+    await d.commit("one");
+    assert.deepEqual([now().frames.length, session.notes], [1, []]);
+  });
+
   for (const mode of ["rgb", "indexed"] as const) {
     test(`a stroke on a transparent part of a background layer wins (${mode}, extension ${extension})`, async () => {
       const { d, link, now, session } = await open(extension);

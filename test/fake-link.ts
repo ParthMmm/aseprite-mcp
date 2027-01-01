@@ -322,9 +322,26 @@ const shiftFrames = (s: State, to: (f: number) => number | null): void => {
 };
 
 // Aseprite's tag rules, one frame at a time (see the frames.insert case in aseprite-handlers.lua).
+/**
+ * Aseprite fills what a larger canvas or a new frame adds to a background layer; here in opaque black, or the last
+ * swatch.
+ */
+const fillBackground = (raw: Uint8Array, s: State): void => {
+  const rgba = toRgba(raw, s.colorMode, s.palette, s.transparentIndex);
+  for (let i = 3; i < rgba.length; i += 4) {
+    rgba[i] = 255;
+  }
+  raw.set(fromRgba(rgba, s.colorMode, s.palette, s.transparentIndex).bytes);
+};
+
 const insertFrame = (s: State, at: number, duration: number): void => {
   shiftFrames(s, (f) => (f >= at ? f + 1 : f));
   s.frames.splice(at, 0, { duration });
+  for (const l of s.layers.filter((x) => x.background)) {
+    const raw = blankRaw(s);
+    fillBackground(raw, s);
+    s.cels.set(`${l.path}@${at}`, raw);
+  }
   for (const t of s.tags) {
     t.from += t.from >= at ? 1 : 0;
     t.to += t.to >= at - 1 ? 1 : 0;
@@ -344,15 +361,6 @@ const removeFrame = (s: State, at: number): void => {
     t.from -= t.from > at ? 1 : 0;
     t.to -= t.to >= at ? 1 : 0;
   }
-};
-
-/** Aseprite fills what a larger canvas adds to a background layer; here in opaque black, or the last swatch. */
-const fillBackground = (raw: Uint8Array, s: State): void => {
-  const rgba = toRgba(raw, s.colorMode, s.palette, s.transparentIndex);
-  for (let i = 3; i < rgba.length; i += 4) {
-    rgba[i] = 255;
-  }
-  raw.set(fromRgba(rgba, s.colorMode, s.palette, s.transparentIndex).bytes);
 };
 
 const resizeState = (

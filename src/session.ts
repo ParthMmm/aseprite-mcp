@@ -2129,7 +2129,7 @@ const pendingOf = (
 
 /**
  * 3-way merge for one cel: ours where ours != base, theirs elsewhere; where both changed differently the artist wins.
- * `background`: the program's own resize grew this background layer, and Aseprite's fill of it is nobody's edit.
+ * `background`: the program's own commit added to this background layer, and Aseprite's fill is nobody's edit.
  */
 const merge3 = (
   base: Uint8Array | null,
@@ -2713,6 +2713,11 @@ const mergeCel = (
 const resizes = (p: Plan): boolean =>
   p.ops.some((op) => op.op === "canvas.resize");
 
+/** Whether Aseprite may fill a part of a background layer that this commit adds. */
+const fills = (p: Plan): boolean =>
+  resizes(p) ||
+  p.ops.some((op) => op.op === "frames.insert" || op.op === "frames.set");
+
 /** Merges the cels that differ from what a commit was based on, as the extension sent them back. */
 const mergeConflicts = (
   { sprite: s, structure }: DraftState,
@@ -2729,7 +2734,7 @@ const mergeConflicts = (
     const raw = current[c.blob ?? -1] ?? null;
     const base = raw && toRgba(raw, s.colorMode, s.palette, s.transparentIndex);
     const filled =
-      resizes(p) &&
+      fills(p) &&
       structure.layers.some((l) => l.path === w.layer && l.background);
     mergeCel(merge, w.key, w.buf, w.buf, { base, raw }, filled);
   }
@@ -3120,7 +3125,7 @@ export const createSpriteStore = ({
       st: State,
       what: string,
       now: DraftState,
-      resized = false
+      filled = false
     ): void => {
       const { d } = st;
       lastSeen.set(now.sprite.id, baseMap(now));
@@ -3134,7 +3139,7 @@ export const createSpriteStore = ({
         if (size !== sizeOrMode(heldOf(d))) {
           throw new Error(`the sprite is ${size} now`);
         }
-        if (rebase(d, buildPlan(d), now, heldOf(now), resized).lost) {
+        if (rebase(d, buildPlan(d), now, heldOf(now), filled).lost) {
           throw new Error("they draw over pixels that it changed");
         }
       } catch (error) {
@@ -3227,13 +3232,12 @@ export const createSpriteStore = ({
           commits.push(info());
           return info();
         }
-        // A larger canvas shows Aseprite's fill on a background layer, and what an extension without change numbers
-        // does not send: pixels past the old edge. So read the sprite back.
+        // Aseprite fills what a larger canvas or a new frame adds to a background layer, and a larger canvas shows
+        // what an extension without change numbers does not send: pixels past the old edge. So read the sprite back.
         const reread =
           !changed.length &&
-          resizes(plan) &&
-          (numberOf(sent) === undefined ||
-            sent.structure.layers.some((l) => l.background));
+          ((fills(plan) && sent.structure.layers.some((l) => l.background)) ||
+            (resizes(plan) && numberOf(sent) === undefined));
         const { args, blobs } = wireCommit(sent, plan, label);
         const { result, blobs: current } = await link.request(
           "commit",

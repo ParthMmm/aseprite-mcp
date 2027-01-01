@@ -517,14 +517,15 @@ case("color_mode converts RGB to indexed and back, keeping the artist's active s
     { rgbaCanvas(2, 1, { { 0, 0, RED }, { 1, 0, BLUE } }) })
   call("palette", { sprite = id, colors = { "#00000000", "#ff0000", "#0000ff" } })
   local other = call("new_sprite", { width = 2, height = 2 }).spriteId
-  same(call("color_mode", { sprite = id, mode = "indexed", dither = "none" }), { colorMode = "indexed" }, "reply")
+  local r = call("color_mode", { sprite = id, mode = "indexed", dither = "none" })
+  same(r, { colorMode = "indexed", change = r.change }, "reply")
   check(call("sprites", {}).active == other, "active sprite kept")
   local s = snap(id)
   check(s.result.sprite.colorMode == "indexed", "indexed now")
   check(celBytes(s, "Layer 1", 0) == string.char(1, 2), "pixels mapped to their palette entries")
   call("color_mode", { sprite = id, mode = "rgb" })
   check(celBytes(snap(id), "Layer 1", 0) == rgbaCanvas(2, 1, { { 0, 0, RED }, { 1, 0, BLUE } }), "back to the same RGB")
-  same(call("color_mode", { sprite = id, mode = "gray" }), { colorMode = "gray" }, "gray")
+  check(call("color_mode", { sprite = id, mode = "gray" }).colorMode == "gray", "gray")
   failsWith(function() call("color_mode", { sprite = id, mode = "cmyk" }) end, "Unknown colour mode 'cmyk'")
   failsWith(function() call("color_mode", { sprite = id, mode = "rgb", dither = "x" }) end, "Unknown dither 'x'")
 end)
@@ -1180,9 +1181,10 @@ case("a change worked out on an old state is refused whole: no undo step, redo k
   artistStroke(sprite, 3)
   dot(id, 1, "second")
   app.undo()
-  local before, history = snap(id), sprite.undoHistory
-  local undo, redo = history.undoSteps, history.redoSteps
-  check(redo == 1, "one step to redo")
+  -- undoHistory is a copy: read it anew each time.
+  local function steps() return sprite.undoHistory.undoSteps, sprite.undoHistory.redoSteps end
+  local before, undo, redo = snap(id), steps()
+  check(undo == 2 and redo == 1, "one step to redo")
   local requests = {
     { "commit", { label = "crop", ops = { { op = "canvas.resize", width = 2, height = 1, x = 0, y = 0 } }, writes = {} } },
     { "palette", { colors = { "#000000ff" } } },
@@ -1194,24 +1196,25 @@ case("a change worked out on an old state is refused whole: no undo step, redo k
     args.sprite, args.change = id, old
     same(call(cmd, args), { applied = false, reason = "stale", change = changeOf(id) }, cmd .. " reply")
     same(snap(id), before, cmd .. " changes nothing")
-    check(history.undoSteps == undo and history.redoSteps == redo, cmd .. " keeps the undo and redo steps")
+    local u, r = steps()
+    check(u == undo and r == redo, cmd .. " keeps the undo and redo steps")
   end
   call("history", { sprite = id, action = "redo" })
   for _, request in ipairs(requests) do
     local cmd, args = request[1], request[2]
-    local now, steps = snap(id), history.undoSteps
+    local now, count = snap(id), steps()
     args.change = changeOf(id)
     local r = call(cmd, args)
     check(r.reason == nil, cmd .. " goes in: " .. tostring(r.message))
     check(r.change == nil or r.change == changeOf(id), "the reply carries the new number")
-    check(history.undoSteps == steps + 1, cmd .. " is one undo step")
+    check(steps() == count + 1, cmd .. " is one undo step")
     app.undo()
     same(snap(id), now, "one undo takes back " .. cmd)
     app.redo()
   end
-  local steps = history.undoSteps
+  local count = steps()
   call("color_mode", { sprite = id, mode = "gray", change = changeOf(id) })
-  check(history.undoSteps == steps, "a mode the sprite has adds no undo step")
+  check(steps() == count, "a mode the sprite has adds no undo step")
 end)
 
 case("read adds the sprite as it is right after the change, and nothing when the change is refused", function()
@@ -1237,9 +1240,24 @@ case("read adds the sprite as it is right after the change, and nothing when the
   check(r.reason == "stale" and r.snapshot == nil and #blobs == 0, "a refused change sends no sprite")
 end)
 
+case("new frames of a background layer come filled, and the reply shows them", function()
+  for _, mode in ipairs({ "rgb", "gray", "indexed" }) do
+    local id = call("new_sprite", { width = 2, height = 1, colorMode = mode }).spriteId
+    if mode == "indexed" then call("palette", { sprite = id, colors = { "#000000", "#ff0000" } }) end
+    app.command.BackgroundFromLayer()
+    for i, op in ipairs({
+      { op = "frames.insert", at = 1, count = 1, durations = { 100 } },
+      { op = "frames.set", count = 3, durations = { 100, 100, 100 } },
+    }) do
+      local r, blobs = call("commit", { sprite = id, label = "frames", ops = { op }, writes = {}, read = true })
+      check(celBytes({ result = r.snapshot, blobs = blobs }, "Background", i), mode .. " " .. op.op)
+    end
+  end
+end)
+
 case("an error inside a commit rolls back everything and keeps the redo steps and the number", function()
   local id = call("new_sprite", { width = 4, height = 1 }).spriteId
-  local history = app.activeSprite.undoHistory
+  local sprite = app.activeSprite
   dot(id, 0, "first")
   dot(id, 1, "second")
   app.undo()
@@ -1250,6 +1268,7 @@ case("an error inside a commit rolls back everything and keeps the redo steps an
   } })
   check(r.reason == "structure", "refused")
   same(snap(id), before, "rolled back")
+  local history = sprite.undoHistory
   check(history.undoSteps == 1 and history.redoSteps == 1, "undo and redo steps kept")
   check(changeOf(id) == number, "the same number")
 end)
