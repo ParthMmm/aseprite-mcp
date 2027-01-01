@@ -729,6 +729,17 @@ const baseMap = (d: DraftState): Map<CelKey, Uint8Array> => {
   return out;
 };
 
+/** The pixels this daemon last saw in Aseprite, and the sprite's size and color mode then. */
+interface Seen {
+  cels: Map<CelKey, Uint8Array>;
+  size: string;
+}
+
+const seenOf = (d: DraftState): Seen => ({
+  cels: baseMap(d),
+  size: sizeOrMode(d),
+});
+
 const sameProps = (a: CelProps, b: CelProps): boolean =>
   a.opacity === b.opacity &&
   a.z === b.z &&
@@ -2926,6 +2937,39 @@ const keepSeen = (now: DraftState, d: DraftState): void => {
   }
 };
 
+/** Whether cels have other pixels or another name after the op. */
+const movesPixels = (op: Op): boolean =>
+  op.op === "canvas.resize" ||
+  op.op === "layer.remove" ||
+  op.op === "layer.move" ||
+  (op.op === "layer.set" && op.rename !== undefined) ||
+  op.op.startsWith("frames.");
+
+/** `seen` with the pixels that this write changed and that Aseprite `now` holds. */
+const withOwn = (
+  seen: Uint8Array | undefined,
+  { buf: { base }, next }: CelWrite,
+  now: Uint8Array | null
+): Uint8Array => {
+  const size = (next ?? base)?.length ?? 0;
+  const none = new Uint8Array(size);
+  const [was, own, left] = [base ?? none, next ?? none, now ?? none];
+  const out = new Uint8Array(seen ?? none);
+  for (let i = 0; i < size; i += 4) {
+    const key = visibleKey(own, i);
+    if (key !== visibleKey(was, i) && key === visibleKey(left, i)) {
+      out.set(left.subarray(i, i + 4), i);
+    }
+  }
+  return out;
+};
+
+/** The cel at `key` and the cels linked to it. */
+const sharing = (d: DraftState, key: CelKey): CelKey[] => {
+  const buf = d.cels.get(key);
+  return [...d.cels].filter(([, b]) => b === buf).map(([k]) => k);
+};
+
 /** An open draft. */
 interface State {
   d: DraftState;
@@ -2958,8 +3002,8 @@ export const createSpriteStore = ({
   /** Marks the sprites this daemon makes; pass the same value to every store of one daemon. */
   owner?: string;
 }): SpriteStore => {
-  /** sprite id -> cel key -> RGBA this daemon last saw in Aseprite (for changes()). */
-  const lastSeen = new Map<number, Map<CelKey, Uint8Array>>();
+  /** What this daemon last saw of each sprite id (for changes()). */
+  const lastSeen = new Map<number, Seen>();
 
   const needExtension = (what: string, version: string): void => {
     const { extension } = link.status();
@@ -3022,7 +3066,7 @@ export const createSpriteStore = ({
   const snapshot = async (ref?: unknown): Promise<DraftState> => {
     const d = await read("snapshot", ref === undefined ? {} : { sprite: ref });
     if (!lastSeen.has(d.sprite.id)) {
-      lastSeen.set(d.sprite.id, baseMap(d));
+      lastSeen.set(d.sprite.id, seenOf(d));
     }
     return d;
   };
@@ -3148,7 +3192,7 @@ export const createSpriteStore = ({
       filled = false
     ): void => {
       const { d } = st;
-      lastSeen.set(now.sprite.id, baseMap(now));
+      lastSeen.set(now.sprite.id, seenOf(now));
       st.refused = false;
       st.d = now;
       if (!pendingOf(d).dirty) {
@@ -3226,11 +3270,19 @@ export const createSpriteStore = ({
       const land = (plan: Plan, change: number | undefined): void => {
         const held = heldState(sent, plan);
         held.sprite.change = change;
-        const seen = baseMap(heldOf(next));
-        const written = new Set(own.writes.map((w) => held.cels.get(w.key)));
-        for (const [key, buf] of held.cels) {
-          if (buf.base && written.has(buf)) {
-            seen.set(key, buf.base);
+        // What the daemon last saw gets only the program's own pixels: what the artist drew since is still unseen.
+        const last = lastSeen.get(id);
+        const seen =
+          last?.size === sizeOrMode(held) && !own.ops.some(movesPixels)
+            ? { ...last, cels: new Map(last.cels) }
+            : seenOf(heldOf(next));
+        for (const w of own.writes) {
+          for (const key of new Set([
+            ...sharing(d, w.key),
+            ...sharing(sent, w.key),
+          ])) {
+            const now = held.cels.get(key)?.base ?? null;
+            seen.cels.set(key, withOwn(seen.cels.get(key), w, now));
           }
         }
         lastSeen.set(id, seen);
@@ -3351,7 +3403,7 @@ export const createSpriteStore = ({
       const before = await snapshot(id);
       if (action === "undo" && !ledger && o.force !== true) {
         // An older extension cannot tell whose step is on top; an artist edit since the daemon last looked may be.
-        const seen = lastSeen.get(id) ?? new Map<CelKey, Uint8Array>();
+        const seen = lastSeen.get(id)?.cels ?? new Map<CelKey, Uint8Array>();
         const now = baseMap(before);
         const { width: w, height: h } = before.sprite;
         for (const key of new Set([...seen.keys(), ...now.keys()])) {
@@ -3530,7 +3582,7 @@ export const createSpriteStore = ({
     const strokesOf = async (st: State): Promise<ArtistChange[]> => {
       const { id } = st.d.sprite;
       const fresh = await snapshot(id);
-      const before = lastSeen.get(id) ?? new Map<CelKey, Uint8Array>();
+      const before = lastSeen.get(id)?.cels ?? new Map<CelKey, Uint8Array>();
       const after = baseMap(fresh);
       const { width: w, height: h } = fresh.sprite;
       const out: ArtistChange[] = [];
@@ -3551,7 +3603,7 @@ export const createSpriteStore = ({
           ),
         });
       }
-      lastSeen.set(id, after);
+      lastSeen.set(id, seenOf(fresh));
       if (!pendingOf(st.d).dirty) {
         mix(st, changesSince(heldOf(st.d), fresh, false));
         st.d = fresh;

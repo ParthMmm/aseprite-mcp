@@ -12,6 +12,8 @@
 - Indexed sprites: a commit that meets a new palette color keeps both sides' colors. Before, it could write the agent's pixels with the wrong index.
 - Breaking: removing a frame the artist drew on meanwhile now stops the commit. Before, the frame went and the pixels counted in `lost`.
 - After a stopped commit, `sprite()` in the same program drops the uncommitted edits and shows the sprite as it is now. A commit whose pixels all lost to the artist's now reports `lost`.
+- `changes()` reports what the artist drew on a cel that a commit wrote too, and no longer misses strokes because another program drew. A commit that changes frames or the canvas, or moves, renames or removes a layer, still hides strokes made before it, and so does the first commit after the artist resized the sprite.
+- Sprite ids start at another number in every run of Aseprite (extension `0.7.0`). Before, an edit from before a restart could land on another sprite that got the same id.
 - Aseprite extension `0.7.0`: a change number per sprite, which the extension compares inside Aseprite's transaction. Older extensions still work; with them the daemon checks just before the commit, and what the artist does in the moment between, or while a resize or a new frame goes in, can be lost or go unnamed.
 
 ## 0.5.2 - 2026-12-19

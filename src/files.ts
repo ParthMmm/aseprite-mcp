@@ -261,8 +261,8 @@ const stampNow = (): string => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}.${pad(d.getMinutes())}.${pad(d.getSeconds())}`;
 };
 
-// Every new sprite is called "Sprite" until saved, and ids restart with Aseprite, so untitled copies are kept
-// apart by daemon start time plus id; otherwise trimming one sprite's folder would delete another's copies.
+// Every new sprite is called "Sprite" until saved, and ids can repeat after a restart of Aseprite, so untitled copies
+// are kept apart by daemon start time plus id; otherwise trimming one sprite's folder would delete another's copies.
 const folderName = (name: unknown, id: number, session: string): string => {
   const safe = String(name)
     .replaceAll(/[^\w. -]+/gu, "_")

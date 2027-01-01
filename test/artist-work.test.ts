@@ -999,12 +999,87 @@ test("changes() still reports a stroke that a commit worked around", async () =>
     [["Layer 1", 0, [3, 0, 1, 1]]]
   );
   assert.deepEqual(await d.changes(), []);
-  // A stroke on a cel the commit wrote counts in merged instead.
+  // On a cel the commit wrote too, without the program's own pixel next to it.
   draw(1, G)(d);
   link.artist(d.id, "Layer 1", 0, (bytes) => bytes.set(K, 8));
   const info = await d.commit("same cel");
   assert.equal(info.merged, 1);
+  const beside = await d.changes();
+  assert.deepEqual(
+    beside.map((c) => c.rect),
+    [[2, 0, 1, 1]]
+  );
   assert.deepEqual(await d.changes(), []);
+});
+
+test("changes() reports a stroke erased after another program's commit", async () => {
+  const { d, link, store } = await open();
+  const other = await store.openSession().open({ id: d.id });
+  link.artist(d.id, "Layer 1", 0, (bytes) => bytes.set(B, 12));
+  const first = await d.changes();
+  assert.equal(first.length, 1);
+  other.layer("other");
+  other.writable("other", 0).set(G, 0);
+  await other.commit("other");
+  link.artist(d.id, "Layer 1", 0, (bytes) => bytes.fill(0, 12, 16));
+  const erased = await d.changes();
+  assert.deepEqual(
+    erased.map((c) => [c.layer, c.rect]),
+    [["Layer 1", [3, 0, 1, 1]]]
+  );
+});
+
+test("changes() leaves out a cel that the program cleared, linked frames included", async () => {
+  const { d, now } = await open();
+  d.setFrames(2);
+  await d.commit("frames");
+  const { cels, links } = now();
+  cels.set("Layer 1@1", Uint8Array.from(cels.get("Layer 1@0") ?? []));
+  links.set("Layer 1@0", 0).set("Layer 1@1", 0);
+  await d.changes();
+  d.writable("Layer 1", 1).fill(0);
+  await d.commit("clear");
+  assert.equal(now().cels.size, 0);
+  assert.deepEqual(await d.changes(), []);
+});
+
+test("a commit after the artist enlarged the canvas lands and is reported", async () => {
+  const { d, link, now, store } = await open();
+  const entry = link.sprite(d.id);
+  const cels = new Map(
+    [...now().cels].map(([k, bytes]) => {
+      const wide = new Uint8Array(32);
+      wide.set(bytes);
+      return [k, wide] as const;
+    })
+  );
+  entry.state = { ...now(), cels, width: 8 };
+  const session = store.openSession();
+  const e = await session.open({ id: d.id });
+  e.writable("Layer 1", 0).set(G, 28);
+  landed(await e.commit("right end"));
+  assert.equal(session.commits.length, 1);
+  assert.deepEqual(pixel(now().cels.get("Layer 1@0"), 8, 7, 0), G);
+  assert.deepEqual(await e.changes(), []);
+});
+
+test("changes() knows the program's pixels in cels that the artist unlinked meanwhile", async () => {
+  const { d, link, now } = await open();
+  d.setFrames(2);
+  await d.commit("frames");
+  const { cels, links } = now();
+  cels.set("Layer 1@1", Uint8Array.from(cels.get("Layer 1@0") ?? []));
+  links.set("Layer 1@0", 0).set("Layer 1@1", 0);
+  await d.changes();
+  d.writable("Layer 1", 0).set(G, 4);
+  now().links.clear();
+  link.artist(d.id, "Layer 1", 1, (bytes) => bytes.set(B, 12));
+  await d.commit("draw");
+  const found = await d.changes();
+  assert.deepEqual(
+    found.map((c) => [c.frame, c.rect]),
+    [[1, [3, 0, 1, 1]]]
+  );
 });
 
 test("pixels that all lose to the artist's are reported, with no undo step", async () => {

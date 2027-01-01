@@ -16,7 +16,8 @@ end
 -- Sprite userdata wrappers are fresh on every access, so a weak table keyed by sprite never hits;
 -- ids live in a list matched with the Sprite __eq metamethod instead.
 local registry = {}
-local nextId = 1
+-- Ids start elsewhere in every run of Aseprite, so an id from before a restart finds no sprite instead of another one.
+local nextId = os.time() * 100 + 1
 
 local function sameSprite(a, b)
   local ok, same = pcall(function() return a == b end)
