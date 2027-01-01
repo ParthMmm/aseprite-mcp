@@ -46,6 +46,8 @@ Aseprite MCP lets an AI agent edit pixel art live in a running Aseprite instance
 
 **Undo Ledger**: The extension's record of which undo steps of a sprite the agent made, with their labels, so `s.history()` can name them and `s.undo()` can refuse the artist's. _Avoid_: Undo log, history cache
 
+**Change Number**: The extension's number for the state of an open sprite; it is new after every undo step, undo and redo, whoever made it. A commit carries the number it was worked out on, and the extension refuses an old one. _Avoid_: Version, revision, timestamp
+
 **Built-in Palette**: A named palette shipped with the daemon (such as `pico8` or `db32`) that `palette(name)` returns without a saved file; its name cannot be saved over or deleted. _Avoid_: Preset, default palette
 
 **Library**: A named JavaScript helper file saved in the workspace and prepended into programs that declare a top-level `use("name")`. _Avoid_: Module, snippet, plugin

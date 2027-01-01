@@ -312,7 +312,7 @@ Rules:
 - `view({ frame: "all" })`, a tag name or an inclusive `[from, to]` draws a contact sheet: the frames in a grid that wraps, each cell up to 256 px and the image within about 1,500 px. `columns` sets the column count, and `labels: true` writes each frame's number and duration in ms above its cell. A contact sheet keeps only the grid; `critique: true` ignores all three aids and puts the frames side by side in one critique sheet.
 - `view({ compare })` draws this frame, another picture and their difference (changed pixels in magenta) side by side, and adds `changed`, the number of pixels that differ, to the result. `compare` takes `{ frame: n }` (another frame of this sprite), `{ checkpoint: name }` (a checkpoint of this sprite), `{ sprite: id, frame? }` or a `Sprite` (another sprite open in the program), or an `Image` from `image(path)`. An image scaled up by a whole factor is shrunk to the sprite's size first; other sizes fail. With `rect`, both sides are cropped to it.
 - Pixels that a drawing call puts outside the canvas are dropped. The result's `warnings` list each such call once, for example `map on "body"@0 dropped 12 pixels outside the 48x48 canvas`.
-- `s.resize(64, 64, { x, y })` changes the canvas size, not the scale of the art. The art moves by `(x, y)`. By default it stays at the bottom center, so a figure on a baseline stays on it. `resize` returns a handle with the new `width` and `height`, and it commits in the same undo step as the other edits. It needs extension 0.2.0 or later.
+- `s.resize(64, 64, { x, y })` changes the canvas size, not the scale of the art. The art moves by `(x, y)`. By default it stays at the bottom center, so a figure on a baseline stays on it. `resize` returns a handle with the new `width` and `height`, and it commits in the same undo step as the other edits. A crop that would cut pixels the artist painted meanwhile stops. It needs extension 0.2.0 or later.
 - `s.layer("body", { group: true })` makes a group. `s.layer("body/arm")` or `s.layer("arm", { parent: "body" })` makes a layer inside it. `{ parent: "body" }`, `{ parent: null }` and `{ below: "body/leg" }` move an existing layer, with its cels, into a group, to the top level or under another layer. In `s.layer()` a name without `/` is a top-level layer. `s.cel("arm")` and `s.cels("arm")` find `"body/arm"` when no top-level layer is called `"arm"` and only one layer has that name; when several do, the call fails and lists their paths. Groups have no cels and no opacity. In `view()` and `export()`, each layer inside a group blends straight onto the layers below the group, and a hidden group hides its layers. Removing a group that holds layers needs `{ remove: true, recursive: true }`.
 - `s.frame(2, { insert: 1 })` inserts an empty frame before frame 2, and later frames, cels and tags move up. `{ remove: true }` deletes a frame, `{ moveTo: 3 }` moves it, and `{ duration: 120 }` sets its duration. Tags follow Aseprite: a frame inserted right after a tag's last frame joins the tag, and a tag that loses all its frames is deleted.
 - Groups, layer moves and `frame()` with `insert`, `remove` or `moveTo` need extension 0.4.0 or later.
@@ -338,7 +338,7 @@ return report.off; // colors that were off the palette, most pixels first
 - `setPalette(colors)` replaces the palette. To change one entry, edit the list from `palette()` and pass it back. On an indexed sprite, pixels keep their index by default, so they take the new colors. `{ remap: true }` moves each pixel to the entry with its old color instead, which keeps the art unchanged.
 - `setPalette({ from: "art", max: 16 })` builds a palette from an RGB sprite's art with Aseprite's color quantization.
 - `setColorMode("indexed" | "rgb" | "gray", { dither })` uses Aseprite's own conversion. `dither` is `"none"`, `"ordered"` or `"error"`. It returns a handle with the new `colorMode`.
-- `setPalette` and `setColorMode` act at once: pending edits commit first, and each change is its own undo step. They need extension 0.4.0.
+- `setPalette` and `setColorMode` act at once: pending edits commit first, and each change is its own undo step. They stop when they would undo a swatch or recolor pixels that the artist changed meanwhile. They need extension 0.4.0.
 - `s.colors({ layer, frame })` lists the colors in use as `{ color, count }`, most pixels first: the visible layers composited as `view()` draws them, over all frames unless you pass `frame`. Fully transparent pixels are left out.
 - Built-in palettes (`palette("pico8")` and the others above) come from their [Lospec](https://lospec.com/palette-list) pages; `src/palettes.ts` records each one's source and author. Their keys run `0-9`, `a-z`, `A-Z`, `+`, `/` in palette order, so `Object.values()` gives the list in order.
 
@@ -397,7 +397,11 @@ See [DISCLAIMER.md](DISCLAIMER.md).
 
 Each program is one undo step in Aseprite. Press Ctrl+Z (Cmd+Z on macOS) to undo the whole program. `setPalette` and `setColorMode` add their own undo steps. The extension records which undo steps the agent made, so `s.undo()` never reverts your stroke unless the agent passes `{ force: true }`.
 
-The program edits a private draft of the sprite. At commit, the daemon compares each cel it wrote with what Aseprite holds now. If you changed the same cel meanwhile, the daemon merges both edits. Where you both changed the same pixel, your edit wins. The commit result reports `merged` cels and `lost` pixels. After three failed retries, the commit fails and the agent runs the program again.
+The program edits a private draft of the sprite. At commit, the daemon compares each cel it wrote with what Aseprite holds now. If you changed the same cel meanwhile, the daemon merges both edits. Where you both changed the same pixel, your edit wins, unless the program had already taken it in: a commit takes in the cels it wrote, and `setPalette`, `setColorMode`, `undo`, `redo`, `changes()` and `sprite()` take in the whole sprite. What the agent draws there later covers your pixels. The commit result reports `merged` cels and `lost` pixels (the agent's). New colors from both of you on an indexed sprite go into the palette together.
+
+An edit that would undo anything else you did since the agent read the sprite stops, changes nothing and tells the agent what you changed: a crop that cuts your new pixels, removing a layer or frame you drew on, moving a frame you drew or erased in, a palette or color mode change that recolors your new pixels, or setting a tag, slice, tile, opacity or duration that you set too. The agent calls `sprite()` again to see the sprite as it is now. Edits that do not touch your work go in, and the result's `warnings` tell the agent what you did meanwhile. After that, the agent can still draw in the same program, but edits that could remove or overwrite anything the sprite already held stop until it calls `sprite()` again.
+
+For this the extension (`0.7.0`) numbers every change of a sprite that Aseprite's undo history records. The daemon sends the number its edit was worked out on, and the extension compares it inside Aseprite's transaction before it changes anything. If the numbers differ, the daemon reads the sprite again and either works the edit out on the new state or stops. After three retries it gives up. With an older extension the daemon instead reads the sprite just before `setPalette`, `setColorMode`, every commit that does more than draw, and every commit on an indexed sprite; what you do in the moment between that and the change, or while a resize goes in, can be lost or go unnamed.
 
 `s.changes()` lists what you drew since the agent last looked. Use `s.selection()` or `rect: "selection"` for "this part".
 
@@ -415,7 +419,7 @@ npm run fix          # apply safe fixes, then rerun the tests
 
 `node --test` also runs `test/aseprite.test.ts`. It runs `test/aseprite-handlers.lua` in a real Aseprite in batch mode, and it skips when it cannot find the app. Set `ASEPRITE=/path/to/aseprite` to point to the binary.
 
-`npm run build` writes `dist/aseprite-mcp.aseprite-extension` (currently extension `0.6.0`).
+`npm run build` writes `dist/aseprite-mcp.aseprite-extension` (currently extension `0.7.0`).
 
 The icon and banner in `assets/` come from `scripts/art.lua`. To draw them again, run `aseprite -b --script scripts/art.lua`. It writes the `.aseprite` sources, scaled PNGs and the animated banner GIF.
 
@@ -431,6 +435,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | `src/program.ts` | `psychoscript` sandbox runtime and the `execute` tool API |
 | `src/worker.ts`, `src/worker-entry.ts` | Program Worker: runs programs in a worker thread and ends it at the time limit |
 | `src/session.ts` | Sprite Session over `Link` (drafts, diffs, compare-and-swap commits, conflict merges, artist changes) |
+| `src/changes.ts` | What changed between two states of a sprite, and whether an edit would undo it |
 | `src/slices.ts` | Slice staging, checks and the commit op |
 | `src/link.ts`, `src/wire.ts` | Authenticated WebSocket transport and binary frame protocol |
 | `src/render.ts`, `src/codecs.ts` | Compositing, Views, Critique Sheets, sprite sheet/GIF export, and PNG/GIF codecs |
@@ -439,7 +444,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | `src/palettes.ts` | Built-in palette data with each palette's source and author |
 | `src/files.ts`, `src/library.ts` | Injectable `Workspace` storage (path sandboxing, tokens, views, inbox, backups, palettes) and saved libraries |
 | `src/tailnet.ts` | Tailscale Serve integration and LAN/tailnet address discovery |
-| `extension/` | Aseprite Lua plugin (`0.6.0`) |
+| `extension/` | Aseprite Lua plugin (`0.7.0`) |
 
 ## License
 

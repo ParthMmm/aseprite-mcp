@@ -3,12 +3,12 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import nodePath from "node:path";
 
+import { moveCanvas } from "../src/changes.ts";
 import { formatHex } from "../src/color.ts";
 import { compareVersions } from "../src/link.ts";
 import type { Link, LinkReply, LinkStatus } from "../src/link.ts";
 import type { Rect } from "../src/raster.ts";
-import { moveCanvas } from "../src/session.ts";
-import type { Op, Tag, WireCheck } from "../src/session.ts";
+import type { Op, Tag } from "../src/session.ts";
 import type { Slice } from "../src/slices.ts";
 import { fromRgba, toRgba } from "../src/wire.ts";
 import type { ColorMode } from "../src/wire.ts";
@@ -92,7 +92,9 @@ interface State {
   cels: Map<string, Uint8Array>;
   /** Optional link groups: cel key -> canonical frame number in that layer. */
   links: Map<string, number>;
-  /** Cel properties by cel key; they stay at their key when frames or layers move. */
+  /** The whole image of a cel that reaches past the canvas edge, by cel key. */
+  over?: Map<string, { rect: Rect; bytes: Uint8Array }>;
+  /** Cel properties by cel key. */
   props?: Map<string, FakeCelProps>;
 }
 
@@ -105,12 +107,28 @@ interface Step {
 
 interface Entry {
   state: State;
+  /** handlers.lua's change number, and the state it belongs to: tests may also change `state` directly. */
+  change: number;
+  seen: string;
   undo: Step[];
   redo: Step[];
 }
 
 const stepInfo = ({ agent, label }: Step) =>
   agent ? { agent, label } : { agent, time: "12:00:00" };
+
+/** What undo steps record: everything but the file and the flags that Aseprite changes without an undo step. */
+const contentOf = (s: State): string =>
+  JSON.stringify(
+    {
+      ...s,
+      layers: s.layers.map((l) => ({ ...l, locked: null, visible: null })),
+      modified: null,
+      name: null,
+      path: null,
+    },
+    (_key, v: unknown) => (v instanceof Map ? [...v] : v)
+  );
 
 /** A cel write as it travels on the wire: base and next index the blob list, null means no cel. */
 interface WireWrite {
@@ -137,6 +155,8 @@ export interface FakeLink extends Link {
     fn: (bytes: Uint8Array, width: number) => void
   ) => void;
   beforeRequest: ((cmd: string, args: object) => unknown) | null;
+  /** Called after Aseprite handled a request, before the daemon goes on. */
+  afterRequest: ((cmd: string) => unknown) | null;
   log: string[];
   sprite: (id: number) => Entry;
   setExtension: (version: string) => void;
@@ -206,6 +226,7 @@ const clone = (s: State): State => ({
     }),
   })),
   links: new Map(s.links),
+  over: new Map(s.over?.entries().map(([k, v]) => [k, { ...v }])),
   palette: [...s.palette],
   props: new Map([...(s.props ?? [])].map(([k, v]) => [k, { ...v }])),
   slices: structuredClone(s.slices),
@@ -221,25 +242,40 @@ class StructureError extends Error {
   override name = "StructureError";
 }
 
-const renameLayer = (s: State, l: FakeLayer, rename: string) => {
-  const from = l.path;
-  const to = from.includes("/")
-    ? from.slice(0, from.lastIndexOf("/") + 1) + rename
-    : rename;
-  for (const x of s.layers) {
-    if (within(x.path, from)) {
-      x.path = to + x.path.slice(from.length);
+/** Gives each cel, with its properties, link and pixels past the edge, a new key; null drops it. */
+const rekey = (
+  s: State,
+  to: (layer: string, frame: number) => string | null
+): void => {
+  const move = <V>(m = new Map<string, V>()): Map<string, V> => {
+    const out = new Map<string, V>();
+    for (const [k, v] of m) {
+      const at = k.lastIndexOf("@");
+      const next = to(k.slice(0, at), Number(k.slice(at + 1)));
+      if (next !== null) {
+        out.set(next, v);
+      }
     }
-  }
-  for (const [k, v] of s.cels.entries().toArray()) {
-    const at = k.lastIndexOf("@");
-    if (!within(k.slice(0, at), from)) {
-      continue;
-    }
-    s.cels.delete(k);
-    s.cels.set(to + k.slice(from.length), v);
-  }
+    return out;
+  };
+  s.cels = move(s.cels);
+  s.props = move(s.props);
+  s.links = move(s.links);
+  s.over = move(s.over);
 };
+
+/** Gives a layer, and what a group holds, another path. */
+const setPath = (s: State, from: string, to: string): void => {
+  const moved = (path: string): string =>
+    within(path, from) ? to + path.slice(from.length) : path;
+  for (const x of s.layers) {
+    x.path = moved(x.path);
+  }
+  rekey(s, (layer, frame) => key(moved(layer), frame));
+};
+
+const renameLayer = (s: State, { path }: FakeLayer, rename: string): void =>
+  setPath(s, path, path.slice(0, path.lastIndexOf("/") + 1) + rename);
 
 const parentOf = (path: string): string =>
   path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
@@ -264,19 +300,13 @@ const placeBlock = (
 
 /** Re-keys cels (and link groups) by frame; null drops the cel. */
 const shiftFrames = (s: State, to: (f: number) => number | null): void => {
-  const move = <V>(m: Map<string, V>, value: (v: V) => V): Map<string, V> => {
-    const out = new Map<string, V>();
-    for (const [k, v] of m) {
-      const at = k.lastIndexOf("@");
-      const f = to(Number(k.slice(at + 1)));
-      if (f !== null) {
-        out.set(key(k.slice(0, at), f), value(v));
-      }
-    }
-    return out;
-  };
-  s.cels = move(s.cels, (v) => v);
-  s.links = move(s.links, (v) => to(v) ?? v);
+  rekey(s, (layer, frame) => {
+    const f = to(frame);
+    return f === null ? null : key(layer, f);
+  });
+  for (const [k, first] of s.links) {
+    s.links.set(k, to(first) ?? first);
+  }
   for (const l of s.layers) {
     if (l.tilemaps) {
       const next = new Map<number, FakeTileMap>();
@@ -291,10 +321,27 @@ const shiftFrames = (s: State, to: (f: number) => number | null): void => {
   }
 };
 
+/**
+ * Aseprite fills what a larger canvas or a new frame adds to a background layer; here in opaque black, or the last
+ * swatch.
+ */
+const fillBackground = (raw: Uint8Array, s: State): void => {
+  const rgba = toRgba(raw, s.colorMode, s.palette, s.transparentIndex);
+  for (let i = 3; i < rgba.length; i += 4) {
+    rgba[i] = 255;
+  }
+  raw.set(fromRgba(rgba, s.colorMode, s.palette, s.transparentIndex).bytes);
+};
+
 // Aseprite's tag rules, one frame at a time (see the frames.insert case in aseprite-handlers.lua).
 const insertFrame = (s: State, at: number, duration: number): void => {
   shiftFrames(s, (f) => (f >= at ? f + 1 : f));
   s.frames.splice(at, 0, { duration });
+  for (const l of s.layers.filter((x) => x.background)) {
+    const raw = blankRaw(s);
+    fillBackground(raw, s);
+    s.cels.set(`${l.path}@${at}`, raw);
+  }
   for (const t of s.tags) {
     t.from += t.from >= at ? 1 : 0;
     t.to += t.to >= at - 1 ? 1 : 0;
@@ -329,17 +376,24 @@ const resizeState = (
     }
   }
   for (const [k, v] of s.cels.entries().toArray()) {
+    const past = s.over?.get(k);
+    const [x, y, w, h] = past?.rect ?? [0, 0, s.width, s.height];
     const moved = moveCanvas(
-      v,
-      [s.width, s.height],
+      past?.bytes ?? v,
+      [w, h],
       [op.width, op.height],
-      [op.x, op.y],
+      [op.x + x, op.y + y],
       fill
     );
+    s.over?.delete(k);
+    if (s.layers.find((l) => k.startsWith(`${l.path}@`))?.background) {
+      fillBackground(moved, s);
+    }
     if (hasVisible(moved, s)) {
       s.cels.set(k, moved);
     } else {
       s.cels.delete(k);
+      s.props?.delete(k);
     }
   }
   for (const x of s.slices) {
@@ -405,18 +459,8 @@ const moveLayer = (
   }
   const block = s.layers.filter((x) => within(x.path, l.path));
   placeBlock(s, block, op.parent, op.below);
-  const from = l.path;
-  const name = from.slice(from.lastIndexOf("/") + 1);
-  const to = op.parent ? `${op.parent}/${name}` : name;
-  for (const x of block) {
-    x.path = to + x.path.slice(from.length);
-  }
-  for (const [k, v] of s.cels.entries().toArray()) {
-    if (within(k.slice(0, k.lastIndexOf("@")), from)) {
-      s.cels.delete(k);
-      s.cels.set(to + k.slice(from.length), v);
-    }
-  }
+  const name = l.path.slice(l.path.lastIndexOf("/") + 1);
+  setPath(s, l.path, op.parent ? `${op.parent}/${name}` : name);
 };
 
 const setSlices = (s: State, op: Extract<Op, { op: "slices.set" }>): void => {
@@ -510,14 +554,16 @@ const setTag = (s: State, op: Extract<Op, { op: "tag.set" }>): void => {
 };
 
 /** Cel properties after the writes, as extension 0.6.0 applies them; cels without pixels are skipped. */
+/** Like handlers.lua, refuses a cel that is not there; returns why. */
 const setProps = (
   s: State,
   props: (FakeCelProps & { layer: string; frame: number })[] = []
-): void => {
+): string | null => {
   for (const { layer, frame, ...p } of props) {
     const k = key(layer, frame);
-    if (!s.cels.has(k)) {
-      continue;
+    const tiles = s.layers.find((l) => l.path === layer)?.tilemaps;
+    if (!s.cels.has(k) && !tiles?.has(frame)) {
+      return `cel '${layer}'@${frame} has no pixels`;
     }
     const merged = { ...s.props?.get(k), ...p };
     const kept: FakeCelProps = {
@@ -531,6 +577,7 @@ const setProps = (
     s.props ??= new Map();
     s.props.set(k, kept);
   }
+  return null;
 };
 
 const applyOp = (s: State, op: Op) => {
@@ -557,11 +604,9 @@ const applyOp = (s: State, op: Op) => {
     case "layer.remove": {
       find(op.path);
       s.layers = s.layers.filter((x) => !within(x.path, op.path));
-      for (const k of s.cels.keys()) {
-        if (within(k.slice(0, k.lastIndexOf("@")), op.path)) {
-          s.cels.delete(k);
-        }
-      }
+      rekey(s, (layer, frame) =>
+        within(layer, op.path) ? null : key(layer, frame)
+      );
       return;
     }
     case "frames.set": {
@@ -617,6 +662,50 @@ const checkWrites = (s: State, writes: WireWrite[]): void => {
     }
     if (w.frame >= s.frames.length) {
       throw new StructureError(`frame ${w.frame} does not exist`);
+    }
+  }
+};
+
+/** Like Aseprite's pencil and eraser, a write to a linked cel writes every frame linked to it. */
+const writeCels = (
+  next: State,
+  writes: WireWrite[],
+  blobs: Uint8Array[]
+): void => {
+  const hex = (w: WireWrite): string | null =>
+    w.next === null ? null : Buffer.from(blobs[w.next]).toString("hex");
+  const linked = (w: WireWrite): string[] => {
+    const group = next.links.get(key(w.layer, w.frame));
+    return group === undefined
+      ? []
+      : [...next.links.keys()].filter(
+          (k) =>
+            k.slice(0, k.lastIndexOf("@")) === w.layer &&
+            next.links.get(k) === group
+        );
+  };
+  // handlers.lua's splitLinks: linked cels that get different pixels each become their own cel.
+  const split = writes.filter((w) =>
+    writes.some(
+      (x) =>
+        linked(w).includes(key(x.layer, x.frame)) &&
+        x.layer === w.layer &&
+        hex(x) !== hex(w)
+    )
+  );
+  for (const w of split) {
+    next.links.delete(key(w.layer, w.frame));
+  }
+  for (const w of writes) {
+    for (const k of new Set([key(w.layer, w.frame), ...linked(w)])) {
+      next.over?.delete(k);
+      if (w.next === null) {
+        next.cels.delete(k);
+        next.props?.delete(k);
+        next.links.delete(k);
+      } else {
+        next.cels.set(k, Uint8Array.from(blobs[w.next]));
+      }
     }
   }
 };
@@ -686,6 +775,36 @@ const applyTiles = (s: State, tiles: WireTiles, blobs: Uint8Array[]): void => {
   }
 };
 
+/** What handlers.lua can use for an argument; anything else makes it fail. It ignores names it does not know. */
+const ARGS: Record<string, string> = {
+  activate: "boolean",
+  change: "number",
+  colors: "array",
+  discard: "boolean",
+  force: "boolean",
+  guard: "boolean",
+  max: "number",
+  mode: "string",
+  ops: "array",
+  props: "array",
+  remap: "array",
+  steps: "number",
+  tiles: "object",
+  writes: "array",
+};
+
+const checkArgs = (cmd: string, args: object): void => {
+  for (const [name, v] of Object.entries(args)) {
+    // For commit, tiles are the edits; snapshot and read_file take it as a flag.
+    const flag = name === "tiles" && cmd !== "commit";
+    const want = flag ? "boolean" : ARGS[name];
+    const got = Array.isArray(v) ? "array" : typeof v;
+    if (want && v !== undefined && got !== want) {
+      throw new TypeError(`${cmd}: ${name} is a ${got}, not a ${want}.`);
+    }
+  }
+};
+
 export const createFakeLink = ({
   extension: initialExtension = "0.5.0",
 }: FakeLinkOptions = {}): FakeLink => {
@@ -705,7 +824,13 @@ export const createFakeLink = ({
     if (o.name !== undefined) {
       state.name = o.name;
     }
-    sprites.set(state.id, { redo: [], state, undo: [] });
+    sprites.set(state.id, {
+      change: state.id * 1000,
+      redo: [],
+      seen: contentOf(state),
+      state,
+      undo: [],
+    });
     if (o.activate !== false || active === null) {
       active = state.id;
     }
@@ -716,6 +841,29 @@ export const createFakeLink = ({
     return {
       result: { height, name, sprite: true, spriteId: state.id, width },
     };
+  };
+
+  /** The sprite's change number, or none before extension 0.7.0. */
+  const changeOf = (entry: Entry): { change?: number } => {
+    if (compareVersions(extension, "0.7.0") < 0) {
+      return {};
+    }
+    const now = contentOf(entry.state);
+    if (now !== entry.seen) {
+      entry.seen = now;
+      entry.change += 1;
+    }
+    return { change: entry.change };
+  };
+
+  /** handlers.lua's refusal of a change that was worked out on another state. */
+  const stale = (entry: Entry, change?: number): Reply | null => {
+    const now = changeOf(entry);
+    return change === undefined ||
+      now.change === undefined ||
+      change === now.change
+      ? null
+      : { result: { applied: false, reason: "stale", ...now } };
   };
 
   const byId = (id: number): Entry => {
@@ -773,6 +921,7 @@ export const createFakeLink = ({
           rows: m.rows,
           x: m.x,
           y: m.y,
+          ...s.props?.get(key(l.path, frame)),
         });
       }
       return { ...l, tileset: tilesets.length - 1 };
@@ -780,14 +929,18 @@ export const createFakeLink = ({
     for (const [k, bytes] of s.cels) {
       const at = k.lastIndexOf("@");
       const linkFrame = s.links.get(k);
+      const past =
+        compareVersions(extension, "0.7.0") >= 0 ? s.over?.get(k) : undefined;
       cels.push({
-        blob: blobs.length,
+        blob: blobs.push(Uint8Array.from(bytes)) - 1,
         frame: Number(k.slice(at + 1)),
         layer: k.slice(0, at),
         ...(linkFrame !== undefined && { link: linkFrame }),
         ...s.props?.get(k),
+        ...(past && {
+          over: { blob: blobs.push(past.bytes) - 1, rect: past.rect },
+        }),
       });
-      blobs.push(Uint8Array.from(bytes));
     }
     const { id, name, path, width, height, colorMode, transparentIndex } = s;
     const result = {
@@ -855,19 +1008,39 @@ export const createFakeLink = ({
     color_mode({
       sprite,
       mode,
+      change,
     }: {
       sprite?: number | string;
       mode: ColorMode;
       dither?: string;
+      change?: number;
     }): Reply {
       const entry = need(sprite);
+      const refused = stale(entry, change);
+      if (refused) {
+        return refused;
+      }
+      if (entry.state.colorMode === mode) {
+        return { result: { colorMode: mode, ...changeOf(entry) } };
+      }
       const s = clone(entry.state);
+      const convert = (raw: Uint8Array): Uint8Array =>
+        fromRgba(
+          toRgba(raw, s.colorMode, s.palette, s.transparentIndex),
+          mode,
+          s.palette,
+          s.transparentIndex
+        ).bytes;
       for (const [k, raw] of s.cels) {
-        const rgba = toRgba(raw, s.colorMode, s.palette, s.transparentIndex);
-        s.cels.set(
-          k,
-          fromRgba(rgba, mode, s.palette, s.transparentIndex).bytes
-        );
+        s.cels.set(k, convert(raw));
+      }
+      for (const past of s.over?.values() ?? []) {
+        past.bytes = convert(past.bytes);
+      }
+      for (const { tileset } of s.layers) {
+        for (const [i, tile] of tileset?.tiles.entries() ?? []) {
+          tileset?.tiles.splice(i, 1, convert(tile));
+        }
       }
       s.colorMode = mode;
       s.modified = true;
@@ -878,7 +1051,7 @@ export const createFakeLink = ({
       });
       entry.redo = [];
       entry.state = s;
-      return { result: { colorMode: mode } };
+      return { result: { colorMode: mode, ...changeOf(entry) } };
     },
     commit(
       {
@@ -888,7 +1061,9 @@ export const createFakeLink = ({
         writes,
         props,
         tiles,
+        change,
       }: {
+        change?: number;
         sprite?: number | string;
         label: string;
         ops: Op[];
@@ -899,31 +1074,15 @@ export const createFakeLink = ({
       blobs: Uint8Array[]
     ): Reply {
       const entry = need(sprite);
+      const refused = stale(entry, change);
+      if (refused) {
+        return refused;
+      }
       const next = clone(entry.state);
-      const conflicts: { write?: number; check?: number; blob?: number }[] = [];
+      const conflicts: { write: number; blob?: number }[] = [];
       const current: Uint8Array[] = [];
-      const compare = (
-        which: { write?: number; check?: number },
-        cur: Uint8Array | null,
-        base: Uint8Array | null
-      ) => {
-        const blank = blankRaw(next);
-        if (!equal(cur ?? blank, base ?? blank)) {
-          conflicts.push({
-            ...which,
-            ...(cur && { blob: current.push(Uint8Array.from(cur)) - 1 }),
-          });
-        }
-      };
       try {
-        for (const op of ops as (Op & { checks?: WireCheck[] })[]) {
-          for (const c of op.checks ?? []) {
-            compare(
-              { check: c.id },
-              next.cels.get(key(c.layer, c.frame)) ?? null,
-              c.base === null ? null : blobs[c.base]
-            );
-          }
+        for (const op of ops) {
           applyOp(next, op);
         }
         if (tiles) {
@@ -942,12 +1101,15 @@ export const createFakeLink = ({
         }
         throw error;
       }
-      for (const [i, w] of writes.entries()) {
-        compare(
-          { write: i },
-          next.cels.get(key(w.layer, w.frame)) ?? null,
-          w.base === null ? null : blobs[w.base]
-        );
+      const blank = blankRaw(next);
+      for (const [write, w] of writes.entries()) {
+        const cur = next.cels.get(key(w.layer, w.frame));
+        if (!equal(cur ?? blank, w.base === null ? blank : blobs[w.base])) {
+          conflicts.push({
+            write,
+            ...(cur && { blob: current.push(Uint8Array.from(cur)) - 1 }),
+          });
+        }
       }
       if (conflicts.length) {
         return {
@@ -955,28 +1117,13 @@ export const createFakeLink = ({
           result: { applied: false, conflicts, reason: "conflict" },
         };
       }
-      for (const w of writes) {
-        // Like Aseprite's pencil and eraser, a write to a linked cel writes every frame linked to it.
-        const k = key(w.layer, w.frame);
-        const group = next.links.get(k);
-        const targets =
-          group === undefined
-            ? [k]
-            : [...next.links.keys()].filter(
-                (x) =>
-                  x.slice(0, x.lastIndexOf("@")) === w.layer &&
-                  next.links.get(x) === group
-              );
-        for (const t of targets) {
-          if (w.next === null) {
-            next.cels.delete(t);
-            next.links.delete(t);
-          } else {
-            next.cels.set(t, Uint8Array.from(blobs[w.next]));
-          }
-        }
+      writeCels(next, writes, blobs);
+      const missing = setProps(next, props);
+      if (missing) {
+        return {
+          result: { applied: false, message: missing, reason: "structure" },
+        };
       }
-      setProps(next, props);
       next.modified = true;
       entry.undo.push({ agent: true, label, state: entry.state });
       entry.redo = [];
@@ -986,6 +1133,7 @@ export const createFakeLink = ({
           applied: true,
           cels: writes.length + (tiles?.maps?.length ?? 0),
           label,
+          ...changeOf(entry),
         },
       };
     },
@@ -1127,7 +1275,9 @@ export const createFakeLink = ({
       remap,
       from,
       max = 256,
+      change,
     }: {
+      change?: number;
       sprite?: number | string;
       colors?: string[];
       remap?: number[];
@@ -1135,6 +1285,10 @@ export const createFakeLink = ({
       max?: number;
     }): Reply {
       const entry = need(sprite);
+      const refused = stale(entry, change);
+      if (refused) {
+        return refused;
+      }
       const s = clone(entry.state);
       if (from === "art") {
         const seen = new Set<string>(["#00000000"]);
@@ -1149,7 +1303,8 @@ export const createFakeLink = ({
       } else {
         s.palette = [...(colors ?? [])];
         if (remap && s.colorMode === "indexed") {
-          for (const raw of s.cels.values()) {
+          const past = s.over?.values().map((x) => x.bytes) ?? [];
+          for (const raw of [...s.cels.values(), ...past]) {
             raw.set(raw.map((i) => remap[i] ?? i));
           }
         }
@@ -1158,7 +1313,7 @@ export const createFakeLink = ({
       entry.undo.push({ agent: true, label: "setPalette", state: entry.state });
       entry.redo = [];
       entry.state = s;
-      return { result: { palette: s.palette } };
+      return { result: { palette: s.palette, ...changeOf(entry) } };
     },
     read_file({ path, tiles }: { path: string; tiles?: boolean }): Reply {
       const saved = files.get(path);
@@ -1184,7 +1339,13 @@ export const createFakeLink = ({
       sprite?: number | string;
       tiles?: boolean;
     }): Reply {
-      return snapshotOf(need(sprite).state, tiles === true);
+      const entry = need(sprite);
+      const reply = snapshotOf(entry.state, tiles === true);
+      Object.assign(
+        (reply.result as { sprite: object }).sprite,
+        changeOf(entry)
+      );
+      return reply;
     },
     sprites({ select }: { select?: number | string } = {}): Reply {
       if (select !== undefined) {
@@ -1217,6 +1378,7 @@ export const createFakeLink = ({
   };
 
   const link: FakeLink = {
+    afterRequest: null,
     /** An artist edit outside any program: mutates RGBA view and stores back in the sprite's color mode. */
     artist(id, layer, frame, fn) {
       const entry = byId(id);
@@ -1261,14 +1423,21 @@ export const createFakeLink = ({
       if (!Object.hasOwn(handlers, cmd)) {
         throw new Error(`Unknown command '${cmd}'.`);
       }
+      checkArgs(cmd, args);
       const h = handlers[cmd as keyof typeof handlers] as (
         a: never,
         b: Uint8Array[]
       ) => Reply;
-      const { result, blobs: out = [] } = h(
-        structuredClone(args) as never,
-        blobs
-      );
+      const a = structuredClone(args) as { read?: boolean; sprite?: number };
+      let { result, blobs: out = [] } = h(a as never, blobs);
+      const { reason } = result as { reason?: string };
+      if (a.read && !reason && compareVersions(extension, "0.7.0") >= 0) {
+        // handlers.lua adds the state right after the change to the reply.
+        const after = handlers.snapshot({ sprite: a.sprite, tiles: true });
+        result = { ...(result as object), snapshot: after.result };
+        out = after.blobs ?? [];
+      }
+      await link.afterRequest?.(cmd);
       return { blobs: out, result: result as T };
     },
     setExtension(version: string) {
