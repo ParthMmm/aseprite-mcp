@@ -530,6 +530,18 @@ case("color_mode converts RGB to indexed and back, keeping the artist's active s
   failsWith(function() call("color_mode", { sprite = id, mode = "rgb", dither = "x" }) end, "Unknown dither 'x'")
 end)
 
+case("an id from before a restart finds no sprite", function()
+  local id = call("new_sprite", { width = 2, height = 2 }).spriteId
+  local time = os.time
+  os.time = function() return time() + 1 end
+  local restarted = module("handlers")
+  os.time = time
+  local now = restarted.handle("sprites", {}, {}).sprites
+  check(#now > 0, "the sprites are still open")
+  for _, s in ipairs(now) do check(s.id ~= id, "another id for " .. s.name) end
+  failsWith(function() restarted.handle("snapshot", { sprite = id }, {}) end, "No open sprite")
+end)
+
 case("sprites lists stable ids and select activates by id or name", function()
   local a = call("new_sprite", { width = 5, height = 5 }).spriteId
   local b = call("new_sprite", { width = 6, height = 6 }).spriteId

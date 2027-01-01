@@ -66,7 +66,7 @@ CI runs typecheck, check, and every test except `test/aseprite.test.ts`. Run `np
 
 <important if="you are changing the wire protocol or the messages between the daemon and the Lua extension">
 
-- Bump `PROTOCOL` in both `src/wire.ts` and `extension/plugin.lua`.
+- Bump `PROTOCOL` in both `src/wire.ts` and `extension/plugin.lua` only when an older extension or daemon could no longer work. Optional fields gated on the extension version keep it.
 - Pixels cross as full-canvas `Image.bytes` in the sprite's color mode; `src/wire.ts` is the only place that converts to RGBA.
 - New handler features that the daemon depends on need an extension version bump and a version gate (see `src/session.ts`).
 </important>
