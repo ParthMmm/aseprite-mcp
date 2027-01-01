@@ -2129,7 +2129,7 @@ const pendingOf = (
 
 /**
  * 3-way merge for one cel: ours where ours != base, theirs elsewhere; where both changed differently the artist wins.
- * A background layer is transparent only where the canvas grew, and there Aseprite's fill is nobody's edit.
+ * `background`: the program's own resize grew this background layer, and Aseprite's fill of it is nobody's edit.
  */
 const merge3 = (
   base: Uint8Array | null,
@@ -2710,6 +2710,9 @@ const mergeCel = (
   }
 };
 
+const resizes = (p: Plan): boolean =>
+  p.ops.some((op) => op.op === "canvas.resize");
+
 /** Merges the cels that differ from what a commit was based on, as the extension sent them back. */
 const mergeConflicts = (
   { sprite: s, structure }: DraftState,
@@ -2725,13 +2728,15 @@ const mergeConflicts = (
     }
     const raw = current[c.blob ?? -1] ?? null;
     const base = raw && toRgba(raw, s.colorMode, s.palette, s.transparentIndex);
-    const l = structure.layers.find((x) => x.path === w.layer);
-    mergeCel(merge, w.key, w.buf, w.buf, { base, raw }, l?.background);
+    const filled =
+      resizes(p) &&
+      structure.layers.some((l) => l.path === w.layer && l.background);
+    mergeCel(merge, w.key, w.buf, w.buf, { base, raw }, filled);
   }
 };
 
 /** Merges the pixels the program drew into `now`, whose ops are replayed. */
-const mergeWrites = (d: DraftState, now: DraftState): Merge => {
+const mergeWrites = (d: DraftState, now: DraftState, grown = false): Merge => {
   const merge: Merge = { lost: 0, merged: new Set() };
   const drawn = new Set<CelBuf>();
   const into = new Map<CelBuf, CelBuf>();
@@ -2762,7 +2767,7 @@ const mergeWrites = (d: DraftState, now: DraftState): Merge => {
         : { base: null, cur: null, link: null, raw: null };
     into.set(buf, ours);
     now.cels.set(key, buf);
-    mergeCel(merge, key, buf, ours, { base, raw }, l.background);
+    mergeCel(merge, key, buf, ours, { base, raw }, grown && l.background);
   }
   return merge;
 };
@@ -2836,7 +2841,8 @@ const rebase = (
   d: DraftState,
   own: Plan,
   now: DraftState,
-  was: DraftState | null = heldOf(d)
+  was: DraftState | null = heldOf(d),
+  grown = false
 ): Merge => {
   const news = newsIn(was, now);
   const moved = was && sizeOrMode(was) !== sizeOrMode(now);
@@ -2849,7 +2855,7 @@ const rebase = (
   if (moved && writes.length + tiles.maps.length + tiles.tilesets.length) {
     throw new Error(`the sprite is ${size} now`);
   }
-  const result = mergeWrites(d, now);
+  const result = mergeWrites(d, now, grown);
   moveTiles(now, tiles);
   moveCelProps(now, props);
   moveSliceEdits(now, slicesOp(d.baseSlices, d.structure.slices));
@@ -3110,7 +3116,12 @@ export const createSpriteStore = ({
     };
 
     /** Takes in the sprite as this program's own change left it, with the edits staged while that ran. */
-    const adopt = (st: State, what: string, now: DraftState): void => {
+    const adopt = (
+      st: State,
+      what: string,
+      now: DraftState,
+      resized = false
+    ): void => {
       const { d } = st;
       lastSeen.set(now.sprite.id, baseMap(now));
       st.refused = false;
@@ -3123,15 +3134,15 @@ export const createSpriteStore = ({
         if (size !== sizeOrMode(heldOf(d))) {
           throw new Error(`the sprite is ${size} now`);
         }
-        if (rebase(d, buildPlan(d), now, heldOf(now)).lost) {
+        if (rebase(d, buildPlan(d), now, heldOf(now), resized).lost) {
           throw new Error("they draw over pixels that it changed");
         }
       } catch (error) {
         st.d = draftOn(heldOf(now));
-        throw new Error(
-          `${what} is in Aseprite, but the edits staged while it ran do not fit any more and are dropped: ${(error as Error).message}. Stage them again.`,
-          { cause: error }
-        );
+        const text = `${what} is in Aseprite, but the edits staged while it ran do not fit any more and are dropped: ${(error as Error).message}. Stage them again.`;
+        // A program that does not await the change never sees the error.
+        notes.push(text);
+        throw new Error(text, { cause: error });
       }
     };
 
@@ -3220,7 +3231,7 @@ export const createSpriteStore = ({
         // does not send: pixels past the old edge. So read the sprite back.
         const reread =
           !changed.length &&
-          plan.ops.some((op) => op.op === "canvas.resize") &&
+          resizes(plan) &&
           (numberOf(sent) === undefined ||
             sent.structure.layers.some((l) => l.background));
         const { args, blobs } = wireCommit(sent, plan, label);
@@ -3237,7 +3248,7 @@ export const createSpriteStore = ({
           const done = info({ cels: result.cels ?? 0, pixels: plan.pixels });
           noteCommit(done);
           if (reread) {
-            adopt(st, what, await stateAfter(id, result, current));
+            adopt(st, what, await stateAfter(id, result, current), true);
           }
           return done;
         }

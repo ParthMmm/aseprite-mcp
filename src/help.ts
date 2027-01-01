@@ -137,7 +137,7 @@ export const TOPICS: Record<HelpTopic, string> = {
   artist's pixels and is not counted in lost.
 - Commits, setPalette, setColorMode, undo, redo and changes() on one sprite run one after another, awaited or not.
   Edits made while one runs go in with the next commit. If they do not fit what it changed, it throws an error that
-  says it is in and that they are dropped.
+  says it is in and that they are dropped, and the result's warnings say so too.
 - New colours from both sides on an indexed sprite go into the palette together, and your pixels get their indexes
   worked out again.
 - An edit that would undo what someone else did since you read the sprite stops and changes nothing: a crop that

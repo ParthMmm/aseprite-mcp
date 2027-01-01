@@ -1202,6 +1202,26 @@ for (const extension of ["0.7.0", "0.6.0"]) {
     assert.deepEqual(session.notes, []);
   });
 
+  for (const mode of ["rgb", "indexed"] as const) {
+    test(`a stroke on a transparent part of a background layer wins (${mode}, extension ${extension})`, async () => {
+      const { d, link, now, session } = await open(extension);
+      if (mode === "indexed") {
+        await d.setPalette({ colors: INDEXED });
+        await d.setColorMode("indexed");
+      }
+      now().layers[0].background = true;
+      await session.open({ id: d.id });
+      draw(1, G)(d);
+      draw(2, G)(d);
+      during(link, "commit", () =>
+        link.artist(d.id, "Layer 1", 0, (bytes) => bytes.set(R, 4))
+      );
+      const info = await d.commit("green");
+      assert.deepEqual([info.lost, info.merged], [1, 1]);
+      shows(R, R, G)(now());
+    });
+  }
+
   test(`edits staged while a background layer grows go in (extension ${extension})`, async () => {
     const { d, link, now, session } = await withBackground(extension);
     grow(d);
@@ -1301,7 +1321,7 @@ test("changes() leaves pixels past the canvas edge in the warning, and a later e
 });
 
 test("edits that no longer fit what was done meanwhile are dropped with an error, and the program goes on", async () => {
-  const { d, link, now } = await open();
+  const { d, link, now, session } = await open();
   during(link, "color_mode", () => draw(1, G)(d));
   await assert.rejects(
     d.setColorMode("gray"),
@@ -1314,6 +1334,10 @@ test("edits that no longer fit what was done meanwhile are dropped with an error
   during(link, "history", () => draw(2, R)(d));
   await assert.rejects(d.undo(), /undo\(\) is in Aseprite.*pixels that it/u);
   assert.deepEqual(at(now(), 2), NONE);
+  // For a program that did not await them.
+  assert.equal(session.notes.length, 2);
+  assert.match(session.notes[0], /^setColorMode is in.*are dropped/u);
+  assert.match(session.notes[1], /^undo\(\) is in.*are dropped/u);
 });
 
 test("sprite() keeps edits made after a commit that followed a stopped one", async () => {
