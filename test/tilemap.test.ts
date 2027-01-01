@@ -413,3 +413,26 @@ test("an artist's cel smaller than the canvas grows when the program places tile
   );
   assert.deepEqual(again.value, [[1, 2]]);
 });
+
+for (const extension of ["0.6.0", "0.7.0"]) {
+  test(`a program can clear a tilemap cel and place tiles in it again (extension ${extension})`, async () => {
+    const { run } = await setup(extension);
+    const r = pass(
+      await run(`${MAKE}
+        const c = s.cel("map")
+        c.tiles({ x: 1 }, ["x"])
+        c.tiles({ o: 0 }, ["o"])
+        await s.commit("placed and cleared")
+        c.tiles({ x: 1 }, ["x"])
+        await s.commit("placed")
+        c.tiles({ o: 0 }, ["o"])
+        await s.commit("cleared")
+        c.tiles({ G: 2 }, [".G"])
+        await s.commit("placed again")
+        return c.readTiles().rows
+      `)
+    );
+    assert.deepEqual(r.value, [[0, 2]]);
+    assert.equal(r.commit.length, 4);
+  });
+}

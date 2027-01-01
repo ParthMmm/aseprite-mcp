@@ -844,13 +844,22 @@ const snapshotTilemaps = (
   }
 };
 
+/** The cels that Aseprite deletes because the plan leaves nothing in them. */
+const deletedBy = (p?: Plan): Set<CelBuf | T.TileCel | undefined> =>
+  new Set([
+    ...(p?.writes.filter((w) => !w.next).map((w) => w.buf) ?? []),
+    ...(p?.tiles.maps.filter((m) => !m.next).map((m) => m.cel) ?? []),
+  ]);
+
 /** What Aseprite holds of a draft once `p` is in. Its pixels are shared: nothing writes them. */
 const heldState = (d: DraftState, p?: Plan): DraftState => {
   const written = new Map(p?.writes.map((w) => [w.buf, w]));
+  const maps = new Map(p?.tiles.maps.map((m) => [m.cel, m.next]));
+  const gone = deletedBy(p);
   const bufs = new Map<CelBuf, CelBuf>();
   for (const buf of d.cels.values()) {
     const w = written.get(buf);
-    const map = buf.tiles && (buf.tiles.cur ?? buf.tiles.base);
+    const map = buf.tiles && (maps.get(buf.tiles) ?? buf.tiles.base);
     const base = map ? { ...map, cells: new Uint32Array(map.cells) } : null;
     bufs.set(buf, {
       ...(w ? { base: w.next, link: buf.link, raw: w.raw } : buf),
@@ -885,7 +894,7 @@ const heldState = (d: DraftState, p?: Plan): DraftState => {
     // Aseprite deletes a cel that is cleared, in every frame linked to it.
     cels: new Map(
       [...d.cels]
-        .filter(([, buf]) => written.get(buf)?.next !== null)
+        .filter(([, buf]) => !gone.has(buf) && !gone.has(buf.tiles))
         .map(([k, buf]) => [k, bufs.get(buf) ?? buf])
     ),
     ops: [],
