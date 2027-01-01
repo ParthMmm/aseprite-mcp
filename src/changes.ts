@@ -139,11 +139,11 @@ const pictureOf = (d: DraftState, key: CelKey | undefined): Picture => {
   return { raw: null, rect, rgba };
 };
 
-/** How many pixels of `now` differ from `was` and pass `hit`; i is the pixel's place in `now`. */
+/** How many pixels of `now` differ from `was` and pass `hit`; i is the pixel's place in `now`, `old` what `was` had. */
 const countNew = (
   was: Picture,
   now: Picture,
-  hit: (x: number, y: number, i: number) => boolean
+  hit: (x: number, y: number, i: number, old: number) => boolean
 ): number => {
   const [x0, y0, w] = now.rect;
   const [wx, wy, ww, wh] = was.rect;
@@ -156,7 +156,7 @@ const countNew = (
       inside && was.rgba
         ? visibleKey(was.rgba, ((y - wy) * ww + x - wx) * 4)
         : 0;
-    if (old !== visibleKey(now.rgba as Uint8Array, i) && hit(x, y, i)) {
+    if (old !== visibleKey(now.rgba as Uint8Array, i) && hit(x, y, i, old)) {
       n += 1;
     }
   }
@@ -208,6 +208,7 @@ export interface News {
   kept: () => boolean;
   /** A layer that others moved in the stack: the program may not move it. */
   moved?: Layer;
+  /** Only pixels on the canvas changed, in a cel whose pixels changes() lists. */
   stroke?: boolean;
 }
 
@@ -250,7 +251,6 @@ const newStrokes = (was: DraftState | null, now: DraftState): News[] => {
     if (ts && buf.tiles && !T.sameMap(ts, old, buf.tiles.base)) {
       out.push({
         kept: () => !buf.tiles?.cur && (n === 0 || inCels(now, buf)),
-        stroke: true,
         what: `tiles on ${where(key)}`,
       });
     }
@@ -271,6 +271,7 @@ const newStrokes = (was: DraftState | null, now: DraftState): News[] => {
       continue;
     }
     marks.set(buf, mark);
+    const stroke = n === opaque(mark.base);
     out.push({
       // Writing a cel cuts what lies past the canvas edge.
       kept: () =>
@@ -281,8 +282,60 @@ const newStrokes = (was: DraftState | null, now: DraftState): News[] => {
               mark.over?.rgba) ||
               mark.base
           ),
-      stroke: true,
+      stroke,
       what: `${plural(n, "new pixel")} on ${where(key)}`,
+    });
+  }
+  return out;
+};
+
+/** The pixels others erased since `was`. Moving their frame writes its cels anew, which could bring them back. */
+const newHoles = (was: DraftState, now: DraftState): News[] => {
+  const out: News[] = [];
+  const size = sizeOrMode(now);
+  const { width, height } = now.sprite;
+  for (const [key, { tiles }] of size === sizeOrMode(was) ? was.cels : []) {
+    const { layer, frame } = parseKey(key);
+    const l = now.structure.layers.find((x) => x.path === layer);
+    if (!l || frame >= now.structure.durations.length) {
+      continue;
+    }
+    const old = pictureOf(was, key);
+    const erased = new Uint8Array(old.rgba?.length ?? 0);
+    const n = countNew(pictureOf(now, key), old, (_x, _y, i, there) => {
+      if (there === 0) {
+        erased.set((old.rgba as Uint8Array).subarray(i, i + 4), i);
+      }
+      return there === 0;
+    });
+    if (n === 0) {
+      continue;
+    }
+    const [x, y, w, h] = old.rect;
+    const gone = moveCanvas(erased, [w, h], [width, height], [x, y]);
+    const mark: CelBuf = { base: null, cur: null, link: null, raw: null };
+    now.cels.set(celKey(`${layer}${MARK} hole`, frame), mark);
+    /** Whether a cel the program adds to the layer has one of them. */
+    const back = ([k, b]: [CelKey, CelBuf]): boolean => {
+      if (parseKey(k).layer !== l.path || b.base || b.tiles?.base) {
+        return false;
+      }
+      const shown = b.tiles?.cur ? pictureOf(now, k).rgba : b.cur;
+      return (
+        shown !== null &&
+        (sizeOrMode(now) !== size ||
+          gone.some(
+            (_, i) =>
+              i % 4 === 0 &&
+              gone[i + 3] !== 0 &&
+              visibleKey(gone, i) === visibleKey(shown, i)
+          ))
+      );
+    };
+    out.push({
+      kept: () => inCels(now, mark) || !now.cels.entries().some(back),
+      stroke: !tiles && n === opaque(gone),
+      what: `${plural(n, "pixel")} erased on ${where(key)}`,
     });
   }
   return out;
@@ -464,7 +517,11 @@ export const newsIn = (was: DraftState | null, now: DraftState): News[] => {
       out.push({ kept: () => true, what: `slice '${name}' is gone` });
     }
   }
-  out.push(...newStrokes(was, now), ...newFrames(was, now));
+  out.push(
+    ...newStrokes(was, now),
+    ...(was ? newHoles(was, now) : []),
+    ...newFrames(was, now)
+  );
   return out;
 };
 

@@ -1128,7 +1128,9 @@ function M.handle(cmd, args, blobs)
   if result == STALE then return { applied = false, reason = "stale", change = changeOf(resolve(args.sprite)) }, {} end
   if not ok then error(result, 0) end
   -- The sprite as it is right after the change, before anyone else can act.
-  if args and args.read and result.reason == nil then result.snapshot, out = handlers.snapshot(args) end
+  if args and args.read and result.reason == nil then
+    result.snapshot, out = handlers.snapshot({ sprite = args.sprite, tiles = true })
+  end
   return result, out or {}
 end
 

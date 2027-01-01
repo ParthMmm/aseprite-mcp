@@ -130,14 +130,6 @@ const contentOf = (s: State): string =>
     (_key, v: unknown) => (v instanceof Map ? [...v] : v)
   );
 
-/** From older daemons: a cel an op deletes, which must still hold `base`. */
-interface WireCheck {
-  id: number;
-  layer: string;
-  frame: number;
-  base: number | null;
-}
-
 /** A cel write as it travels on the wire: base and next index the blob list, null means no cel. */
 interface WireWrite {
   layer: string;
@@ -234,7 +226,7 @@ const clone = (s: State): State => ({
     }),
   })),
   links: new Map(s.links),
-  over: new Map(s.over),
+  over: new Map(s.over?.entries().map(([k, v]) => [k, { ...v }])),
   palette: [...s.palette],
   props: new Map([...(s.props ?? [])].map(([k, v]) => [k, { ...v }])),
   slices: structuredClone(s.slices),
@@ -250,30 +242,40 @@ class StructureError extends Error {
   override name = "StructureError";
 }
 
-const renameLayer = (s: State, l: FakeLayer, rename: string) => {
-  const from = l.path;
-  const to = from.includes("/")
-    ? from.slice(0, from.lastIndexOf("/") + 1) + rename
-    : rename;
-  for (const x of s.layers) {
-    if (within(x.path, from)) {
-      x.path = to + x.path.slice(from.length);
+/** Gives each cel, with its properties, link and pixels past the edge, a new key; null drops it. */
+const rekey = (
+  s: State,
+  to: (layer: string, frame: number) => string | null
+): void => {
+  const move = <V>(m = new Map<string, V>()): Map<string, V> => {
+    const out = new Map<string, V>();
+    for (const [k, v] of m) {
+      const at = k.lastIndexOf("@");
+      const next = to(k.slice(0, at), Number(k.slice(at + 1)));
+      if (next !== null) {
+        out.set(next, v);
+      }
     }
-  }
-  for (const [k, v] of s.cels.entries().toArray()) {
-    const at = k.lastIndexOf("@");
-    if (!within(k.slice(0, at), from)) {
-      continue;
-    }
-    s.cels.delete(k);
-    s.cels.set(to + k.slice(from.length), v);
-    const p = s.props?.get(k);
-    if (p) {
-      s.props?.delete(k);
-      s.props?.set(to + k.slice(from.length), p);
-    }
-  }
+    return out;
+  };
+  s.cels = move(s.cels);
+  s.props = move(s.props);
+  s.links = move(s.links);
+  s.over = move(s.over);
 };
+
+/** Gives a layer, and what a group holds, another path. */
+const setPath = (s: State, from: string, to: string): void => {
+  const moved = (path: string): string =>
+    within(path, from) ? to + path.slice(from.length) : path;
+  for (const x of s.layers) {
+    x.path = moved(x.path);
+  }
+  rekey(s, (layer, frame) => key(moved(layer), frame));
+};
+
+const renameLayer = (s: State, { path }: FakeLayer, rename: string): void =>
+  setPath(s, path, path.slice(0, path.lastIndexOf("/") + 1) + rename);
 
 const parentOf = (path: string): string =>
   path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
@@ -298,20 +300,13 @@ const placeBlock = (
 
 /** Re-keys cels (and link groups) by frame; null drops the cel. */
 const shiftFrames = (s: State, to: (f: number) => number | null): void => {
-  const move = <V>(m: Map<string, V>, value: (v: V) => V): Map<string, V> => {
-    const out = new Map<string, V>();
-    for (const [k, v] of m) {
-      const at = k.lastIndexOf("@");
-      const f = to(Number(k.slice(at + 1)));
-      if (f !== null) {
-        out.set(key(k.slice(0, at), f), value(v));
-      }
-    }
-    return out;
-  };
-  s.cels = move(s.cels, (v) => v);
-  s.props = move(s.props ?? new Map(), (v) => v);
-  s.links = move(s.links, (v) => to(v) ?? v);
+  rekey(s, (layer, frame) => {
+    const f = to(frame);
+    return f === null ? null : key(layer, f);
+  });
+  for (const [k, first] of s.links) {
+    s.links.set(k, to(first) ?? first);
+  }
   for (const l of s.layers) {
     if (l.tilemaps) {
       const next = new Map<number, FakeTileMap>();
@@ -456,18 +451,8 @@ const moveLayer = (
   }
   const block = s.layers.filter((x) => within(x.path, l.path));
   placeBlock(s, block, op.parent, op.below);
-  const from = l.path;
-  const name = from.slice(from.lastIndexOf("/") + 1);
-  const to = op.parent ? `${op.parent}/${name}` : name;
-  for (const x of block) {
-    x.path = to + x.path.slice(from.length);
-  }
-  for (const [k, v] of s.cels.entries().toArray()) {
-    if (within(k.slice(0, k.lastIndexOf("@")), from)) {
-      s.cels.delete(k);
-      s.cels.set(to + k.slice(from.length), v);
-    }
-  }
+  const name = l.path.slice(l.path.lastIndexOf("/") + 1);
+  setPath(s, l.path, op.parent ? `${op.parent}/${name}` : name);
 };
 
 const setSlices = (s: State, op: Extract<Op, { op: "slices.set" }>): void => {
@@ -611,12 +596,9 @@ const applyOp = (s: State, op: Op) => {
     case "layer.remove": {
       find(op.path);
       s.layers = s.layers.filter((x) => !within(x.path, op.path));
-      for (const k of s.cels.keys()) {
-        if (within(k.slice(0, k.lastIndexOf("@")), op.path)) {
-          s.cels.delete(k);
-          s.props?.delete(k);
-        }
-      }
+      rekey(s, (layer, frame) =>
+        within(layer, op.path) ? null : key(layer, frame)
+      );
       return;
     }
     case "frames.set": {
@@ -785,6 +767,36 @@ const applyTiles = (s: State, tiles: WireTiles, blobs: Uint8Array[]): void => {
   }
 };
 
+/** What handlers.lua can use for an argument; anything else makes it fail. It ignores names it does not know. */
+const ARGS: Record<string, string> = {
+  activate: "boolean",
+  change: "number",
+  colors: "array",
+  discard: "boolean",
+  force: "boolean",
+  guard: "boolean",
+  max: "number",
+  mode: "string",
+  ops: "array",
+  props: "array",
+  remap: "array",
+  steps: "number",
+  tiles: "object",
+  writes: "array",
+};
+
+const checkArgs = (cmd: string, args: object): void => {
+  for (const [name, v] of Object.entries(args)) {
+    // For commit, tiles are the edits; snapshot and read_file take it as a flag.
+    const flag = name === "tiles" && cmd !== "commit";
+    const want = flag ? "boolean" : ARGS[name];
+    const got = Array.isArray(v) ? "array" : typeof v;
+    if (want && v !== undefined && got !== want) {
+      throw new TypeError(`${cmd}: ${name} is a ${got}, not a ${want}.`);
+    }
+  }
+};
+
 export const createFakeLink = ({
   extension: initialExtension = "0.5.0",
 }: FakeLinkOptions = {}): FakeLink => {
@@ -901,6 +913,7 @@ export const createFakeLink = ({
           rows: m.rows,
           x: m.x,
           y: m.y,
+          ...s.props?.get(key(l.path, frame)),
         });
       }
       return { ...l, tileset: tilesets.length - 1 };
@@ -1003,12 +1016,23 @@ export const createFakeLink = ({
         return { result: { colorMode: mode, ...changeOf(entry) } };
       }
       const s = clone(entry.state);
+      const convert = (raw: Uint8Array): Uint8Array =>
+        fromRgba(
+          toRgba(raw, s.colorMode, s.palette, s.transparentIndex),
+          mode,
+          s.palette,
+          s.transparentIndex
+        ).bytes;
       for (const [k, raw] of s.cels) {
-        const rgba = toRgba(raw, s.colorMode, s.palette, s.transparentIndex);
-        s.cels.set(
-          k,
-          fromRgba(rgba, mode, s.palette, s.transparentIndex).bytes
-        );
+        s.cels.set(k, convert(raw));
+      }
+      for (const past of s.over?.values() ?? []) {
+        past.bytes = convert(past.bytes);
+      }
+      for (const { tileset } of s.layers) {
+        for (const [i, tile] of tileset?.tiles.entries() ?? []) {
+          tileset?.tiles.splice(i, 1, convert(tile));
+        }
       }
       s.colorMode = mode;
       s.modified = true;
@@ -1047,30 +1071,10 @@ export const createFakeLink = ({
         return refused;
       }
       const next = clone(entry.state);
-      const conflicts: { write?: number; check?: number; blob?: number }[] = [];
+      const conflicts: { write: number; blob?: number }[] = [];
       const current: Uint8Array[] = [];
-      const compare = (
-        which: { write?: number; check?: number },
-        cur: Uint8Array | null,
-        base: Uint8Array | null
-      ) => {
-        const blank = blankRaw(next);
-        if (!equal(cur ?? blank, base ?? blank)) {
-          conflicts.push({
-            ...which,
-            ...(cur && { blob: current.push(Uint8Array.from(cur)) - 1 }),
-          });
-        }
-      };
       try {
-        for (const op of ops as (Op & { checks?: WireCheck[] })[]) {
-          for (const c of op.checks ?? []) {
-            compare(
-              { check: c.id },
-              next.cels.get(key(c.layer, c.frame)) ?? null,
-              c.base === null ? null : blobs[c.base]
-            );
-          }
+        for (const op of ops) {
           applyOp(next, op);
         }
         if (tiles) {
@@ -1089,12 +1093,15 @@ export const createFakeLink = ({
         }
         throw error;
       }
-      for (const [i, w] of writes.entries()) {
-        compare(
-          { write: i },
-          next.cels.get(key(w.layer, w.frame)) ?? null,
-          w.base === null ? null : blobs[w.base]
-        );
+      const blank = blankRaw(next);
+      for (const [write, w] of writes.entries()) {
+        const cur = next.cels.get(key(w.layer, w.frame));
+        if (!equal(cur ?? blank, w.base === null ? blank : blobs[w.base])) {
+          conflicts.push({
+            write,
+            ...(cur && { blob: current.push(Uint8Array.from(cur)) - 1 }),
+          });
+        }
       }
       if (conflicts.length) {
         return {
@@ -1288,7 +1295,8 @@ export const createFakeLink = ({
       } else {
         s.palette = [...(colors ?? [])];
         if (remap && s.colorMode === "indexed") {
-          for (const raw of s.cels.values()) {
+          const past = s.over?.values().map((x) => x.bytes) ?? [];
+          for (const raw of [...s.cels.values(), ...past]) {
             raw.set(raw.map((i) => remap[i] ?? i));
           }
         }
@@ -1407,20 +1415,17 @@ export const createFakeLink = ({
       if (!Object.hasOwn(handlers, cmd)) {
         throw new Error(`Unknown command '${cmd}'.`);
       }
+      checkArgs(cmd, args);
       const h = handlers[cmd as keyof typeof handlers] as (
         a: never,
         b: Uint8Array[]
       ) => Reply;
-      const a = structuredClone(args) as {
-        read?: boolean;
-        sprite?: number;
-        tiles?: boolean;
-      };
+      const a = structuredClone(args) as { read?: boolean; sprite?: number };
       let { result, blobs: out = [] } = h(a as never, blobs);
       const { reason } = result as { reason?: string };
       if (a.read && !reason && compareVersions(extension, "0.7.0") >= 0) {
         // handlers.lua adds the state right after the change to the reply.
-        const after = handlers.snapshot(a);
+        const after = handlers.snapshot({ sprite: a.sprite, tiles: true });
         result = { ...(result as object), snapshot: after.result };
         out = after.blobs ?? [];
       }

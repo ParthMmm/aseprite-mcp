@@ -3,14 +3,16 @@
 ## Unreleased
 
 - psychoscript `0.20.0` to `0.21.0`. Programs gain `AbortController`, `AbortSignal` and `DOMException`, and values may nest 256 levels deep between a program and the server (32 before).
-- A commit no longer removes or changes what the artist did while the agent's program ran. A crop, the removal of a layer, group or frame, `setPalette`, `setColorMode`, or a layer, tag, slice, tile, cel property or frame duration edit that would undo such work stops, changes nothing and names it; before, most of these went through without a word. Edits that do not touch the artist's work go in as before.
+- A commit no longer removes or changes what the artist did while the agent's program ran. A crop, the removal of a layer, group or frame, the move of a frame, `setPalette`, `setColorMode`, or a layer, tag, slice, tile, cel property or frame duration edit that would undo such work stops, changes nothing and names it; before, most of these went through without a word. Edits that do not touch the artist's work go in as before.
 - When a commit, `setPalette`, `setColorMode`, `undo` or `redo` takes in something the artist did during the program, the result's `warnings` name it. From then on, an edit that could remove or overwrite anything the sprite already held stops until the program calls `sprite()` again; drawing goes on.
-- Edits staged while an unawaited commit runs go in with the next commit, also when the first one meets the artist's edits. Before, they could be lost. If the first commit stops, they are dropped with it and the next commit says so.
+- Commits, `setPalette`, `setColorMode`, `undo`, `redo` and `changes()` on one sprite run one after another, also when the program does not await them, and edits staged while one runs go in with the next commit. Before, those edits could be lost. If a commit stops, they are dropped with it and the next commit says so; if they do not fit what the change did, it throws an error that says so.
+- Growing a background layer and painting its new part in one commit keeps the paint. Before, Aseprite's fill won and the pixels counted in `lost`.
+- After a program clears a cel that is linked to other frames, painting one of those frames paints that frame. Before, the paint could land on another one.
 - A commit on a sprite with two slices of one name no longer writes the second slice's values into the first.
 - Indexed sprites: a commit that meets a new palette color keeps both sides' colors. Before, it could write the agent's pixels with the wrong index.
 - Breaking: removing a frame the artist drew on meanwhile now stops the commit. Before, the frame went and the pixels counted in `lost`.
 - After a stopped commit, `sprite()` in the same program drops the uncommitted edits and shows the sprite as it is now. A commit whose pixels all lost to the artist's now reports `lost`.
-- Aseprite extension `0.7.0`: a change number per sprite, which the extension compares inside Aseprite's transaction. Older extensions still work; with them the daemon checks just before the commit, and what the artist does in the moment between can still be lost.
+- Aseprite extension `0.7.0`: a change number per sprite, which the extension compares inside Aseprite's transaction. Older extensions still work; with them the daemon checks just before the commit, and what the artist does in the moment between, or while a resize goes in, can be lost or go unnamed.
 
 ## 0.5.2 - 2026-12-19
 

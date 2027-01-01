@@ -1218,7 +1218,10 @@ case("read adds the sprite as it is right after the change, and nothing when the
   local id = call("new_sprite", { width = 4, height = 1 }).spriteId
   dot(id, 0, "first")
   for _, request in ipairs({
-    { "commit", { label = "grow", writes = {}, ops = { { op = "canvas.resize", width = 5, height = 1, x = 0, y = 0 } } } },
+    { "commit", {
+      label = "grow", writes = {}, tiles = { tilesets = {}, maps = {} },
+      ops = { { op = "canvas.resize", width = 5, height = 1, x = 0, y = 0 } },
+    } },
     { "palette", { colors = { "#00000000", "#ff0000ff" } } },
     { "color_mode", { mode = "gray" } },
     { "history", { action = "undo" } },
@@ -1226,7 +1229,7 @@ case("read adds the sprite as it is right after the change, and nothing when the
     local cmd, args = request[1], request[2]
     args.sprite, args.read = id, true
     local r, blobs = call(cmd, args)
-    local now, bytes = call("snapshot", { sprite = id })
+    local now, bytes = call("snapshot", { sprite = id, tiles = true })
     same(r.snapshot, now, cmd)
     same(blobs, bytes, cmd .. " pixels")
   end

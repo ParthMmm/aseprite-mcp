@@ -200,12 +200,6 @@ add(
   /1 new pixel on 'sketch' frame 0/u
 );
 add(
-  "crop, a stroke on a new frame",
-  crop,
-  (s) => addFrame(s, row(NONE, NONE, NONE, B)),
-  /1 new pixel on 'Layer 1' frame 1/u
-);
-add(
   "crop and draw, a stroke inside the crop",
   (d) => {
     crop(d);
@@ -695,8 +689,8 @@ add(
   { before: withFrame }
 );
 add(
-  "remove a frame linked to another, a stroke on both",
-  (d) => d.frame(1, { remove: true }),
+  "remove the first of two linked frames, a stroke on both",
+  (d) => d.frame(0, { remove: true }),
   (s) => {
     s.cels.set("Layer 1@0", row(R, B));
     s.cels.set("Layer 1@1", row(R, B));
@@ -713,6 +707,113 @@ add(
   }
 );
 
+// What the artist erased
+const moveFirst: Edit = (d) => d.frame(0, { moveTo: 1 });
+const twoFrames = (s: State): void => {
+  s.cels.set("Layer 1@0", row(R, G));
+  addFrame(s, row(R, G));
+};
+const erase =
+  (frame: number): Artist =>
+  (s) =>
+    s.cels.set(`Layer 1@${frame}`, row(R));
+add(
+  "move a frame, a pixel erased in it",
+  moveFirst,
+  erase(0),
+  /1 pixel erased on 'Layer 1' frame 0/u,
+  { before: twoFrames }
+);
+add(
+  "move a frame and grow, its cel deleted",
+  (d) => {
+    moveFirst(d);
+    d.resize(8, 1, { x: 4, y: 0 });
+  },
+  (s) => s.cels.delete("Layer 1@0"),
+  /2 pixels erased on 'Layer 1' frame 0/u,
+  { before: twoFrames }
+);
+add(
+  "move a frame, its tiles deleted",
+  moveFirst,
+  (s) => s.layers[1].tilemaps?.clear(),
+  /1 pixel erased on 'map' frame 0/u,
+  {
+    before: (s) => {
+      withTile.before(s);
+      placeTile(s, 1, 3);
+      addFrame(s);
+    },
+    ...ix,
+  }
+);
+add(
+  "remove a frame and place tiles on another, its tiles deleted",
+  (d) => {
+    d.frame(1, { remove: true });
+    d.placeTiles("map", 0, { a: 1 }, ["a.a."]);
+  },
+  (s) => s.layers[1].tilemaps?.delete(1),
+  (s) => assert.equal(s.layers[1].tilemaps?.get(0)?.bytes[8], 1),
+  {
+    before: (s) => {
+      withTile.before(s);
+      placeTile(s, 1, 0);
+      addFrame(s);
+      const [[, tiles]] = s.layers[1].tilemaps ?? [];
+      s.layers[1].tilemaps?.set(1, { ...tiles });
+    },
+    ...ix,
+  }
+);
+add(
+  "move a frame, a pixel erased in another one",
+  moveFirst,
+  erase(1),
+  (s) => {
+    shows(R, NONE)(s);
+    assert.deepEqual(at(s, 1, "Layer 1@1"), G);
+  },
+  { before: twoFrames }
+);
+add(
+  "remove a frame and draw on another, a pixel erased in the first",
+  (d) => {
+    d.frame(1, { remove: true });
+    draw(2, B)(d);
+  },
+  erase(1),
+  shows(R, G, B),
+  { before: twoFrames }
+);
+add(
+  "add a copy of the last frame, a pixel erased in it",
+  (d) => d.setFrames(3),
+  erase(1),
+  (s) => assert.deepEqual(at(s, 1, "Layer 1@1"), NONE),
+  { before: twoFrames }
+);
+add(
+  "set a tag, the tag removed",
+  (d) => d.tag("walk", 0, 0, { direction: "reverse" }),
+  (s) => s.tags.pop(),
+  /tag 'walk' is gone/u,
+  { before: (s) => addTag(s, "walk", 0) }
+);
+
+// A cel past the edge, which a commit that grows the canvas meets as a conflict
+add(
+  "draw on a cel that hangs over the edge and grow, a selection",
+  (d) => {
+    draw(1, G)(d);
+    grow(d);
+  },
+  select,
+  shows(NONE, G, R, NONE, NONE, B),
+  { before: (s) => overEdge(s, () => {}) }
+);
+
 const open = async (extension = "0.7.0") => {
   const link = createFakeLink({ extension });
   const store = createSpriteStore({ draftBytes: 1e8, link });
@@ -722,6 +823,19 @@ const open = async (extension = "0.7.0") => {
   await d.commit("seed");
   const now = (): State => link.sprite(d.id).state;
   return { d, link, now, session, store };
+};
+
+const landed = (info: { lost: number; merged: number }): void =>
+  assert.deepEqual([info.lost, info.merged], [0, 0]);
+
+/** Runs something once, just before Aseprite gets this request. */
+const during = (link: FakeLink, name: string, fn: () => void): void => {
+  link.beforeRequest = (cmd) => {
+    if (cmd === name) {
+      link.beforeRequest = null;
+      fn();
+    }
+  };
 };
 
 const run = async (c: Case, extension: string): Promise<void> => {
@@ -837,22 +951,14 @@ test("crop with two layers of one name, a stroke on the lower one", async () => 
 
 test("a resize staged while another commit is under way goes in with the next one", async () => {
   const { d, link, now } = await open();
-  const during = (fn: () => void): void => {
-    link.beforeRequest = (cmd) => {
-      if (cmd === "commit") {
-        link.beforeRequest = null;
-        fn();
-      }
-    };
-  };
   d.layer("top");
-  during(() => grow(d));
+  during(link, "commit", () => grow(d));
   await d.commit("layer");
   await d.commit("grow");
   assert.equal(now().width, 8);
 
   d.writable("Layer 1", 0).set(G, 4);
-  during(() => crop(d));
+  during(link, "commit", () => crop(d));
   await d.commit("pixels");
   d.writable("Layer 1", 0).set(B, 0);
   const info = await d.commit("crop");
@@ -931,6 +1037,24 @@ test("frames linked since the program read them keep both drawings", async () =>
     [1, 2].map((x) => at(now(), x, "Layer 1@1")),
     [NONE, B]
   );
+});
+
+test("painting a frame after linked frames were cleared paints only that frame", async () => {
+  const { d, now, session } = await open("0.6.0");
+  addFrame(now(), row(R));
+  now().links = new Map([
+    ["Layer 1@0", 0],
+    ["Layer 1@1", 0],
+  ]);
+  await session.open({ id: d.id });
+  d.writable("Layer 1", 1).fill(0);
+  await d.commit("clear");
+  d.writable("Layer 1", 1).set(G, 4);
+  await d.commit("paint");
+  assert.deepEqual([at(now(), 1), at(now(), 1, "Layer 1@1")], [null, G]);
+  d.layer("mine");
+  await d.commit("mine");
+  assert.deepEqual(session.notes, []);
 });
 
 test("a sprite that keeps changing ends the commit after 3 retries", async () => {
@@ -1045,19 +1169,196 @@ test("a commit that cannot be planned stops like any other, and sprite() recover
   assert.deepEqual(session.discarded(), []);
 });
 
-test("drawing on what a larger background layer was filled with is no conflict", async () => {
+const withBackground = async (extension: string) => {
+  const it = await open(extension);
+  const s = it.now();
+  withTilemap(s);
+  const tiles = [new Uint8Array(4), Uint8Array.from(B)];
+  s.layers[1].tileset = { grid: [1, 1], tiles };
+  s.layers[0].background = true;
+  s.cels.set("Layer 1@0", row(R, R, R, R));
+  await it.session.open({ id: it.d.id });
+  return it;
+};
+for (const extension of ["0.7.0", "0.6.0"]) {
+  test(`what a larger background layer is filled with is nobody's edit (extension ${extension})`, async () => {
+    const { d, now, session } = await withBackground(extension);
+    d.placeTiles("map", 0, { a: 1 }, ["a"]);
+    grow(d);
+    landed(await d.commit("grow"));
+    assert.equal(now().layers[1].tilemaps?.get(0)?.bytes[0], 1);
+    draw(6, G)(d);
+    landed(await d.commit("draw"));
+    // Growing and painting the new part in one commit.
+    d.resize(10, 1, { x: 0, y: 0 });
+    draw(9, G)(d);
+    landed(await d.commit("both"));
+    assert.deepEqual(
+      [5, 6, 8, 9].map((x) => at(now(), x)),
+      [K, G, K, G]
+    );
+    crop(d);
+    await d.commit("crop");
+    assert.deepEqual(session.notes, []);
+  });
+
+  test(`edits staged while a background layer grows go in (extension ${extension})`, async () => {
+    const { d, link, now, session } = await withBackground(extension);
+    grow(d);
+    during(link, "commit", () => draw(6, G)(d));
+    await d.commit("grow");
+    const info = await d.commit("draw");
+    assert.deepEqual([info.lost, info.merged, at(now(), 6)], [0, 0, G]);
+    crop(d);
+    await d.commit("crop");
+    assert.deepEqual([now().width, session.notes], [2, []]);
+  });
+
+  test(`pixels that a larger canvas brings into view are nobody's edit (extension ${extension})`, async () => {
+    const { d, now, session } = await open(extension);
+    overEdge(now(), () => {});
+    await session.open({ id: d.id });
+    grow(d);
+    await d.commit("grow");
+    await d.setPalette({ colors: ["#ffffff"] });
+    await d.setPalette({ colors: ["#000000"] });
+    crop(d);
+    await d.commit("crop");
+    assert.deepEqual([now().width, session.notes], [2, []]);
+  });
+
+  test(`a program's own changes that it does not wait for are not someone else's (extension ${extension})`, async () => {
+    const { d, link, now, session } = await open(extension);
+    const first = d.setPalette({ colors: INDEXED });
+    draw(1, G)(d);
+    await Promise.all([
+      first,
+      d.setPalette({ colors: INDEXED.slice(0, 2) }),
+      d.commit("green"),
+    ]);
+    draw(0, K)(d);
+    await d.commit("black");
+    const back = d.undo();
+    d.layer("mine");
+    await Promise.all([back, d.commit("layer"), d.changes()]);
+    // sprite() reads the sprite while this goes in.
+    let top: Promise<unknown> = Promise.resolve();
+    d.layer("top");
+    during(link, "snapshot", () => {
+      top = d.commit("top");
+    });
+    await session.open({ id: d.id });
+    await top;
+    crop(d);
+    await d.commit("crop");
+    shows(R, G)(now());
+    assert.deepEqual(
+      [now().layers.map((l) => l.path), now().palette, session.notes],
+      [["Layer 1", "mine", "top"], INDEXED.slice(0, 2), []]
+    );
+  });
+
+  test(`edits staged while setPalette or undo runs go in (extension ${extension})`, async () => {
+    const { d, link, now, session } = await open(extension);
+    during(link, "palette", () => draw(3, G)(d));
+    await d.setPalette({ colors: INDEXED });
+    await d.commit("green");
+    shows(R, NONE, NONE, G)(now());
+    d.writable("Layer 1", 0).fill(0, 12);
+    await d.commit("clear");
+    // The crop cuts what undo brings back.
+    during(link, "history", () => crop(d));
+    await d.undo();
+    await d.commit("crop");
+    assert.deepEqual([now().width, session.notes], [2, []]);
+  });
+
+  test(`what changes() cannot list stays in the warning and guards later edits (extension ${extension})`, async () => {
+    const { d, now, session } = await withBackground(extension);
+    await d.changes();
+    placeTile(now(), 1, 3);
+    assert.deepEqual(await d.changes(), []);
+    assert.match(session.notes.join(","), /tiles on 'map' frame 0/u);
+    now().layers[1].tilemaps?.clear();
+    assert.deepEqual(await d.changes(), []);
+    assert.match(session.notes.join(","), /1 pixel erased on 'map' frame 0/u);
+    placeTile(now(), 1, 3);
+    await d.changes();
+    d.placeTiles("map", 0, { a: 1 }, ["a"]);
+    await assert.rejects(d.commit("tiles"), /tiles on 'map' frame 0/u);
+  });
+}
+
+test("changes() leaves pixels past the canvas edge in the warning, and a later edit does not cut them", async () => {
+  const { d, now, session } = await open();
+  // The cel's first pixel lies left of the canvas.
+  const bytes = row(B, R);
+  now().over = new Map([["Layer 1@0", { bytes, rect: [-1, 0, 4, 1] }]]);
+  assert.deepEqual(await d.changes(), []);
+  assert.match(session.notes.join(","), /1 new pixel on 'Layer 1' frame 0/u);
+  draw(1, G)(d);
+  await assert.rejects(d.commit("draw"), /new pixels? on 'Layer 1' frame 0/u);
+});
+
+test("edits that no longer fit what was done meanwhile are dropped with an error, and the program goes on", async () => {
+  const { d, link, now } = await open();
+  during(link, "color_mode", () => draw(1, G)(d));
+  await assert.rejects(
+    d.setColorMode("gray"),
+    /setColorMode is in Aseprite, but the edits.*dropped: the sprite is 4x1 gray now/u
+  );
+  assert.equal(now().colorMode, "gray");
+  draw(2, K)(d);
+  await d.commit("black");
+  assert.deepEqual([at(now(), 1), at(now(), 2)], [NONE, K]);
+  during(link, "history", () => draw(2, R)(d));
+  await assert.rejects(d.undo(), /undo\(\) is in Aseprite.*pixels that it/u);
+  assert.deepEqual(at(now(), 2), NONE);
+});
+
+test("sprite() keeps edits made after a commit that followed a stopped one", async () => {
+  const { d, now, session } = await open();
+  await d.setPalette({ colors: Array.from({ length: 256 }, () => "#ff0000") });
+  await d.setColorMode("indexed");
+  draw(1, G)(d);
+  await assert.rejects(d.commit("full"), /palette would need 257 colours/u);
+  draw(1, R)(d);
+  await d.commit("red");
+  draw(2, R)(d);
+  await session.open({ id: d.id });
+  await d.commit("more");
+  shows(R, R, R)(now());
+
+  draw(3, G)(d);
+  await assert.rejects(d.commit("full"), /palette would need 257 colours/u);
+  draw(3, NONE)(d);
+  await repalette(d);
+  draw(3, G)(d);
+  await session.open({ id: d.id });
+  await d.commit("green");
+  shows(R, R, R, G)(now());
+});
+
+test("the warnings name what is gone", async () => {
+  const cases: [(s: State) => unknown, string][] = [
+    [(s) => s.layers.pop(), "layer 'b' is gone"],
+    [(s) => s.tags.pop(), "tag 'walk' is gone"],
+    [(s) => s.slices.pop(), "slice 'hit' is gone"],
+    [(s) => s.frames.pop(), "the sprite has 1 frame now"],
+    [(s) => s.cels.delete("Layer 1@0"), "1 pixel erased on 'Layer 1' frame 0"],
+  ];
   await Promise.all(
-    ["0.7.0", "0.6.0"].map(async (extension) => {
-      const { d, now, session } = await open(extension);
-      now().layers[0].background = true;
-      now().cels.set("Layer 1@0", row(R, R, R, R));
+    cases.map(async ([remove, text]) => {
+      const { d, now, session } = await open();
+      addFrame(now());
+      addLayer(now(), "b");
+      addTag(now(), "walk", 0);
+      now().slices.push({ bounds: [0, 0, 1, 1], name: "hit" });
       await session.open({ id: d.id });
-      grow(d);
-      await d.commit("grow");
-      draw(6, G)(d);
-      const info = await d.commit("draw");
-      assert.deepEqual([info.lost, info.merged], [0, 0]);
-      assert.deepEqual(at(now(), 6), G);
+      remove(now());
+      d.layer("mine");
+      await d.commit("mine");
+      assert.match(session.notes.join(","), new RegExp(`ran: ${text}$`, "u"));
     })
   );
 });

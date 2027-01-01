@@ -882,7 +882,12 @@ const heldState = (d: DraftState, p?: Plan): DraftState => {
   }
   return {
     baseSlices: structuredClone(slices),
-    cels: new Map([...d.cels].map(([k, buf]) => [k, bufs.get(buf) ?? buf])),
+    // Aseprite deletes a cel that is cleared, in every frame linked to it.
+    cels: new Map(
+      [...d.cels]
+        .filter(([, buf]) => written.get(buf)?.next !== null)
+        .map(([k, buf]) => [k, bufs.get(buf) ?? buf])
+    ),
     ops: [],
     props,
     sprite: { ...d.sprite, palette: [...(p?.palette ?? d.sprite.palette)] },
@@ -2122,21 +2127,27 @@ const pendingOf = (
   }
 };
 
-/** 3-way merge for one cel: ours where ours != base, theirs elsewhere; where both changed differently the artist wins. */
+/**
+ * 3-way merge for one cel: ours where ours != base, theirs elsewhere; where both changed differently the artist wins.
+ * A background layer is transparent only where the canvas grew, and there Aseprite's fill is nobody's edit.
+ */
 const merge3 = (
   base: Uint8Array | null,
   ours: Uint8Array | null,
-  theirs: Uint8Array | null
-): { merged: Uint8Array; lost: number } => {
+  theirs: Uint8Array | null,
+  background = false
+): { merged: Uint8Array; lost: number; met: boolean } => {
   const len = (base ?? ours ?? theirs)?.length ?? 0;
   const merged = new Uint8Array(len);
   let lost = 0;
+  let met = false;
   for (let i = 0; i < len; i += 4) {
     const b = base ? visibleKey(base, i) : 0;
     const o = ours ? visibleKey(ours, i) : 0;
     const t = theirs ? visibleKey(theirs, i) : 0;
     const oursChanged = o !== b;
-    const theirsChanged = t !== b;
+    const theirsChanged = t !== b && !(background && b === 0);
+    met ||= theirsChanged;
     if (oursChanged && theirsChanged && o !== t) {
       lost += 1;
     }
@@ -2148,7 +2159,7 @@ const merge3 = (
       merged[i + 3] = src[i + 3];
     }
   }
-  return { lost, merged };
+  return { lost, merged, met };
 };
 
 /** Snaps the draft's cels (one layer or group, or all) to the nearest colour in `colors`; linked cels count once. */
@@ -2680,23 +2691,28 @@ interface Merge {
   merged: Set<CelKey>;
 }
 
-/** Puts a cel's edits onto what Aseprite holds there now; returns the pixels someone else's edit won. */
+/** Puts a cel's edits onto what Aseprite holds there now. */
 const mergeCel = (
+  merge: Merge,
+  key: CelKey,
   into: CelBuf,
   ours: Pick<CelBuf, "base" | "cur">,
-  theirs: Uint8Array | null,
-  raw: Uint8Array | null
-): number => {
-  const { merged, lost } = merge3(ours.base, ours.cur, theirs);
-  into.base = theirs;
+  { base, raw }: Pick<CelBuf, "base" | "raw">,
+  background = false
+): void => {
+  const { merged, lost, met } = merge3(ours.base, ours.cur, base, background);
+  into.base = base;
   into.raw = raw;
   into.cur = merged;
-  return lost;
+  merge.lost += lost;
+  if (met) {
+    merge.merged.add(key);
+  }
 };
 
 /** Merges the cels that differ from what a commit was based on, as the extension sent them back. */
 const mergeConflicts = (
-  { sprite: s }: DraftState,
+  { sprite: s, structure }: DraftState,
   p: Plan,
   reply: CommitReply,
   current: readonly Uint8Array[],
@@ -2708,17 +2724,15 @@ const mergeConflicts = (
       throw new Error("Aseprite sent a malformed commit conflict.");
     }
     const raw = current[c.blob ?? -1] ?? null;
-    const theirs =
-      raw && toRgba(raw, s.colorMode, s.palette, s.transparentIndex);
-    merge.lost += mergeCel(w.buf, w.buf, theirs, raw);
-    merge.merged.add(w.key);
+    const base = raw && toRgba(raw, s.colorMode, s.palette, s.transparentIndex);
+    const l = structure.layers.find((x) => x.path === w.layer);
+    mergeCel(merge, w.key, w.buf, w.buf, { base, raw }, l?.background);
   }
 };
 
 /** Merges the pixels the program drew into `now`, whose ops are replayed. */
 const mergeWrites = (d: DraftState, now: DraftState): Merge => {
-  const merged = new Set<CelKey>();
-  let lost = 0;
+  const merge: Merge = { lost: 0, merged: new Set() };
   const drawn = new Set<CelBuf>();
   const into = new Map<CelBuf, CelBuf>();
   for (const [key, ours] of d.cels) {
@@ -2733,13 +2747,14 @@ const mergeWrites = (d: DraftState, now: DraftState): Merge => {
     if (!first && (!theirs || into.get(theirs) === ours)) {
       continue;
     }
-    if (!now.structure.layers.some((l) => l.path === layer && !l.group)) {
+    const l = now.structure.layers.find((x) => x.path === layer && !x.group);
+    if (!l) {
       throw new Error(`layer '${layer}' was removed or renamed`);
     }
     if (frame >= now.structure.durations.length) {
       throw new Error(`frame ${frame} is gone`);
     }
-    const base = theirs?.base ?? null;
+    const { base, raw } = theirs ?? { base: null, raw: null };
     // Two cels that were linked since each need their own pixels.
     const buf: CelBuf =
       theirs && !into.has(theirs)
@@ -2747,12 +2762,9 @@ const mergeWrites = (d: DraftState, now: DraftState): Merge => {
         : { base: null, cur: null, link: null, raw: null };
     into.set(buf, ours);
     now.cels.set(key, buf);
-    if (diffCount(ours.base, base) > 0) {
-      merged.add(key);
-    }
-    lost += mergeCel(buf, ours, base, theirs?.raw ?? null);
+    mergeCel(merge, key, buf, ours, { base, raw }, l.background);
   }
-  return { lost, merged };
+  return merge;
 };
 
 // moveTiles, moveCelProps and moveSliceEdits put the program's other edits onto `now`.
@@ -2893,7 +2905,7 @@ interface State {
    * sprite anew, edits that could remove or overwrite such work stop.
    */
   mixed?: string;
-  /** The commit under way, and the draft it sends: `d` then starts from what that commit leaves. */
+  /** The commit or change under way, and the draft a commit sends: `d` then starts from what that commit leaves. */
   busy?: Promise<unknown>;
   sending?: DraftState;
   /** The commit failed, and with it went the edits staged on what it would have left. */
@@ -2985,7 +2997,7 @@ export const createSpriteStore = ({
   };
 
   /** Asks for the sprite as it is right after a change; before extension 0.7.0 that takes a second request. */
-  const READ = { read: true, tiles: true };
+  const READ = { read: true };
   const stateAfter = (
     id: number,
     { snapshot: after }: AfterReply,
@@ -3085,14 +3097,40 @@ export const createSpriteStore = ({
         `it gave up after ${MAX_RETRIES} retries, because the sprite kept changing in Aseprite`
       );
 
-    /** Marks a sprite whose draft took in what someone else changed. */
-    const mix = (st: State, changed: string[]): void => {
+    /** Marks a sprite whose draft took in what someone else changed; `shown` when the draft has their pixels now. */
+    const mix = (st: State, changed: string[], shown = false): void => {
       if (changed.length) {
         const some = changed.slice(0, 3).join(", ");
         const what = changed.length > 3 ? `${some} and more` : some;
         st.mixed ??= what;
         notes.push(
-          `someone else changed '${st.d.sprite.name}' (sprite ${st.d.sprite.id}) while this program ran: ${what}`
+          `someone else changed '${st.d.sprite.name}' (sprite ${st.d.sprite.id}) while this program ran: ${what}${shown ? ". Its draft has that now, so what it draws there later covers it" : ""}`
+        );
+      }
+    };
+
+    /** Takes in the sprite as this program's own change left it, with the edits staged while that ran. */
+    const adopt = (st: State, what: string, now: DraftState): void => {
+      const { d } = st;
+      lastSeen.set(now.sprite.id, baseMap(now));
+      st.refused = false;
+      st.d = now;
+      if (!pendingOf(d).dirty) {
+        return;
+      }
+      try {
+        const size = sizeOrMode(now);
+        if (size !== sizeOrMode(heldOf(d))) {
+          throw new Error(`the sprite is ${size} now`);
+        }
+        if (rebase(d, buildPlan(d), now, heldOf(now)).lost) {
+          throw new Error("they draw over pixels that it changed");
+        }
+      } catch (error) {
+        st.d = draftOn(heldOf(now));
+        throw new Error(
+          `${what} is in Aseprite, but the edits staged while it ran do not fit any more and are dropped: ${(error as Error).message}. Stage them again.`,
+          { cause: error }
         );
       }
     };
@@ -3160,6 +3198,7 @@ export const createSpriteStore = ({
           }
         }
         lastSeen.set(id, seen);
+        st.refused = false;
         mix(st, changed);
         if (sent === d) {
           heldOf(next).sprite.change = change;
@@ -3177,15 +3216,17 @@ export const createSpriteStore = ({
           commits.push(info());
           return info();
         }
-        // Aseprite fills what a larger canvas adds to a background layer, so read that back.
-        const fills =
+        // A larger canvas shows Aseprite's fill on a background layer, and what an extension without change numbers
+        // does not send: pixels past the old edge. So read the sprite back.
+        const reread =
           !changed.length &&
           plan.ops.some((op) => op.op === "canvas.resize") &&
-          sent.structure.layers.some((l) => l.background);
+          (numberOf(sent) === undefined ||
+            sent.structure.layers.some((l) => l.background));
         const { args, blobs } = wireCommit(sent, plan, label);
         const { result, blobs: current } = await link.request(
           "commit",
-          { ...args, ...(fills && READ) },
+          { ...args, ...(reread && READ) },
           blobs
         );
         if (!isCommitReply(result)) {
@@ -3195,10 +3236,8 @@ export const createSpriteStore = ({
           land(plan, result.change);
           const done = info({ cels: result.cels ?? 0, pixels: plan.pixels });
           noteCommit(done);
-          const now = fills ? await stateAfter(id, result, current) : null;
-          if (now && !pendingOf(st.d).dirty) {
-            st.d = now;
-            lastSeen.set(id, baseMap(now));
+          if (reread) {
+            adopt(st, what, await stateAfter(id, result, current));
           }
           return done;
         }
@@ -3238,34 +3277,31 @@ export const createSpriteStore = ({
       }
     };
 
-    /** One commit of a sprite at a time. */
-    const commitState = (
-      st: State,
-      label: string
-    ): Promise<CommitInfo | null> => {
-      const run = st.busy
-        ? st.busy.then(() => send(st, label))
-        : send(st, label);
+    /** One commit or change of a sprite at a time, so a program's own change never looks like someone else's. */
+    const queue = <X>(st: State, run: () => Promise<X>): Promise<X> => {
+      const done = st.busy ? st.busy.then(run) : run();
       const wait = async (): Promise<void> => {
-        await Promise.allSettled([run]);
+        await Promise.allSettled([done]);
         if (st.busy === busy) {
           st.busy = undefined;
         }
       };
       const busy = wait();
       st.busy = busy;
-      return run;
+      return done;
     };
 
-    const history = async (
+    const commitState = (
+      st: State,
+      label: string
+    ): Promise<CommitInfo | null> => queue(st, () => send(st, label));
+
+    const revert = async (
       st: State,
       action: "undo" | "redo",
-      n = 1,
-      o: UndoOptions = {}
+      n: number,
+      o: UndoOptions
     ): Promise<UndoResult> => {
-      wholeNumber(`${action}(n): n`, n);
-      checkFlag(`${action}({ force })`, o.force);
-      await st.busy;
       if (pendingOf(st.d).dirty) {
         throw new Error(
           `${action}() would drop this program's uncommitted edits; call await s.commit() first.`
@@ -3304,14 +3340,24 @@ export const createSpriteStore = ({
       const after = await stateAfter(id, reply, blobs);
       const steps = typeof reply.steps === "number" ? reply.steps : n;
       // Undo and redo change the sprite too, so others' changes show in the state before; a stroke leaves no redo.
-      mix(st, changesSince(heldOf(st.d), steps ? before : after));
-      st.d = after;
-      lastSeen.set(id, baseMap(after));
+      mix(st, changesSince(heldOf(st.d), steps ? before : after), true);
+      adopt(st, `${action}()`, after);
       return {
         steps,
         ...(reply.items !== undefined && { items: historySteps(reply.items) }),
-        ...celChanges(before, after),
+        ...celChanges(before, heldOf(after)),
       };
+    };
+
+    const history = async (
+      st: State,
+      action: "undo" | "redo",
+      n = 1,
+      o: UndoOptions = {}
+    ): Promise<UndoResult> => {
+      wholeNumber(`${action}(n): n`, n);
+      checkFlag(`${action}({ force })`, o.force);
+      return await queue(st, () => revert(st, action, n, o));
     };
 
     const undoHistory = async (st: State): Promise<UndoHistory> => {
@@ -3336,7 +3382,7 @@ export const createSpriteStore = ({
     };
 
     /** Palette and colour mode changes apply in Aseprite now, as their own undo step, then the draft re-reads. */
-    const immediate = async (
+    const applyNow = async (
       st: State,
       what: string,
       cmd: string,
@@ -3350,7 +3396,7 @@ export const createSpriteStore = ({
           `${what}: the connected Aseprite extension is ${extension ?? "unknown"}; update the Aseprite extension to ${PALETTE_EXTENSION}.`
         );
       }
-      await commitState(st, AUTO_LABEL);
+      await send(st, AUTO_LABEL);
       const { id } = st.d.sprite;
       if (st.mixed) {
         throw refuse(st, what, changedError(st.mixed));
@@ -3373,9 +3419,9 @@ export const createSpriteStore = ({
           await look(n + 1);
           return;
         }
-        st.d = await stateAfter(id, reply, blobs);
-        mix(st, changed);
-        lastSeen.set(id, baseMap(st.d));
+        const after = await stateAfter(id, reply, blobs);
+        mix(st, changed, true);
+        adopt(st, what, after);
       };
       const look = async (n: number): Promise<void> => {
         if (n > MAX_RETRIES) {
@@ -3389,8 +3435,10 @@ export const createSpriteStore = ({
         }
         await attempt(n, now, changesSince(held, now));
       };
-      await (held.sprite.change === undefined ? look(0) : attempt(0, st.d, []));
+      await (held.sprite.change === undefined ? look(0) : attempt(0, held, []));
     };
+    const immediate = (...args: Parameters<typeof applyNow>): Promise<void> =>
+      queue(args[0], () => applyNow(...args));
 
     const setPalette = async (
       st: State,
@@ -3441,8 +3489,7 @@ export const createSpriteStore = ({
       return [...st.d.sprite.palette];
     };
 
-    const changesOf = async (st: State): Promise<ArtistChange[]> => {
-      await st.busy;
+    const strokesOf = async (st: State): Promise<ArtistChange[]> => {
       const { id } = st.d.sprite;
       const fresh = await snapshot(id);
       const before = lastSeen.get(id) ?? new Map<CelKey, Uint8Array>();
@@ -3513,7 +3560,7 @@ export const createSpriteStore = ({
         }
         return applyCelProps(st.d, layer, frame, o);
       },
-      changes: () => changesOf(st),
+      changes: () => queue(st, () => strokesOf(st)),
       checkpoint: (absPath) => checkpoint(st, absPath),
       close: (o) => close(st, o),
       get colorMode() {
@@ -3742,8 +3789,13 @@ export const createSpriteStore = ({
 
     const open = async (o: OpenSpriteOptions = {}): Promise<SpriteDraft> => {
       const ref = await openRef(o);
-      await Promise.all([...states.values()].map((st) => st.busy));
-      const d = await snapshot(ref);
+      /** Reads the sprite while none of this program's own changes is under way. */
+      const settled = async (): Promise<DraftState> => {
+        await Promise.all([...states.values()].map((st) => st.busy));
+        const now = await snapshot(ref);
+        return states.get(now.sprite.id)?.busy ? await settled() : now;
+      };
+      const d = await settled();
       const known = states.get(d.sprite.id);
       if (known) {
         if (known.refused || !pendingOf(known.d).dirty) {
