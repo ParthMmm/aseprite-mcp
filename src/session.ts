@@ -2713,19 +2713,30 @@ const mergeCel = (
 const resizes = (p: Plan): boolean =>
   p.ops.some((op) => op.op === "canvas.resize");
 
-/** Whether Aseprite may fill a part of a background layer that this commit adds. */
-const fills = (p: Plan): boolean =>
-  resizes(p) ||
-  p.ops.some((op) => op.op === "frames.insert" || op.op === "frames.set");
+/** Whether the commit adds canvas or frames, which Aseprite fills on a background layer. */
+const fills = (d: DraftState, p: Plan): boolean => {
+  let frames = heldOf(d).structure.durations.length;
+  return p.ops.some((op) => {
+    if (op.op === "frames.remove") {
+      frames -= op.count;
+    }
+    return (
+      op.op === "canvas.resize" ||
+      op.op === "frames.insert" ||
+      (op.op === "frames.set" && op.count > frames)
+    );
+  });
+};
 
 /** Merges the cels that differ from what a commit was based on, as the extension sent them back. */
 const mergeConflicts = (
-  { sprite: s, structure }: DraftState,
+  d: DraftState,
   p: Plan,
   reply: CommitReply,
   current: readonly Uint8Array[],
   merge: Merge
 ): void => {
+  const { sprite: s, structure } = d;
   for (const c of reply.conflicts ?? []) {
     const w = p.writes[c.write ?? -1];
     if (!w) {
@@ -2734,7 +2745,7 @@ const mergeConflicts = (
     const raw = current[c.blob ?? -1] ?? null;
     const base = raw && toRgba(raw, s.colorMode, s.palette, s.transparentIndex);
     const filled =
-      fills(p) &&
+      fills(d, p) &&
       structure.layers.some((l) => l.path === w.layer && l.background);
     mergeCel(merge, w.key, w.buf, w.buf, { base, raw }, filled);
   }
@@ -3233,10 +3244,13 @@ export const createSpriteStore = ({
           return info();
         }
         // Aseprite fills what a larger canvas or a new frame adds to a background layer, and a larger canvas shows
-        // what an extension without change numbers does not send: pixels past the old edge. So read the sprite back.
+        // what an extension without change numbers does not send: pixels past the old edge. So read the sprite back,
+        // but not with someone else's work in it: the draft would take that in, and later edits would cover it.
         const reread =
+          !st.mixed &&
           !changed.length &&
-          ((fills(plan) && sent.structure.layers.some((l) => l.background)) ||
+          ((fills(sent, plan) &&
+            sent.structure.layers.some((l) => l.background)) ||
             (resizes(plan) && numberOf(sent) === undefined));
         const { args, blobs } = wireCommit(sent, plan, label);
         const { result, blobs: current } = await link.request(

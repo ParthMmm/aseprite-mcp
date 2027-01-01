@@ -321,7 +321,6 @@ const shiftFrames = (s: State, to: (f: number) => number | null): void => {
   }
 };
 
-// Aseprite's tag rules, one frame at a time (see the frames.insert case in aseprite-handlers.lua).
 /**
  * Aseprite fills what a larger canvas or a new frame adds to a background layer; here in opaque black, or the last
  * swatch.
@@ -334,6 +333,7 @@ const fillBackground = (raw: Uint8Array, s: State): void => {
   raw.set(fromRgba(rgba, s.colorMode, s.palette, s.transparentIndex).bytes);
 };
 
+// Aseprite's tag rules, one frame at a time (see the frames.insert case in aseprite-handlers.lua).
 const insertFrame = (s: State, at: number, duration: number): void => {
   shiftFrames(s, (f) => (f >= at ? f + 1 : f));
   s.frames.splice(at, 0, { duration });

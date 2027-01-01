@@ -1169,6 +1169,9 @@ test("a commit that cannot be planned stops like any other, and sprite() recover
   assert.deepEqual(session.discarded(), []);
 });
 
+const addStroke = (link: FakeLink, id: number, layer: string): void =>
+  link.artist(id, layer, 0, (bytes) => bytes.set(R, 4));
+
 const withBackground = async (extension: string) => {
   const it = await open(extension);
   const s = it.now();
@@ -1222,6 +1225,29 @@ for (const extension of ["0.7.0", "0.6.0"]) {
     await d.commit("one");
     assert.deepEqual([now().frames.length, session.notes], [1, []]);
   });
+
+  const additions: Record<string, Edit> = {
+    "a larger canvas": grow,
+    "a new last frame": (d) => d.setFrames(2),
+    "an inserted frame": (d) => d.frame(1, { insert: 1 }),
+  };
+  for (const [what, enlarge] of Object.entries(additions)) {
+    test(`a stroke beside a background layer still wins after ${what} (extension ${extension})`, async () => {
+      const { d, link, now, session } = await withBackground(extension);
+      d.layer("ink");
+      d.layer("paint");
+      await d.commit("layers");
+      await session.open({ id: d.id });
+      d.writable("paint", 0).set(G, 0);
+      addStroke(link, d.id, "ink");
+      await d.commit("paint");
+      enlarge(d);
+      await d.commit("add");
+      d.writable("ink", 0).set(G, 4);
+      const info = await d.commit("over it");
+      assert.deepEqual([info.lost, at(now(), 1, "ink@0")], [1, R]);
+    });
+  }
 
   for (const mode of ["rgb", "indexed"] as const) {
     test(`a stroke on a transparent part of a background layer wins (${mode}, extension ${extension})`, async () => {
