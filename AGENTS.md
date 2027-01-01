@@ -11,6 +11,7 @@ MCP server that lets an AI agent draw pixel art live in Aseprite. The agent send
 - `src/feedback.ts` - `feedback` tool: runs `agent-feedback submit --json -`, or appends to the host spool
 - `src/help.ts` - `execute` tool description and `help(topic)` texts
 - `src/session.ts` - Sprite Session: drafts, diffs, compare-and-swap commits, conflict merges
+- `src/changes.ts` - what changed between two states of a sprite, and whether an edit would undo it
 - `src/slices.ts` - Slice staging and checks, and the `slices.set` commit op
 - `src/link.ts`, `src/wire.ts` - WebSocket link to the extension and the binary frame protocol
 - `src/render.ts`, `src/blend.ts`, `src/codecs.ts` - views, critique sheets, sprite sheet and GIF export, Aseprite blend modes, PNG/GIF codecs

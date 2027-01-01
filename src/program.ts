@@ -2092,6 +2092,7 @@ export const createProgramRunner = ({
     const all = [
       ...(r.warnings ?? []),
       ...clipped,
+      ...run.session.notes,
       ...notes.slice(0, MAX_LINE_NOTES),
       ...(more > 0 ? [`and ${more} more lines with uneven end runs`] : []),
     ];

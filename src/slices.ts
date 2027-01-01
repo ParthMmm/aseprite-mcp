@@ -197,28 +197,30 @@ const FIELDS = ["name", "bounds", "center", "pivot", "color", "data"] as const;
 export const sameSlice = (a: Slice, b: Slice): boolean =>
   FIELDS.every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
 
-/** The op that turns `was` into `now`, or null when nothing changed. */
+/** The op that turns `was` into `now`, or null when nothing changed. Of slices with one name only the first is set. */
 export const slicesOp = (
   was: readonly DraftSlice[],
   now: readonly DraftSlice[]
 ): SlicesOp | null => {
-  const kept = new Set(now.map((s) => s.from));
-  const remove = was.map((s) => s.name).filter((n) => !kept.has(n));
+  const before = (name: string | null) => was.filter((b) => b.name === name);
+  const after = (name: string | null) => now.filter((s) => s.from === name);
+  const remove = [...new Set(was.map((s) => s.name))].flatMap((name) =>
+    before(name)
+      .slice(after(name).length)
+      .map(() => name)
+  );
   const set: SlicesOp["set"] = [];
   // Aseprite puts each new slice first, so create the draft's last one first to end in the draft's order.
   for (const s of now.toReversed()) {
-    const base = was.find((b) => b.name === s.from);
-    if (base && sameSlice(base, s)) {
+    if (s.from === null) {
+      set.push(plain(s));
       continue;
     }
-    set.push({ ...plain(s), ...(s.from !== null && { from: s.from }) });
+    const same = after(s.from);
+    const base = before(s.from).at(-same.length);
+    if (s === same[0] && !(base && sameSlice(base, s))) {
+      set.push({ ...plain(s), from: s.from });
+    }
   }
   return remove.length || set.length ? { op: "slices.set", remove, set } : null;
-};
-
-/** After a commit: every slice now exists in Aseprite under its draft name. */
-export const rebaseSlices = (slices: DraftSlice[]): void => {
-  for (const s of slices) {
-    s.from = s.name;
-  }
 };

@@ -143,13 +143,17 @@ export const TOPICS: Record<HelpTopic, string> = {
 - The error names what changed. Call sprite() again, in this program or the next: it drops your uncommitted edits
   to that sprite and shows it as it is now. Then make the change again. Edits that setPalette or setColorMode
   committed before they stopped stay in.
-- With an extension older than 0.7.0 the check runs just before the commit, not inside it, and only for resize,
-  removals, setFrames, setPalette, setColorMode and commits on indexed sprites. What the artist does in the moment
-  between, and pixels they moved past the canvas edge, can still be lost. Update the extension to close that gap.
+- When a commit, setPalette, setColorMode, undo or redo takes in something the artist did during your program, or
+  s.changes() something other than the strokes it lists, the result's warnings name it. After that you can still draw, but an edit that could remove or overwrite
+  what the sprite already held (a crop or removal that cuts something, setPalette, setColorMode, or setting a
+  property, tag, slice or tile that is there) stops until you call sprite() again.
+- With an extension older than 0.7.0 the check runs just before the change, not inside it, and not for a commit
+  that only draws on an RGB or gray sprite, which merges. What the artist does in the moment between, and pixels
+  they moved past the canvas edge, can still be lost. Update the extension to close that gap.
 - s.changes() lists what the artist drew since you last looked (layer, frame, rect, palette, rows).
   The first call on a sprite compares against the state your first sprite() call saw.
   undo, redo, setPalette and setColorMode re-read the sprite, so changes() then misses artist edits made
-  before them. Call s.changes() first if you need those edits.
+  before them; the warnings only name them. Call s.changes() first if you need those edits.
 - "this part" or "here": the artist's selection is s.selection(); pass rect: "selection" to any method.
   Both use the selection's bounding rect, but clear, dither, recolor, outline and rect with fill also keep to
   its exact shape, and mask: "selection" clips any drawing call to it (help("maps")).

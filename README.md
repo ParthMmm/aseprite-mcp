@@ -399,9 +399,9 @@ Each program is one undo step in Aseprite. Press Ctrl+Z (Cmd+Z on macOS) to undo
 
 The program edits a private draft of the sprite. At commit, the daemon compares each cel it wrote with what Aseprite holds now. If you changed the same cel meanwhile, the daemon merges both edits. Where you both changed the same pixel, your edit wins. The commit result reports `merged` cels and `lost` pixels (the agent's). New colors from both of you on an indexed sprite go into the palette together.
 
-An edit that would undo anything else you did since the agent read the sprite stops, changes nothing and tells the agent what you changed: a crop that cuts your new pixels, removing a layer or frame you drew on, a palette or color mode change that recolors your new pixels, or setting a tag, slice, tile, opacity or duration that you set too. The agent calls `sprite()` again to see the sprite as it is now. Edits that do not touch your work go in.
+An edit that would undo anything else you did since the agent read the sprite stops, changes nothing and tells the agent what you changed: a crop that cuts your new pixels, removing a layer or frame you drew on, a palette or color mode change that recolors your new pixels, or setting a tag, slice, tile, opacity or duration that you set too. The agent calls `sprite()` again to see the sprite as it is now. Edits that do not touch your work go in, and the result's `warnings` tell the agent what you did meanwhile. After that, the agent can still draw in the same program, but edits that could remove or overwrite anything the sprite already held stop until it calls `sprite()` again.
 
-For this the extension (`0.7.0`) numbers every change of a sprite that Aseprite's undo history records. The daemon sends the number its edit was worked out on, and the extension compares it inside Aseprite's transaction before it changes anything. If the numbers differ, the daemon reads the sprite again and either works the edit out on the new state or stops. After three retries it gives up. With an older extension the daemon reads the sprite just before a resize, a removal, `setFrames`, `setPalette`, `setColorMode` or a commit on an indexed sprite instead; what you do in the moment between that and the commit can still be lost.
+For this the extension (`0.7.0`) numbers every change of a sprite that Aseprite's undo history records. The daemon sends the number its edit was worked out on, and the extension compares it inside Aseprite's transaction before it changes anything. If the numbers differ, the daemon reads the sprite again and either works the edit out on the new state or stops. After three retries it gives up. With an older extension the daemon instead reads the sprite just before `setPalette`, `setColorMode`, every commit that does more than draw, and every commit on an indexed sprite; what you do in the moment between that and the change can still be lost.
 
 `s.changes()` lists what you drew since the agent last looked. Use `s.selection()` or `rect: "selection"` for "this part".
 
@@ -435,6 +435,7 @@ See [GLOSSARY.md](GLOSSARY.md) for the domain terms used across the codebase.
 | `src/program.ts` | `psychoscript` sandbox runtime and the `execute` tool API |
 | `src/worker.ts`, `src/worker-entry.ts` | Program Worker: runs programs in a worker thread and ends it at the time limit |
 | `src/session.ts` | Sprite Session over `Link` (drafts, diffs, compare-and-swap commits, conflict merges, artist changes) |
+| `src/changes.ts` | What changed between two states of a sprite, and whether an edit would undo it |
 | `src/slices.ts` | Slice staging, checks and the commit op |
 | `src/link.ts`, `src/wire.ts` | Authenticated WebSocket transport and binary frame protocol |
 | `src/render.ts`, `src/codecs.ts` | Compositing, Views, Critique Sheets, sprite sheet/GIF export, and PNG/GIF codecs |

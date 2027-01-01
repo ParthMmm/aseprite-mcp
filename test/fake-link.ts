@@ -3,11 +3,11 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import nodePath from "node:path";
 
+import { moveCanvas } from "../src/changes.ts";
 import { formatHex } from "../src/color.ts";
 import { compareVersions } from "../src/link.ts";
 import type { Link, LinkReply, LinkStatus } from "../src/link.ts";
 import type { Rect } from "../src/raster.ts";
-import { moveCanvas } from "../src/session.ts";
 import type { Op, Tag } from "../src/session.ts";
 import type { Slice } from "../src/slices.ts";
 import { fromRgba, toRgba } from "../src/wire.ts";
@@ -94,7 +94,7 @@ interface State {
   links: Map<string, number>;
   /** The whole image of a cel that reaches past the canvas edge, by cel key. */
   over?: Map<string, { rect: Rect; bytes: Uint8Array }>;
-  /** Cel properties by cel key; they stay at their key when frames or layers move. */
+  /** Cel properties by cel key. */
   props?: Map<string, FakeCelProps>;
 }
 
@@ -163,6 +163,8 @@ export interface FakeLink extends Link {
     fn: (bytes: Uint8Array, width: number) => void
   ) => void;
   beforeRequest: ((cmd: string, args: object) => unknown) | null;
+  /** Called after Aseprite handled a request, before the daemon goes on. */
+  afterRequest: ((cmd: string) => unknown) | null;
   log: string[];
   sprite: (id: number) => Entry;
   setExtension: (version: string) => void;
@@ -265,6 +267,11 @@ const renameLayer = (s: State, l: FakeLayer, rename: string) => {
     }
     s.cels.delete(k);
     s.cels.set(to + k.slice(from.length), v);
+    const p = s.props?.get(k);
+    if (p) {
+      s.props?.delete(k);
+      s.props?.set(to + k.slice(from.length), p);
+    }
   }
 };
 
@@ -303,6 +310,7 @@ const shiftFrames = (s: State, to: (f: number) => number | null): void => {
     return out;
   };
   s.cels = move(s.cels, (v) => v);
+  s.props = move(s.props ?? new Map(), (v) => v);
   s.links = move(s.links, (v) => to(v) ?? v);
   for (const l of s.layers) {
     if (l.tilemaps) {
@@ -343,6 +351,15 @@ const removeFrame = (s: State, at: number): void => {
   }
 };
 
+/** Aseprite fills what a larger canvas adds to a background layer; here in opaque black, or the last swatch. */
+const fillBackground = (raw: Uint8Array, s: State): void => {
+  const rgba = toRgba(raw, s.colorMode, s.palette, s.transparentIndex);
+  for (let i = 3; i < rgba.length; i += 4) {
+    rgba[i] = 255;
+  }
+  raw.set(fromRgba(rgba, s.colorMode, s.palette, s.transparentIndex).bytes);
+};
+
 const resizeState = (
   s: State,
   op: Extract<Op, { op: "canvas.resize" }>
@@ -366,10 +383,14 @@ const resizeState = (
       fill
     );
     s.over?.delete(k);
+    if (s.layers.find((l) => k.startsWith(`${l.path}@`))?.background) {
+      fillBackground(moved, s);
+    }
     if (hasVisible(moved, s)) {
       s.cels.set(k, moved);
     } else {
       s.cels.delete(k);
+      s.props?.delete(k);
     }
   }
   for (const x of s.slices) {
@@ -540,14 +561,16 @@ const setTag = (s: State, op: Extract<Op, { op: "tag.set" }>): void => {
 };
 
 /** Cel properties after the writes, as extension 0.6.0 applies them; cels without pixels are skipped. */
+/** Like handlers.lua, refuses a cel that is not there; returns why. */
 const setProps = (
   s: State,
   props: (FakeCelProps & { layer: string; frame: number })[] = []
-): void => {
+): string | null => {
   for (const { layer, frame, ...p } of props) {
     const k = key(layer, frame);
-    if (!s.cels.has(k)) {
-      continue;
+    const tiles = s.layers.find((l) => l.path === layer)?.tilemaps;
+    if (!s.cels.has(k) && !tiles?.has(frame)) {
+      return `cel '${layer}'@${frame} has no pixels`;
     }
     const merged = { ...s.props?.get(k), ...p };
     const kept: FakeCelProps = {
@@ -561,6 +584,7 @@ const setProps = (
     s.props ??= new Map();
     s.props.set(k, kept);
   }
+  return null;
 };
 
 const applyOp = (s: State, op: Op) => {
@@ -590,6 +614,7 @@ const applyOp = (s: State, op: Op) => {
       for (const k of s.cels.keys()) {
         if (within(k.slice(0, k.lastIndexOf("@")), op.path)) {
           s.cels.delete(k);
+          s.props?.delete(k);
         }
       }
       return;
@@ -686,6 +711,7 @@ const writeCels = (
       next.over?.delete(k);
       if (w.next === null) {
         next.cels.delete(k);
+        next.props?.delete(k);
         next.links.delete(k);
       } else {
         next.cels.set(k, Uint8Array.from(blobs[w.next]));
@@ -1077,7 +1103,12 @@ export const createFakeLink = ({
         };
       }
       writeCels(next, writes, blobs);
-      setProps(next, props);
+      const missing = setProps(next, props);
+      if (missing) {
+        return {
+          result: { applied: false, message: missing, reason: "structure" },
+        };
+      }
       next.modified = true;
       entry.undo.push({ agent: true, label, state: entry.state });
       entry.redo = [];
@@ -1331,6 +1362,7 @@ export const createFakeLink = ({
   };
 
   const link: FakeLink = {
+    afterRequest: null,
     /** An artist edit outside any program: mutates RGBA view and stores back in the sprite's color mode. */
     artist(id, layer, frame, fn) {
       const entry = byId(id);
@@ -1379,10 +1411,20 @@ export const createFakeLink = ({
         a: never,
         b: Uint8Array[]
       ) => Reply;
-      const { result, blobs: out = [] } = h(
-        structuredClone(args) as never,
-        blobs
-      );
+      const a = structuredClone(args) as {
+        read?: boolean;
+        sprite?: number;
+        tiles?: boolean;
+      };
+      let { result, blobs: out = [] } = h(a as never, blobs);
+      const { reason } = result as { reason?: string };
+      if (a.read && !reason && compareVersions(extension, "0.7.0") >= 0) {
+        // handlers.lua adds the state right after the change to the reply.
+        const after = handlers.snapshot(a);
+        result = { ...(result as object), snapshot: after.result };
+        out = after.blobs ?? [];
+      }
+      await link.afterRequest?.(cmd);
       return { blobs: out, result: result as T };
     },
     setExtension(version: string) {

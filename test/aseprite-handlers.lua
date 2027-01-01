@@ -1214,6 +1214,26 @@ case("a change worked out on an old state is refused whole: no undo step, redo k
   check(history.undoSteps == steps, "a mode the sprite has adds no undo step")
 end)
 
+case("read adds the sprite as it is right after the change, and nothing when the change is refused", function()
+  local id = call("new_sprite", { width = 4, height = 1 }).spriteId
+  dot(id, 0, "first")
+  for _, request in ipairs({
+    { "commit", { label = "grow", writes = {}, ops = { { op = "canvas.resize", width = 5, height = 1, x = 0, y = 0 } } } },
+    { "palette", { colors = { "#00000000", "#ff0000ff" } } },
+    { "color_mode", { mode = "gray" } },
+    { "history", { action = "undo" } },
+  }) do
+    local cmd, args = request[1], request[2]
+    args.sprite, args.read = id, true
+    local r, blobs = call(cmd, args)
+    local now, bytes = call("snapshot", { sprite = id })
+    same(r.snapshot, now, cmd)
+    same(blobs, bytes, cmd .. " pixels")
+  end
+  local r, blobs = call("palette", { sprite = id, change = 1, colors = { "#000000ff" }, read = true })
+  check(r.reason == "stale" and r.snapshot == nil and #blobs == 0, "a refused change sends no sprite")
+end)
+
 case("an error inside a commit rolls back everything and keeps the redo steps and the number", function()
   local id = call("new_sprite", { width = 4, height = 1 }).spriteId
   local history = app.activeSprite.undoHistory
